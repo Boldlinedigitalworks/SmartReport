@@ -261,7 +261,9 @@ export function buildRoleOrderedMenu(
   const hasExamOfficer =
     isPlatformOwner || templates.has('exam_officer') || hasPermission(permissions, 'verify_results');
   const hasClassMaster =
-    templates.has('class_master') || hasPermission(permissions, 'submit_class_for_approval');
+    templates.has('class_master') ||
+    hasPermission(permissions, 'submit_class_for_approval') ||
+    hasPermission(permissions, 'assign_subject_teachers');
   const hasSubjectTeacher =
     templates.has('subject_teacher') || hasPermission(permissions, 'enter_ca') || hasPermission(permissions, 'enter_exam');
 
@@ -305,8 +307,11 @@ export function buildRoleOrderedMenu(
   }
 
   if (hasExamOfficer) {
+    push('classes', hasClassMaster ? 'My Assigned Class' : 'Classes & Subjects');
     push('students', 'Students');
-    push('classes', 'Classes & Subjects');
+    if (hasClassMaster) {
+      push('departments', 'Subjects & Subject Teachers');
+    }
     push('exam_schedule', 'Examination Schedule');
     push('monitoring', 'CA & Exam Monitoring');
     push('verification', 'Result Verification');
@@ -319,6 +324,9 @@ export function buildRoleOrderedMenu(
     }
     push('corrections', 'Corrections');
     push('report_cards', 'Report Cards');
+    if (hasClassMaster) {
+      push('student_history', 'Student Academic History');
+    }
     push('reports_analytics', 'Reports & Analytics');
     push('audit', 'Audit & History');
     push('notifications', 'Notifications');
@@ -390,7 +398,9 @@ export function resolvePrimaryRoleTemplate(
 export type StaffRolePresetKey =
   | 'principal'
   | 'exam_officer'
+  | 'exam_officer_class_master'
   | 'exam_officer_teacher'
+  | 'exam_officer_class_master_teacher'
   | 'class_master'
   | 'class_master_teacher'
   | 'subject_teacher';
@@ -398,18 +408,47 @@ export type StaffRolePresetKey =
 export const STAFF_ROLE_PRESET_OPTIONS: { key: StaffRolePresetKey; label: string }[] = [
   { key: 'principal', label: 'Principal' },
   { key: 'exam_officer', label: 'Exam Officer' },
+  { key: 'exam_officer_class_master', label: 'Exam Officer & Class Master' },
   { key: 'exam_officer_teacher', label: 'Exam Officer & Subject Teacher' },
+  { key: 'exam_officer_class_master_teacher', label: 'Exam Officer, Class Master & Subject Teacher' },
   { key: 'class_master', label: 'Class Master' },
   { key: 'class_master_teacher', label: 'Class Master & Subject Teacher' },
   { key: 'subject_teacher', label: 'Subject Teacher' },
 ];
 
-export function mergeRoleTemplatesPermissions(templates: RoleTemplate[]): SchoolPermission[] {
-  const merged = new Set<SchoolPermission>();
+export const ROLE_PRESET_TEMPLATES: Record<StaffRolePresetKey, RoleTemplate[]> = {
+  principal: ['principal'],
+  exam_officer: ['exam_officer'],
+  exam_officer_class_master: ['exam_officer', 'class_master'],
+  exam_officer_teacher: ['exam_officer', 'subject_teacher'],
+  exam_officer_class_master_teacher: ['exam_officer', 'class_master', 'subject_teacher'],
+  class_master: ['class_master'],
+  class_master_teacher: ['class_master', 'subject_teacher'],
+  subject_teacher: ['subject_teacher'],
+};
+
+const ROLE_ORDER: Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>[] = [
+  'principal',
+  'exam_officer',
+  'class_master',
+  'subject_teacher',
+];
+
+export function sortAndDedupeRoleTemplates(
+  templates: RoleTemplate[]
+): Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>[] {
+  const normalized = new Set<Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>>();
   for (const tpl of templates) {
     if (tpl === 'platform_owner') continue;
-    const key = tpl === 'school_admin' ? 'principal' : tpl;
-    for (const perm of ROLE_TEMPLATE_PERMISSIONS[key]) {
+    normalized.add(tpl === 'school_admin' ? 'principal' : tpl);
+  }
+  return ROLE_ORDER.filter((r) => normalized.has(r));
+}
+
+export function mergeRoleTemplatesPermissions(templates: RoleTemplate[]): SchoolPermission[] {
+  const merged = new Set<SchoolPermission>();
+  for (const tpl of sortAndDedupeRoleTemplates(templates)) {
+    for (const perm of ROLE_TEMPLATE_PERMISSIONS[tpl]) {
       merged.add(perm);
     }
   }
@@ -417,11 +456,16 @@ export function mergeRoleTemplatesPermissions(templates: RoleTemplate[]): School
 }
 
 export function formatRoleTemplatesLabel(templates: RoleTemplate[]): string {
-  const cleaned = [...new Set(templates.map((t) => (t === 'school_admin' ? 'principal' : t)))];
+  const cleaned = sortAndDedupeRoleTemplates(templates);
   if (cleaned.length === 0) return 'Subject Teacher';
-  return cleaned
+  if (cleaned.length === 1) return ROLE_TEMPLATE_LABELS[cleaned[0]];
+  if (cleaned.length === 2) {
+    return `${ROLE_TEMPLATE_LABELS[cleaned[0]]} & ${ROLE_TEMPLATE_LABELS[cleaned[1]]}`;
+  }
+  return `${cleaned
+    .slice(0, -1)
     .map((t) => ROLE_TEMPLATE_LABELS[t])
-    .join(' & ');
+    .join(', ')} & ${ROLE_TEMPLATE_LABELS[cleaned[cleaned.length - 1]]}`;
 }
 
 export function resolveStaffDisplayRole(
@@ -444,15 +488,16 @@ export function resolveRolePresetKey(
 ): StaffRolePresetKey {
   const tpls = member.roleTemplates ?? [];
   if (tpls.includes('principal') || tpls.includes('school_admin')) return 'principal';
-  if (tpls.includes('exam_officer') && tpls.includes('subject_teacher')) {
-    return 'exam_officer_teacher';
-  }
-  if (tpls.includes('exam_officer')) return 'exam_officer';
-  if (tpls.includes('class_master') && tpls.includes('subject_teacher')) {
-    return 'class_master_teacher';
-  }
-  if (tpls.includes('class_master')) return 'class_master';
-  if (tpls.includes('subject_teacher')) return 'subject_teacher';
+  const hasExam = tpls.includes('exam_officer');
+  const hasMaster = tpls.includes('class_master');
+  const hasTeacher = tpls.includes('subject_teacher');
+  if (hasExam && hasMaster && hasTeacher) return 'exam_officer_class_master_teacher';
+  if (hasExam && hasMaster) return 'exam_officer_class_master';
+  if (hasExam && hasTeacher) return 'exam_officer_teacher';
+  if (hasExam) return 'exam_officer';
+  if (hasMaster && hasTeacher) return 'class_master_teacher';
+  if (hasMaster) return 'class_master';
+  if (hasTeacher) return 'subject_teacher';
   const fallback = resolvePrimaryRoleTemplate(tpls, member.permissions);
   return fallback;
 }
@@ -513,43 +558,30 @@ export function canRemoveSchoolMember(
   return { allowed: true };
 }
 
+export function applyCustomRoleTemplatesToMember(
+  member: SchoolMember,
+  templates: RoleTemplate[],
+  nowIso: string = new Date().toISOString()
+): SchoolMember {
+  const sorted = sortAndDedupeRoleTemplates(templates);
+  const effective: Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>[] =
+    sorted.length > 0 ? sorted : ['subject_teacher'];
+  const includesPrincipal = effective.includes('principal');
+  return {
+    ...member,
+    roleTemplates: effective,
+    roleLabel: formatRoleTemplatesLabel(effective),
+    permissions: mergeRoleTemplatesPermissions(effective),
+    isApprovedPrincipal: includesPrincipal,
+    isInitialRegistrant: includesPrincipal ? false : member.isInitialRegistrant,
+    updatedAt: nowIso,
+  };
+}
+
 export function applyRolePresetToMember(
   member: SchoolMember,
   preset: StaffRolePresetKey,
   nowIso: string = new Date().toISOString()
 ): SchoolMember {
-  if (preset === 'exam_officer_teacher') {
-    const tpls: RoleTemplate[] = ['exam_officer', 'subject_teacher'];
-    return {
-      ...member,
-      roleTemplates: tpls,
-      roleLabel: 'Exam Officer & Subject Teacher',
-      permissions: mergeRoleTemplatesPermissions(tpls),
-      isApprovedPrincipal: false,
-      updatedAt: nowIso,
-    };
-  }
-
-  if (preset === 'class_master_teacher') {
-    const tpls: RoleTemplate[] = ['class_master', 'subject_teacher'];
-    return {
-      ...member,
-      roleTemplates: tpls,
-      roleLabel: 'Class Master & Subject Teacher',
-      permissions: mergeRoleTemplatesPermissions(tpls),
-      isApprovedPrincipal: false,
-      updatedAt: nowIso,
-    };
-  }
-
-  return {
-    ...member,
-    roleTemplates: [preset],
-    roleLabel: ROLE_TEMPLATE_LABELS[preset],
-    permissions: [...ROLE_TEMPLATE_PERMISSIONS[preset]],
-    isApprovedPrincipal: preset === 'principal',
-    isInitialRegistrant: preset === 'principal' ? false : member.isInitialRegistrant,
-    updatedAt: nowIso,
-  };
+  return applyCustomRoleTemplatesToMember(member, ROLE_PRESET_TEMPLATES[preset], nowIso);
 }
-

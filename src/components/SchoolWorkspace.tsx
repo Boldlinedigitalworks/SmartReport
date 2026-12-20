@@ -95,6 +95,7 @@ import {
   ReportsAnalyticsPanel,
 } from './school/OperationsAndProfilePanels';
 import { StudentAcademicHistoryPanel } from './school/StudentAcademicHistoryPanel';
+import { PWAInstallButton } from './PWAInstallButton';
 import { auth } from '../lib/firebase';
 import { publishPublicInvitation, revokePublicInvitation } from '../lib/dataService';
 
@@ -1161,6 +1162,23 @@ export function SchoolWorkspace({
       ? currentMember.classMasterClassIds
       : Array.from(new Set(activeTeacherAssignments.map((a) => a.classId)));
 
+  const studentManageableClassIds =
+    (canReturnToOwner && !activeTestRole) ||
+    activeTestRole === 'platform_owner' ||
+    activeTestRole === 'principal'
+      ? undefined
+      : currentMember.roleTemplates.includes('class_master') ||
+        hasPermission(perms, 'manage_students')
+      ? Array.from(
+          new Set([
+            ...(currentMember.classMasterClassIds ?? []),
+            ...dataset.classes
+              .filter((c) => c.classMasterUid === currentMember.uid)
+              .map((c) => c.id),
+          ])
+        )
+      : [];
+
   return (
     <div className="print-shell min-h-screen bg-slate-50 flex">
       {/* Sidebar */}
@@ -1227,7 +1245,8 @@ export function SchoolWorkspace({
           ))}
         </nav>
 
-        <div className="p-3 border-t border-white/10 space-y-1">
+        <div className="p-3 border-t border-white/10 space-y-1.5">
+          <PWAInstallButton variant="sidebar" />
           {canReturnToOwner && onBackToOwner && (
             <button
               type="button"
@@ -1684,11 +1703,44 @@ export function SchoolWorkspace({
                   action = 'Changed Staff Role';
                   detail = `${member.displayName}: ${prev.roleLabel} -> ${member.roleLabel}`;
                 }
-                const aud = makeAudit(action, 'member', member.staffId, detail);
+                const aud = makeAudit(
+                  action,
+                  'member',
+                  member.staffId,
+                  detail,
+                  prev ? `${prev.roleLabel} (${prev.status})` : undefined,
+                  `${member.roleLabel} (${member.status})`
+                );
                 const nextMembers = dataset.members.map((m) => (m.uid === member.uid ? member : m));
+                const nextClassSet = new Set(member.classMasterClassIds ?? []);
+                const changedClasses: SchoolClass[] = [];
+                const nextClasses = dataset.classes.map((c) => {
+                  const shouldBeMaster = nextClassSet.has(c.id);
+                  const isCurrentlyMaster = c.classMasterUid === member.uid;
+                  if (shouldBeMaster && !isCurrentlyMaster) {
+                    const updatedCls: SchoolClass = { ...c, classMasterUid: member.uid, updatedAt: aud.timestamp };
+                    changedClasses.push(updatedCls);
+                    return updatedCls;
+                  }
+                  if (!shouldBeMaster && isCurrentlyMaster) {
+                    const updatedCls: SchoolClass = { ...c, classMasterUid: undefined, updatedAt: aud.timestamp };
+                    changedClasses.push(updatedCls);
+                    return updatedCls;
+                  }
+                  return c;
+                });
                 onMutateDataset(
-                  { ...dataset, members: nextMembers, auditLogs: [aud, ...dataset.auditLogs] },
-                  [{ sub: 'members', doc: member }, { sub: 'audit_logs', doc: aud }]
+                  {
+                    ...dataset,
+                    members: nextMembers,
+                    classes: nextClasses,
+                    auditLogs: [aud, ...dataset.auditLogs],
+                  },
+                  [
+                    { sub: 'members', doc: member },
+                    ...changedClasses.map((c) => ({ sub: 'classes', doc: c })),
+                    { sub: 'audit_logs', doc: aud },
+                  ]
                 );
               }}
               onDeleteMember={(member) => {
@@ -1710,6 +1762,7 @@ export function SchoolWorkspace({
               dataset={dataset}
               canManage={hasPermission(perms, 'manage_students')}
               scopedClassIds={studentScopedClassIds}
+              manageableClassIds={studentManageableClassIds}
               maintenance={platformSettings.maintenanceModules.student_management}
               onSaveStudent={(stu: Student) => {
                 const aud = makeAudit('Saved Student Record', 'student', stu.studentNumber, stu.fullName);

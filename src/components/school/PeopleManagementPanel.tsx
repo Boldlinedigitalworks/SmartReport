@@ -10,14 +10,17 @@ import type {
 } from '../../types/smartreport';
 import {
   ALL_PERMISSIONS,
+  applyCustomRoleTemplatesToMember,
   applyRolePresetToMember,
   canRemoveSchoolMember,
   canToggleMemberStatus,
   countApprovedPrincipals,
+  formatRoleTemplatesLabel,
+  mergeRoleTemplatesPermissions,
   resolveRolePresetKey,
   resolveStaffDisplayRole,
+  ROLE_PRESET_TEMPLATES,
   ROLE_TEMPLATE_LABELS,
-  ROLE_TEMPLATE_PERMISSIONS,
   SCHOOL_SELECTABLE_ROLES,
   STAFF_ROLE_PRESET_OPTIONS,
   type StaffRolePresetKey,
@@ -39,6 +42,7 @@ export function StudentsPanel({
   dataset,
   canManage,
   scopedClassIds,
+  manageableClassIds,
   maintenance,
   onSaveStudent,
   onBulkSaveStudents,
@@ -47,6 +51,7 @@ export function StudentsPanel({
   dataset: SchoolDataset;
   canManage: boolean;
   scopedClassIds?: string[];
+  manageableClassIds?: string[];
   maintenance?: { underMaintenance: boolean; reason: string };
   onSaveStudent: (student: Student) => void;
   onBulkSaveStudents: (students: Student[]) => void;
@@ -57,6 +62,13 @@ export function StudentsPanel({
     const allowed = new Set(scopedClassIds);
     return dataset.classes.filter((c) => allowed.has(c.id));
   }, [dataset.classes, scopedClassIds]);
+
+  const registrableClasses = useMemo(() => {
+    const source = manageableClassIds ?? scopedClassIds;
+    if (!source) return dataset.classes;
+    const allowed = new Set(source);
+    return dataset.classes.filter((c) => allowed.has(c.id));
+  }, [dataset.classes, manageableClassIds, scopedClassIds]);
 
   const scopedStudents = useMemo(() => {
     if (!scopedClassIds) return dataset.students;
@@ -75,7 +87,7 @@ export function StudentsPanel({
       ? 'Female'
       : null;
   const [gender, setGender] = useState<Student['gender']>(lockedGender ?? 'Female');
-  const [classId, setClassId] = useState(availableClasses[0]?.id ?? '');
+  const [classId, setClassId] = useState(registrableClasses[0]?.id ?? '');
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [page, setPage] = useState(0);
@@ -84,14 +96,14 @@ export function StudentsPanel({
   // Bulk import state
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [bulkText, setBulkText] = useState('');
-  const [bulkClassId, setBulkClassId] = useState(availableClasses[0]?.id ?? '');
+  const [bulkClassId, setBulkClassId] = useState(registrableClasses[0]?.id ?? '');
 
-  const effectiveClassId = availableClasses.some((c) => c.id === classId)
+  const effectiveClassId = registrableClasses.some((c) => c.id === classId)
     ? classId
-    : availableClasses[0]?.id ?? '';
-  const effectiveBulkClassId = availableClasses.some((c) => c.id === bulkClassId)
+    : registrableClasses[0]?.id ?? '';
+  const effectiveBulkClassId = registrableClasses.some((c) => c.id === bulkClassId)
     ? bulkClassId
-    : availableClasses[0]?.id ?? '';
+    : registrableClasses[0]?.id ?? '';
 
   const existingIds = useMemo(
     () => dataset.students.map((s) => s.studentNumber),
@@ -108,7 +120,7 @@ export function StudentsPanel({
     const ids = generateNextStudentIds(existingIds, dataset.school.code, parsed.length);
     return parsed.map((row, i) => {
       const matchedClass = row.className
-        ? availableClasses.find((c) => c.name.toLowerCase() === row.className?.toLowerCase())
+        ? registrableClasses.find((c) => c.name.toLowerCase() === row.className?.toLowerCase())
         : undefined;
       return {
         ...row,
@@ -117,11 +129,11 @@ export function StudentsPanel({
         targetClassId: matchedClass?.id ?? effectiveBulkClassId,
         targetClassName:
           matchedClass?.name ??
-          availableClasses.find((c) => c.id === effectiveBulkClassId)?.name ??
+          registrableClasses.find((c) => c.id === effectiveBulkClassId)?.name ??
           'Unassigned',
       };
     });
-  }, [bulkText, existingIds, dataset.school.code, availableClasses, effectiveBulkClassId, lockedGender]);
+  }, [bulkText, existingIds, dataset.school.code, registrableClasses, effectiveBulkClassId, lockedGender]);
 
   const classLabelById = useMemo(() => {
     const map = new Map<string, string>();
@@ -234,7 +246,7 @@ export function StudentsPanel({
               : 'Read-only directory across all school classes. Student registration and updates are performed by each Class Master.'}
           </p>
         </div>
-        {canManage && availableClasses.length > 0 && !maintenance?.underMaintenance && (
+        {canManage && registrableClasses.length > 0 && !maintenance?.underMaintenance && (
           <button
             type="button"
             onClick={() => setShowBulkImport((v) => !v)}
@@ -246,7 +258,7 @@ export function StudentsPanel({
         )}
       </div>
 
-      {canManage && availableClasses.length === 0 && (
+      {canManage && registrableClasses.length === 0 && (
         <div role="alert" className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900">
           Your account currently has no assigned class. Ask your Principal to assign your Class Master class before registering students.
         </div>
@@ -314,7 +326,7 @@ export function StudentsPanel({
                   onChange={(e) => setBulkClassId(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
                 >
-                  {availableClasses.map((c) => (
+                  {registrableClasses.map((c) => (
                     <option key={c.id} value={c.id}>
                       {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
                     </option>
@@ -372,7 +384,7 @@ export function StudentsPanel({
       )}
 
       {/* Single Add Form with Read-Only System-Generated Student ID */}
-      {canManage && availableClasses.length > 0 && !maintenance?.underMaintenance && (
+      {canManage && registrableClasses.length > 0 && !maintenance?.underMaintenance && (
         <form
           onSubmit={handleAdd}
           className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
@@ -388,7 +400,7 @@ export function StudentsPanel({
           <div>
             <label htmlFor="stu-class" className="block text-xs font-medium text-slate-700 mb-1">Assigned Class</label>
             <select id="stu-class" value={effectiveClassId} onChange={(e) => setClassId(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded text-sm bg-white">
-              {availableClasses.map((c) => (
+              {registrableClasses.map((c) => (
                 <option key={c.id} value={c.id}>
                   {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
                 </option>
@@ -494,7 +506,9 @@ export function StudentsPanel({
                     <td className="py-2.5 px-4 font-medium text-slate-900">{stu.fullName}</td>
                     <td className="py-2.5 px-4 text-slate-700">{cls?.name ?? 'Unassigned'}</td>
                     <td className="py-2.5 px-4">
-                      {canManage && !maintenance?.underMaintenance ? (
+                      {canManage &&
+                      !maintenance?.underMaintenance &&
+                      registrableClasses.some((c) => c.id === stu.classId) ? (
                         <select
                           aria-label={`Status for ${stu.fullName}`}
                           value={stu.status}
@@ -571,13 +585,44 @@ export function TeachersAndInvitesPanel({
   const [showInviteForm, setShowInviteForm] = useState(false);
   const [teacherName, setTeacherName] = useState('');
   const [phone, setPhone] = useState('');
-  const [rolePreset, setRolePreset] = useState<Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>>('subject_teacher');
-  const [alsoSubjectTeacher, setAlsoSubjectTeacher] = useState(false);
+  const [rolePreset, setRolePreset] = useState<StaffRolePresetKey>('subject_teacher');
+  const [inviteRoles, setInviteRoles] = useState<Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>[]>([
+    'subject_teacher',
+  ]);
   const [isPrincipalTakeover, setIsPrincipalTakeover] = useState(false);
   const [expiresHours, setExpiresHours] = useState(72);
   const [selectedClassId, setSelectedClassId] = useState(dataset.classes[0]?.id ?? '');
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
   const [activeModal, setActiveModal] = useState<{ inv: TeacherInvitation; raw: string } | null>(null);
+
+  const selectInvitePreset = (preset: StaffRolePresetKey) => {
+    setRolePreset(preset);
+    setInviteRoles(
+      ROLE_PRESET_TEMPLATES[preset].filter(
+        (t): t is Exclude<RoleTemplate, 'platform_owner' | 'school_admin'> =>
+          t !== 'platform_owner' && t !== 'school_admin'
+      )
+    );
+    if (preset !== 'principal') setIsPrincipalTakeover(false);
+  };
+
+  const toggleInviteRole = (role: 'exam_officer' | 'class_master' | 'subject_teacher') => {
+    const next = inviteRoles.includes(role)
+      ? inviteRoles.filter((r) => r !== role)
+      : [...inviteRoles.filter((r) => r !== 'principal'), role];
+    const effective = next.length > 0 ? next : [role];
+    setInviteRoles(effective);
+    const hasE = effective.includes('exam_officer');
+    const hasC = effective.includes('class_master');
+    const hasS = effective.includes('subject_teacher');
+    if (hasE && hasC && hasS) setRolePreset('exam_officer_class_master_teacher');
+    else if (hasE && hasC) setRolePreset('exam_officer_class_master');
+    else if (hasE && hasS) setRolePreset('exam_officer_teacher');
+    else if (hasE) setRolePreset('exam_officer');
+    else if (hasC && hasS) setRolePreset('class_master_teacher');
+    else if (hasC) setRolePreset('class_master');
+    else setRolePreset('subject_teacher');
+  };
 
   const existingStaffIds = useMemo(
     () => [
@@ -588,14 +633,15 @@ export function TeachersAndInvitesPanel({
   );
 
   const nextAutoStaffId = useMemo(() => {
-    const tagMap: Record<Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>, string> = {
-      principal: 'PRN',
-      exam_officer: 'EXM',
-      class_master: 'CLS',
-      subject_teacher: 'TCH',
-    };
-    return generateNextStaffIds(existingStaffIds, dataset.school.code, 1, tagMap[rolePreset])[0] ?? 'STF-001';
-  }, [existingStaffIds, dataset.school.code, rolePreset]);
+    const tag = inviteRoles.includes('principal')
+      ? 'PRN'
+      : inviteRoles.includes('exam_officer')
+      ? 'EXM'
+      : inviteRoles.includes('class_master')
+      ? 'CLS'
+      : 'TCH';
+    return generateNextStaffIds(existingStaffIds, dataset.school.code, 1, tag)[0] ?? 'STF-001';
+  }, [existingStaffIds, dataset.school.code, inviteRoles]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | StaffRolePresetKey>('all');
@@ -660,20 +706,11 @@ export function TeachersAndInvitesPanel({
     const now = new Date();
     const expiresAt = new Date(now.getTime() + expiresHours * 3600 * 1000).toISOString();
 
-    const basePerms = ROLE_TEMPLATE_PERMISSIONS[rolePreset];
-    const roleTemplates: RoleTemplate[] =
-      alsoSubjectTeacher && rolePreset !== 'subject_teacher'
-        ? [rolePreset, 'subject_teacher']
-        : [rolePreset];
-    const permissions =
-      alsoSubjectTeacher && rolePreset !== 'subject_teacher'
-        ? [...new Set([...basePerms, ...ROLE_TEMPLATE_PERMISSIONS.subject_teacher])]
-        : [...basePerms];
-
-    const roleLabel =
-      alsoSubjectTeacher && rolePreset !== 'subject_teacher'
-        ? `${ROLE_TEMPLATE_LABELS[rolePreset]} & Subject Teacher`
-        : ROLE_TEMPLATE_LABELS[rolePreset];
+    const roleTemplates: RoleTemplate[] = inviteRoles.length > 0 ? inviteRoles : ['subject_teacher'];
+    const permissions = mergeRoleTemplatesPermissions(roleTemplates);
+    const roleLabel = formatRoleTemplatesLabel(roleTemplates);
+    const includesClassMaster = roleTemplates.includes('class_master');
+    const includesPrincipal = roleTemplates.includes('principal');
 
     const inv: TeacherInvitation = {
       id: makeUniqueId('inv'),
@@ -688,11 +725,12 @@ export function TeachersAndInvitesPanel({
       roleLabel,
       roleTemplates,
       permissions,
-      assignedSubjectAssignments: selectedClassId
-        ? selectedSubjectIds.map((subjectId) => ({ classId: selectedClassId, subjectId }))
-        : [],
-      classMasterClassIds: rolePreset === 'class_master' && selectedClassId ? [selectedClassId] : [],
-      isPrincipalTakeover: rolePreset === 'principal' && isPrincipalTakeover,
+      assignedSubjectAssignments:
+        selectedClassId && roleTemplates.includes('subject_teacher')
+          ? selectedSubjectIds.map((subjectId) => ({ classId: selectedClassId, subjectId }))
+          : [],
+      classMasterClassIds: includesClassMaster && selectedClassId ? [selectedClassId] : [],
+      isPrincipalTakeover: includesPrincipal && isPrincipalTakeover,
       status: 'Pending',
       expiresAt,
       createdBy: actor.uid,
@@ -704,7 +742,7 @@ export function TeachersAndInvitesPanel({
     setTeacherName('');
     setPhone('');
     setSelectedSubjectIds([]);
-    setAlsoSubjectTeacher(false);
+    selectInvitePreset('subject_teacher');
     setIsPrincipalTakeover(false);
     setShowInviteForm(false);
     showSuccess(`Created invitation for ${inv.teacherName} (${inv.staffId}) — Code: ${activationCode}`);
@@ -768,30 +806,23 @@ export function TeachersAndInvitesPanel({
     onUpdateMember({ ...member, permissions, updatedAt: new Date().toISOString() });
   };
 
-  const toggleDualSubjectTeacher = (member: SchoolMember) => {
-    const teacherPerms = ROLE_TEMPLATE_PERMISSIONS.subject_teacher;
-    const currentlyTeaches = member.roleTemplates.includes('subject_teacher');
-    let nextTemplates: RoleTemplate[];
-    let nextPerms: SchoolPermission[];
-    if (currentlyTeaches) {
-      nextTemplates = member.roleTemplates.filter((r) => r !== 'subject_teacher');
-      nextPerms = member.permissions.filter((p) => !teacherPerms.includes(p));
-    } else {
-      nextTemplates = [...new Set<RoleTemplate>([...member.roleTemplates, 'subject_teacher'])];
-      nextPerms = [...new Set<SchoolPermission>([...member.permissions, ...teacherPerms])];
+  const toggleMemberAdditionalRole = (
+    member: SchoolMember,
+    role: 'exam_officer' | 'class_master' | 'subject_teacher'
+  ) => {
+    const base = member.roleTemplates.filter(
+      (r) => r !== 'platform_owner' && r !== 'school_admin' && r !== 'principal'
+    );
+    const hasRole = base.includes(role);
+    const nextTemplates = hasRole ? base.filter((r) => r !== role) : [...base, role];
+    if (nextTemplates.length === 0) {
+      setFeedback('');
+      setErrorMsg('Keep at least one active role assigned to this staff member.');
+      return;
     }
-    const label = nextTemplates
-      .filter((t) => t !== 'platform_owner' && t !== 'school_admin')
-      .map((t) => ROLE_TEMPLATE_LABELS[t])
-      .join(' & ');
-    onUpdateMember({
-      ...member,
-      roleTemplates: nextTemplates,
-      permissions: nextPerms,
-      roleLabel: label || resolveStaffDisplayRole(member),
-      updatedAt: new Date().toISOString(),
-    });
-    showSuccess(`Updated dual-role settings for ${member.displayName}.`);
+    const updated = applyCustomRoleTemplatesToMember(member, nextTemplates);
+    onUpdateMember(updated);
+    showSuccess(`Updated roles for ${member.displayName} to ${updated.roleLabel}.`);
   };
 
   const toggleMemberClassMaster = (member: SchoolMember, classId: string) => {
@@ -911,13 +942,14 @@ export function TeachersAndInvitesPanel({
               <select
                 id="inv-role"
                 value={rolePreset}
-                onChange={(e) => setRolePreset(e.target.value as Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>)}
+                onChange={(e) => selectInvitePreset(e.target.value as StaffRolePresetKey)}
                 className="w-full px-3 py-2 border border-slate-300 rounded text-sm bg-white"
               >
-                <option value="principal">Principal</option>
-                <option value="exam_officer">Exam Officer</option>
-                <option value="class_master">Class Master</option>
-                <option value="subject_teacher">Subject Teacher</option>
+                {STAFF_ROLE_PRESET_OPTIONS.map((opt) => (
+                  <option key={opt.key} value={opt.key}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
@@ -926,18 +958,30 @@ export function TeachersAndInvitesPanel({
             </div>
           </div>
 
-          {(rolePreset === 'exam_officer' || rolePreset === 'class_master') && (
-            <label className="inline-flex items-center gap-2 text-xs text-slate-700">
-              <input
-                type="checkbox"
-                checked={alsoSubjectTeacher}
-                onChange={(e) => setAlsoSubjectTeacher(e.target.checked)}
-              />
-              Also assign Subject Teacher responsibilities to this account
-            </label>
+          {!inviteRoles.includes('principal') && (
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2">
+              <p className="text-xs font-semibold text-slate-800">
+                Mix Responsibilities (combine roles as needed — can also be changed anytime later):
+              </p>
+              <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                {(['exam_officer', 'class_master', 'subject_teacher'] as const).map((r) => (
+                  <label key={r} className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={inviteRoles.includes(r)}
+                      onChange={() => toggleInviteRole(r)}
+                    />
+                    <span className="font-medium text-slate-900">{ROLE_TEMPLATE_LABELS[r]}</span>
+                  </label>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Assigned role label: <strong className="text-slate-800">{formatRoleTemplatesLabel(inviteRoles)}</strong>
+              </p>
+            </div>
           )}
 
-          {rolePreset === 'principal' && (
+          {inviteRoles.includes('principal') && (
             <label className="inline-flex items-center gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-3 py-2">
               <input
                 type="checkbox"
@@ -1271,24 +1315,31 @@ export function TeachersAndInvitesPanel({
             ))}
           </div>
 
-          {editingMember.roleTemplates.includes('exam_officer') && (
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs text-slate-700">
-                <p className="font-semibold text-slate-900">Dual Role Configuration (Exam Officer + Subject Teacher)</p>
-                <p className="mt-0.5">
-                  Allow this Exam Officer to also enter and submit CA 1, CA 2, and Examination scores for assigned subjects.
-                </p>
+          {!editingMember.roleTemplates.includes('principal') &&
+            !editingMember.roleTemplates.includes('school_admin') && (
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+                <div className="text-xs text-slate-700">
+                  <p className="font-semibold text-slate-900">
+                    Multi-Role Assignment (Combine Responsibilities Anytime)
+                  </p>
+                  <p className="mt-0.5">
+                    Combine Exam Officer, Class Master (shows &ldquo;My Assigned Class&rdquo; &amp; &ldquo;Subjects &amp; Subject Teachers&rdquo;), and Subject Teacher on the same account — even if originally invited as a single role.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-4 text-xs">
+                  {(['exam_officer', 'class_master', 'subject_teacher'] as const).map((r) => (
+                    <label key={r} className="inline-flex items-center gap-2 font-medium text-slate-900 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={editingMember.roleTemplates.includes(r)}
+                        onChange={() => toggleMemberAdditionalRole(editingMember, r)}
+                      />
+                      {ROLE_TEMPLATE_LABELS[r]}
+                    </label>
+                  ))}
+                </div>
               </div>
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-900 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={editingMember.roleTemplates.includes('subject_teacher')}
-                  onChange={() => toggleDualSubjectTeacher(editingMember)}
-                />
-                Enable Subject Teacher Role
-              </label>
-            </div>
-          )}
+            )}
 
           {/* Class & Subject Assignments */}
           {dataset.classes.length > 0 && (

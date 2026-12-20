@@ -69,6 +69,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthLandingView } from './components/AuthLandingView';
 import { PlatformOwnerView } from './components/PlatformOwnerView';
 import { SchoolWorkspace } from './components/SchoolWorkspace';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 function SmartReportApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -193,6 +194,13 @@ function SmartReportApp() {
       try {
         const userLink = await getUserSchoolLink(user.uid);
         if (userLink) {
+          if (userLink.environment === 'testing') {
+            setAuthError(
+              'The Test Environment sandbox is restricted exclusively to the System Owner account.'
+            );
+            await signOut(auth).catch(() => undefined);
+            return;
+          }
           const ds = await loadSchoolDataset(
             userLink.environment,
             userLink.schoolId
@@ -1098,6 +1106,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <SmartReportApp />
+      <OfflineIndicator />
     </ErrorBoundary>
   );
 }

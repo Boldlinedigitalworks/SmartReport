@@ -21,6 +21,7 @@ import { OFFICIAL_FIVE_ROLES } from '../utils/permissions';
 import { isSafeDataImageUrl } from '../utils/security';
 import { MaintenanceNotice } from './StatusText';
 import { PasswordInput } from './PasswordInput';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type LoginPortal = 'login' | 'register' | 'activate';
 
@@ -312,7 +313,8 @@ export function AuthLandingView({
             </a>
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="light" />
             <button
               type="button"
               onClick={() => jumpToPortal('register')}

@@ -29,6 +29,7 @@ import type {
 import { MAINTENANCE_MODULES } from '../utils/permissions';
 import { StatusText } from './StatusText';
 import { MyProfilePanel } from './school/OperationsAndProfilePanels';
+import { PWAInstallButton } from './PWAInstallButton';
 import { isSafeDataImageUrl, makeUniqueId } from '../utils/security';
 
 type OwnerSection =
@@ -351,6 +352,7 @@ export function PlatformOwnerView({
         </nav>
 
         <div className="p-3 border-t border-slate-800 space-y-2">
+          <PWAInstallButton variant="sidebar" />
           {linkedSchool && (
             <button
               type="button"

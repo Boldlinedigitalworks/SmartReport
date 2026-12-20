@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyCustomRoleTemplatesToMember,
   applyRolePresetToMember,
   buildRoleOrderedMenu,
   canRemoveSchoolMember,
@@ -117,6 +118,17 @@ test('buildRoleOrderedMenu returns exact role-ordered menus and merges multi-rol
   assert.equal(mergedMenu.some((m) => m.id === 'verification'), true);
   assert.equal(mergedMenu.some((m) => m.id === 'assessments'), true);
   assert.equal(mergedMenu.some((m) => m.id === 'approvals'), false);
+
+  const examMasterMenu = buildRoleOrderedMenu(
+    ['exam_officer', 'class_master'],
+    mergeRoleTemplatesPermissions(['exam_officer', 'class_master']),
+    false
+  );
+  assert.equal(examMasterMenu.find((m) => m.id === 'classes')?.label, 'My Assigned Class');
+  assert.equal(examMasterMenu.some((m) => m.id === 'departments' && m.label === 'Subjects & Subject Teachers'), true);
+  assert.equal(examMasterMenu.some((m) => m.id === 'verification'), true);
+  assert.equal(examMasterMenu.some((m) => m.id === 'approvals' && m.label === 'Class Result Review'), true);
+  assert.equal(examMasterMenu.some((m) => m.id === 'student_history'), true);
 });
 
 test('resolveStaffDisplayRole strips System Owner and Class Teacher labels inside school views', () => {
@@ -165,6 +177,25 @@ test('applyRolePresetToMember updates role, permissions, and flags cleanly', () 
   assert.equal(promoted.roleLabel, 'Principal');
   assert.equal(promoted.isApprovedPrincipal, true);
   assert.equal(promoted.isInitialRegistrant, false);
+
+  const tripleRole = applyCustomRoleTemplatesToMember(
+    teacher,
+    ['subject_teacher', 'class_master', 'exam_officer'],
+    '2026-02-03T00:00:00Z'
+  );
+  assert.deepEqual(tripleRole.roleTemplates, ['exam_officer', 'class_master', 'subject_teacher']);
+  assert.equal(tripleRole.roleLabel, 'Exam Officer, Class Master & Subject Teacher');
+  assert.equal(resolveRolePresetKey(tripleRole), 'exam_officer_class_master_teacher');
+  assert.equal(tripleRole.permissions.includes('verify_results'), true);
+  assert.equal(tripleRole.permissions.includes('manage_students'), true);
+  assert.equal(tripleRole.permissions.includes('assign_subject_teachers'), true);
+  assert.equal(tripleRole.permissions.includes('enter_ca'), true);
+  assert.equal(tripleRole.permissions.includes('approve_results'), false);
+
+  const doubleExamMaster = applyRolePresetToMember(teacher, 'exam_officer_class_master');
+  assert.equal(doubleExamMaster.roleLabel, 'Exam Officer & Class Master');
+  assert.equal(resolveRolePresetKey(doubleExamMaster), 'exam_officer_class_master');
+  assert.equal(doubleExamMaster.permissions.includes('approve_results'), false);
 });
 
 test('canToggleMemberStatus and canRemoveSchoolMember protect self and sole approved Principal', () => {
