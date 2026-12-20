@@ -513,9 +513,23 @@ export function AuthLandingView({
               {authError && (
                 <div
                   role="alert"
-                  className="mb-5 p-3.5 border border-red-200 bg-red-50 rounded-md text-sm text-red-800"
+                  className="mb-5 p-3.5 border border-red-200 bg-red-50 rounded-md text-sm text-red-800 space-y-1"
                 >
-                  {authError}
+                  <p>{authError}</p>
+                  {authError.includes('Firebase Console') && (
+                    <p className="text-xs text-red-700">
+                      Click <strong>Continue with Google Account</strong> below to sign in right away, or ask the System Owner to turn on Email/Password in{' '}
+                      <a
+                        href="https://console.firebase.google.com/project/gen-lang-client-0887905128/authentication/providers"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline font-semibold"
+                      >
+                        Firebase Authentication Providers
+                      </a>
+                      .
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -773,6 +787,59 @@ export function AuthLandingView({
                         )}
                       </div>
 
+                      <div>
+                        <label
+                          htmlFor="act-phone"
+                          className="block text-xs font-semibold text-slate-700 mb-1"
+                        >
+                          Phone Number (Optional)
+                        </label>
+                        <input
+                          id="act-phone"
+                          type="tel"
+                          value={invitePhone}
+                          onChange={(e) => setInvitePhone(e.target.value)}
+                          placeholder="0803 123 4567"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                        />
+                      </div>
+
+                      <div className="rounded-md border border-blue-200 bg-blue-50/60 p-4 space-y-2.5">
+                        <div>
+                          <p className="text-xs font-bold text-blue-950">
+                            Option 1 — Instant Activation with Google Account
+                          </p>
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            No password needed. Works immediately and links your Staff ID{' '}
+                            <span className="font-mono font-semibold text-slate-900">
+                              {inviteRecord.staffId}
+                            </span>{' '}
+                            to your Google account so you can sign in with one click anytime.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={activating}
+                          onClick={() => void handleActivateWithGoogle()}
+                          className="w-full py-2.5 px-4 bg-blue-950 text-white text-sm font-semibold rounded-md hover:bg-blue-900 disabled:opacity-60 flex items-center justify-center gap-2"
+                        >
+                          <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                          {activating
+                            ? 'Activating Account...'
+                            : 'Activate with Google Account (Instant)'}
+                        </button>
+                      </div>
+
+                      <div className="relative text-center">
+                        <span
+                          className="absolute inset-x-0 top-1/2 border-t border-slate-200"
+                          aria-hidden="true"
+                        />
+                        <span className="relative bg-white px-3 text-[11px] font-medium text-slate-500">
+                          Option 2 — Or activate with Staff ID &amp; Password
+                        </span>
+                      </div>
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                         <div>
                           <label
@@ -810,79 +877,39 @@ export function AuthLandingView({
                         </div>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                        <div>
-                          <label
-                            htmlFor="act-phone"
-                            className="block text-xs font-semibold text-slate-700 mb-1"
-                          >
-                            Phone Number (Optional)
-                          </label>
-                          <input
-                            id="act-phone"
-                            type="tel"
-                            value={invitePhone}
-                            onChange={(e) => setInvitePhone(e.target.value)}
-                            placeholder="0803 123 4567"
-                            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                          />
-                        </div>
-                        <div>
-                          <label
-                            htmlFor="act-email"
-                            className="block text-xs font-semibold text-slate-700 mb-1"
-                          >
-                            Email Address (Optional)
-                          </label>
-                          <input
-                            id="act-email"
-                            type="email"
-                            value={inviteEmail}
-                            onChange={(e) => setInviteEmail(e.target.value)}
-                            placeholder="isyaku@kanomodel.edu.ng"
-                            className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                          />
-                        </div>
+                      <div>
+                        <label
+                          htmlFor="act-email"
+                          className="block text-xs font-semibold text-slate-700 mb-1"
+                        >
+                          Email Address (Optional)
+                        </label>
+                        <input
+                          id="act-email"
+                          type="email"
+                          value={inviteEmail}
+                          onChange={(e) => setInviteEmail(e.target.value)}
+                          placeholder="isyaku@kanomodel.edu.ng"
+                          className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                        />
                       </div>
 
                       <p className="text-xs text-slate-600">
-                        After activation, you can sign in anytime using your Staff ID{' '}
+                        After password activation, sign in anytime using Staff ID{' '}
                         <span className="font-mono font-semibold text-slate-900">
                           {inviteRecord.staffId}
                         </span>{' '}
-                        and your password, or with the Google Account linked during activation.
+                        and your password. (Requires <strong>Email/Password</strong> enabled once in Firebase Authentication → Sign-in method.)
                       </p>
 
-                      <div className="space-y-2.5">
-                        <button
-                          type="button"
-                          disabled={activating}
-                          onClick={() => void handleActivateWithGoogle()}
-                          className="w-full py-2.5 px-4 bg-white border-2 border-blue-950 text-blue-950 text-sm font-semibold rounded-md hover:bg-blue-50 disabled:opacity-60 flex items-center justify-center gap-2"
-                        >
-                          <ShieldCheck className="w-4 h-4" aria-hidden="true" />
-                          {activating ? 'Activating Account...' : 'Activate with Google Account (Instant)'}
-                        </button>
-
-                        <div className="relative text-center">
-                          <span
-                            className="absolute inset-x-0 top-1/2 border-t border-slate-200"
-                            aria-hidden="true"
-                          />
-                          <span className="relative bg-white px-3 text-[11px] text-slate-500">
-                            Or activate with Staff ID &amp; Password
-                          </span>
-                        </div>
-
-                        <button
-                          type="submit"
-                          disabled={activating}
-                          className="w-full py-2.5 px-4 bg-blue-950 text-white text-sm font-semibold rounded-md hover:bg-blue-900 disabled:opacity-60 flex items-center justify-center gap-2"
-                        >
-                          <QrCode className="w-4 h-4" aria-hidden="true" />
-                          {activating ? 'Activating Account...' : 'Activate Account & Sign In'}
-                        </button>
-                      </div>
+                      <button
+                        type="submit"
+                        disabled={activating}
+                        className="w-full py-2.5 px-4 bg-white border-2 border-blue-950 text-blue-950 text-sm font-semibold rounded-md hover:bg-blue-50 disabled:opacity-60 flex items-center justify-center gap-2"
+                      >
+                        <QrCode className="w-4 h-4" aria-hidden="true" />
+                        {activating ? 'Activating Account...' : 'Activate with Password & Sign In'}
+                      </button>
                     </form>
                   )}
                 </div>
