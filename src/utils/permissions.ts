@@ -12,6 +12,7 @@ export const ALL_PERMISSIONS: { key: SchoolPermission; label: string; group: str
   { key: 'manage_sessions_terms', label: 'Manage academic sessions & terms', group: 'Administration' },
   { key: 'manage_departments', label: 'Manage departments (e.g. SCI, ART, COM)', group: 'Administration' },
   { key: 'manage_classes_subjects', label: 'Manage classes, subjects & assignments', group: 'Administration' },
+  { key: 'assign_subject_teachers', label: 'Assign Subject Teachers to approved subjects in own class', group: 'Workflow' },
   { key: 'manage_students', label: 'Add, import, edit & transfer students', group: 'Administration' },
   { key: 'manage_teachers', label: 'Invite & manage staff accounts', group: 'Administration' },
   { key: 'manage_permissions', label: 'Configure staff roles & responsibilities', group: 'Administration' },
@@ -87,8 +88,14 @@ export const ROLE_TEMPLATE_PERMISSIONS: Record<Exclude<RoleTemplate, 'platform_o
   school_admin: PRINCIPAL_PERMISSIONS,
   // Subject Teacher: enters CA/Exam for assigned subjects & requests corrections.
   subject_teacher: ['enter_ca', 'enter_exam', 'submit_assessments'],
-  // Class Master: registers students in assigned classes, monitors completeness, reviews & submits class for verification.
-  class_master: ['manage_students', 'review_class_results', 'submit_class_for_approval', 'view_teacher_activity'],
+  // Class Master: registers students & assigns Subject Teachers in assigned classes, monitors completeness, submits class for verification.
+  class_master: [
+    'manage_students',
+    'assign_subject_teachers',
+    'review_class_results',
+    'submit_class_for_approval',
+    'view_teacher_activity',
+  ],
   exam_officer: EXAM_OFFICER_PERMISSIONS,
   principal: PRINCIPAL_PERMISSIONS,
 };
@@ -121,7 +128,7 @@ export const OFFICIAL_FIVE_ROLES: { key: Exclude<RoleTemplate, 'school_admin'>; 
   {
     key: 'class_master',
     title: 'Class Master',
-    summary: 'Registers students in assigned classes, supervises completeness, submits classes for verification, and tracks student academic history.',
+    summary: 'Registers students and assigns eligible Subject Teachers within assigned classes, supervises completeness, submits classes for verification, and tracks student academic history.',
   },
   {
     key: 'subject_teacher',

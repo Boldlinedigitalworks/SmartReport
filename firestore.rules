@@ -63,6 +63,69 @@ service cloud.firestore {
         || hasSchoolPermission(env, schoolId, 'manage_permissions');
     }
 
+    function classPath(env, schoolId, classId) {
+      return /databases/$(database)/documents/environments/$(env)/schools/$(schoolId)/classes/$(classId);
+    }
+
+    function assignmentPath(env, schoolId, classId, subjectId, teacherUid) {
+      return /databases/$(database)/documents/environments/$(env)/schools/$(schoolId)/subject_assignments/$(classId + '__' + subjectId + '__' + teacherUid);
+    }
+
+    function isClassMasterForClass(env, schoolId, classId) {
+      return hasSchoolPermission(env, schoolId, 'assign_subject_teachers')
+        && exists(classPath(env, schoolId, classId))
+        && (
+          (
+            get(memberPath(env, schoolId, request.auth.uid)).data.classMasterClassIds is list
+            && classId in get(memberPath(env, schoolId, request.auth.uid)).data.classMasterClassIds
+          )
+          || get(classPath(env, schoolId, classId)).data.classMasterUid == request.auth.uid
+        );
+    }
+
+    function isEligibleSubjectTeacherMember(env, schoolId, teacherUid) {
+      return exists(memberPath(env, schoolId, teacherUid))
+        && get(memberPath(env, schoolId, teacherUid)).data.status == 'Active'
+        && (
+          (
+            get(memberPath(env, schoolId, teacherUid)).data.roleTemplates is list
+            && 'subject_teacher' in get(memberPath(env, schoolId, teacherUid)).data.roleTemplates
+          )
+          || (
+            get(memberPath(env, schoolId, teacherUid)).data.permissions is list
+            && (
+              'enter_ca' in get(memberPath(env, schoolId, teacherUid)).data.permissions
+              || 'enter_exam' in get(memberPath(env, schoolId, teacherUid)).data.permissions
+            )
+          )
+        );
+    }
+
+    function isAssignedSubjectTeacher(env, schoolId, classId, subjectId) {
+      return isSchoolMember(env, schoolId)
+        && (
+          hasSchoolPermission(env, schoolId, 'enter_ca')
+          || hasSchoolPermission(env, schoolId, 'enter_exam')
+          || hasSchoolPermission(env, schoolId, 'submit_assessments')
+        )
+        && exists(assignmentPath(env, schoolId, classId, subjectId, request.auth.uid))
+        && get(assignmentPath(env, schoolId, classId, subjectId, request.auth.uid)).data.isActive == true;
+    }
+
+    function isValidSubjectAssignment(data, schoolId, assignmentId) {
+      return isValidScopedDoc(data, schoolId)
+        && data.keys().hasAll(['classId', 'subjectId', 'teacherUid', 'teacherName', 'isActive', 'assignedAt', 'updatedAt'])
+        && isValidId(data.classId)
+        && isValidId(data.subjectId)
+        && isValidId(data.teacherUid)
+        && data.id == assignmentId
+        && assignmentId == data.classId + '__' + data.subjectId + '__' + data.teacherUid
+        && data.isActive is bool
+        && data.teacherName is string && data.teacherName.size() >= 1 && data.teacherName.size() <= 160
+        && data.assignedAt is string && data.assignedAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
     function isRegistrationOpen() {
       return exists(/databases/$(database)/documents/platform/settings)
         && get(/databases/$(database)/documents/platform/settings).data.registrationOpen == true;
@@ -411,6 +474,15 @@ service cloud.firestore {
         allow delete: if (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments')) && isValidId(departmentId);
       }
 
+      // Reusable School-Wide Arms / Levels
+      match /arms/{armId} {
+        allow get: if isValidEnv(env) && isValidId(armId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(armId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments') || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(armId);
+      }
+
       // Classes
       match /classes/{classId} {
         allow get: if isValidEnv(env) && isValidId(classId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
@@ -420,13 +492,50 @@ service cloud.firestore {
         allow delete: if env == 'testing' && isPlatformOwner() && isValidId(classId);
       }
 
-      // Subjects
+      // Subjects (Central Catalogue)
       match /subjects/{subjectId} {
         allow get: if isValidEnv(env) && isValidId(subjectId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(subjectId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
         allow delete: if env == 'testing' && isPlatformOwner() && isValidId(subjectId);
+      }
+
+      // Subject Teacher Assignments (deterministic ID: classId__subjectId__teacherUid)
+      match /subject_assignments/{assignmentId} {
+        allow get: if isValidEnv(env) && isValidId(assignmentId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(assignmentId)
+          && isValidSubjectAssignment(incoming(), schoolId, assignmentId)
+          && exists(classPath(env, schoolId, incoming().classId))
+          && incoming().subjectId in get(classPath(env, schoolId, incoming().classId)).data.subjectIds
+          && isEligibleSubjectTeacherMember(env, schoolId, incoming().teacherUid)
+          && (
+            isSchoolAdmin(env, schoolId)
+            || hasSchoolPermission(env, schoolId, 'manage_classes_subjects')
+            || isClassMasterForClass(env, schoolId, incoming().classId)
+          );
+        allow update: if isValidEnv(env) && isValidId(assignmentId)
+          && isValidSubjectAssignment(incoming(), schoolId, assignmentId)
+          && incoming().schoolId == existing().schoolId
+          && incoming().classId == existing().classId
+          && incoming().subjectId == existing().subjectId
+          && incoming().teacherUid == existing().teacherUid
+          && (
+            isSchoolAdmin(env, schoolId)
+            || hasSchoolPermission(env, schoolId, 'manage_classes_subjects')
+            || (
+              isClassMasterForClass(env, schoolId, existing().classId)
+              && (
+                incoming().isActive == false
+                || (
+                  incoming().subjectId in get(classPath(env, schoolId, existing().classId)).data.subjectIds
+                  && isEligibleSubjectTeacherMember(env, schoolId, existing().teacherUid)
+                )
+              )
+            )
+          );
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(assignmentId);
       }
 
       // Students
@@ -491,18 +600,30 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create: if isValidEnv(env) && isValidId(assessmentId) && isValidAssessmentDoc(incoming(), schoolId)
           && (
-            hasSchoolPermission(env, schoolId, 'enter_ca')
-            || hasSchoolPermission(env, schoolId, 'enter_exam')
+            isAssignedSubjectTeacher(env, schoolId, incoming().classId, incoming().subjectId)
             || isSchoolAdmin(env, schoolId)
           )
           && (!isModuleUnderMaintenance('assessment_entry') || isPlatformOwner());
         allow update: if isValidEnv(env) && isValidId(assessmentId) && isValidAssessmentDoc(incoming(), schoolId)
           && incoming().schoolId == existing().schoolId
+          && incoming().classId == existing().classId
+          && incoming().subjectId == existing().subjectId
+          && incoming().studentId == existing().studentId
           && (
-            // Prevent silent modification of Verified, Approved, Generated or Published records
+            // Prevent silent modification of Verified, Approved, Generated or Published records;
+            // enforce active Subject Teacher assignment (revoked teachers lose access immediately).
             (existing().status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted']
               && (!isModuleUnderMaintenance('assessment_entry') || isPlatformOwner())
-              && (hasSchoolPermission(env, schoolId, 'enter_ca') || hasSchoolPermission(env, schoolId, 'enter_exam') || hasSchoolPermission(env, schoolId, 'submit_assessments') || hasSchoolPermission(env, schoolId, 'submit_class_for_approval') || isSchoolAdmin(env, schoolId)))
+              && (
+                isAssignedSubjectTeacher(env, schoolId, existing().classId, existing().subjectId)
+                || (
+                  hasSchoolPermission(env, schoolId, 'submit_class_for_approval')
+                  && isClassMasterForClass(env, schoolId, existing().classId)
+                  && incoming().status in ['Submitted', 'Resubmitted']
+                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submittedAt', 'updatedAt'])
+                )
+                || isSchoolAdmin(env, schoolId)
+              ))
             // Exam Officer verifies Submitted/Resubmitted or returns
             || (hasSchoolPermission(env, schoolId, 'verify_results')
               && (!isModuleUnderMaintenance('result_verification') || isPlatformOwner())

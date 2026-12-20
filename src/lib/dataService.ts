@@ -17,6 +17,7 @@ import {
   OperationType,
 } from './firebase';
 import type {
+  AcademicArm,
   AcademicSession,
   AcademicTerm,
   AppNotification,
@@ -42,6 +43,7 @@ import type {
   StaffInvitationPublicRecord,
   Student,
   Subject,
+  SubjectTeacherAssignment,
   TeacherInvitation,
 } from '../types/smartreport';
 import {
@@ -477,8 +479,10 @@ export async function loadSchoolDataset(
       sessions,
       terms,
       departments,
+      armsRaw,
       classes,
       subjects,
+      subjectAssignments,
       students,
       examSchedules,
       notifications,
@@ -496,8 +500,10 @@ export async function loadSchoolDataset(
       loadSub<AcademicSession>('sessions', 30),
       loadSub<AcademicTerm>('terms', 60),
       loadSub<Department>('departments', 50).catch(() => []),
+      loadSub<AcademicArm>('arms', 60).catch(() => []),
       loadSub<SchoolClass>('classes', 100),
       loadSub<Subject>('subjects', 100),
+      loadSub<SubjectTeacherAssignment>('subject_assignments', 250).catch(() => []),
       loadSub<Student>('students', 250),
       loadSub<ExamScheduleItem>('exam_schedules', 150).catch(() => []),
       loadSub<AppNotification>('notifications', 150).catch(() => []),
@@ -520,6 +526,18 @@ export async function loadSchoolDataset(
       (a.fullName ?? '').trim().localeCompare((b.fullName ?? '').trim(), undefined, { sensitivity: 'base' })
     );
 
+    const arms: AcademicArm[] =
+      armsRaw.length > 0
+        ? armsRaw
+        : (school.configuredArms?.length ? school.configuredArms : DEFAULT_CLASS_ARMS).map((label) => ({
+            id: `arm_${label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+            schoolId: school.id,
+            name: label.trim(),
+            code: label.trim().toUpperCase().replace(/\s+/g, ''),
+            isActive: true,
+            createdAt: school.createdAt,
+          }));
+
     return {
       school: {
         ...school,
@@ -530,8 +548,10 @@ export async function loadSchoolDataset(
       sessions,
       terms,
       departments,
+      arms,
       classes,
       subjects,
+      subjectAssignments,
       students,
       examSchedules,
       notifications,
@@ -727,8 +747,10 @@ export async function provisionNewSchool(params: {
     sessions: [session],
     terms: [term],
     departments,
+    arms: [],
     classes: [],
     subjects: [],
+    subjectAssignments: [],
     students: [],
     examSchedules: [],
     notifications: [],
@@ -852,16 +874,22 @@ export function buildDemoTestingSchoolDataset(ownerUid: string, ownerName: strin
   ];
 
   const departments: Department[] = [
-    { id: depGenId, schoolId, code: 'GEN', name: 'General Studies', createdAt: now },
-    { id: depSciId, schoolId, code: 'SCI', name: 'Sciences', createdAt: now },
-    { id: depArtId, schoolId, code: 'ART', name: 'Arts & Humanities', createdAt: now },
+    { id: depGenId, schoolId, code: 'GEN', name: 'General Studies', isActive: true, createdAt: now },
+    { id: depSciId, schoolId, code: 'SCI', name: 'Sciences', isActive: true, createdAt: now },
+    { id: depArtId, schoolId, code: 'ART', name: 'Arts & Humanities', isActive: true, createdAt: now },
+  ];
+
+  const arms: AcademicArm[] = [
+    { id: 'arm_test_ss1', schoolId, code: 'SS1', name: 'SS 1', isActive: true, createdAt: now },
+    { id: 'arm_test_ss2', schoolId, code: 'SS2', name: 'SS 2', isActive: true, createdAt: now },
+    { id: 'arm_test_ss3', schoolId, code: 'SS3', name: 'SS 3', isActive: true, createdAt: now },
   ];
 
   const subjects: Subject[] = [
-    { id: subMth, schoolId, code: 'MTH', name: 'Mathematics', departmentId: depGenId, createdAt: now },
-    { id: subEng, schoolId, code: 'ENG', name: 'English Language', departmentId: depGenId, createdAt: now },
-    { id: subPhy, schoolId, code: 'PHY', name: 'Physics', departmentId: depSciId, createdAt: now },
-    { id: subChm, schoolId, code: 'CHM', name: 'Chemistry', departmentId: depSciId, createdAt: now },
+    { id: subMth, schoolId, code: 'MTH', name: 'Mathematics', isShared: true, isActive: true, createdAt: now },
+    { id: subEng, schoolId, code: 'ENG', name: 'English Language', isShared: true, isActive: true, createdAt: now },
+    { id: subPhy, schoolId, code: 'PHY', name: 'Physics', departmentId: depSciId, departmentIds: [depSciId], isShared: false, isActive: true, createdAt: now },
+    { id: subChm, schoolId, code: 'CHM', name: 'Chemistry', departmentId: depSciId, departmentIds: [depSciId], isShared: false, isActive: true, createdAt: now },
   ];
 
   const classes: SchoolClass[] = [
@@ -869,13 +897,45 @@ export function buildDemoTestingSchoolDataset(ownerUid: string, ownerName: strin
       id: clsSs2Sci,
       schoolId,
       name: 'Model Science',
+      code: 'SCI-S2',
+      armId: 'arm_test_ss2',
       arm: 'SS 2',
       level: 'SS 2',
       departmentId: depSciId,
       departmentCode: 'SCI',
       classMasterUid: 'demo_class_master',
       subjectIds: [subMth, subEng, subPhy, subChm],
+      isActive: true,
       createdAt: now,
+    },
+  ];
+
+  const subjectAssignments: SubjectTeacherAssignment[] = [
+    {
+      id: `${clsSs2Sci}__${subMth}__demo_subject_teacher`,
+      schoolId,
+      classId: clsSs2Sci,
+      subjectId: subMth,
+      teacherUid: 'demo_subject_teacher',
+      teacherName: 'Isyaku Ibrahim Tofa',
+      assignedByUid: 'demo_class_master',
+      assignedByName: 'Hajiya Amina Yusuf Bello',
+      isActive: true,
+      assignedAt: now,
+      updatedAt: now,
+    },
+    {
+      id: `${clsSs2Sci}__${subPhy}__demo_subject_teacher`,
+      schoolId,
+      classId: clsSs2Sci,
+      subjectId: subPhy,
+      teacherUid: 'demo_subject_teacher',
+      teacherName: 'Isyaku Ibrahim Tofa',
+      assignedByUid: 'demo_class_master',
+      assignedByName: 'Hajiya Amina Yusuf Bello',
+      isActive: true,
+      assignedAt: now,
+      updatedAt: now,
     },
   ];
 
@@ -963,8 +1023,10 @@ export function buildDemoTestingSchoolDataset(ownerUid: string, ownerName: strin
     sessions,
     terms,
     departments,
+    arms,
     classes,
     subjects,
+    subjectAssignments,
     students,
     examSchedules,
     notifications,
@@ -1033,8 +1095,10 @@ export async function persistTestingDataset(dataset: SchoolDataset): Promise<voi
     dataset.sessions.forEach((x) => batch.set(doc(db, `${root}/sessions`, x.id), x));
     dataset.terms.forEach((x) => batch.set(doc(db, `${root}/terms`, x.id), x));
     dataset.departments.forEach((x) => batch.set(doc(db, `${root}/departments`, x.id), x));
+    dataset.arms.forEach((x) => batch.set(doc(db, `${root}/arms`, x.id), x));
     dataset.classes.forEach((x) => batch.set(doc(db, `${root}/classes`, x.id), x));
     dataset.subjects.forEach((x) => batch.set(doc(db, `${root}/subjects`, x.id), x));
+    dataset.subjectAssignments.forEach((x) => batch.set(doc(db, `${root}/subject_assignments`, x.id), x));
     dataset.students.forEach((x) => batch.set(doc(db, `${root}/students`, x.id), x));
     dataset.examSchedules.forEach((x) => batch.set(doc(db, `${root}/exam_schedules`, x.id), x));
     dataset.notifications.forEach((x) => batch.set(doc(db, `${root}/notifications`, x.id), x));
@@ -1057,8 +1121,10 @@ export async function resetTestingSchool(schoolId: string): Promise<void> {
     'sessions',
     'terms',
     'departments',
+    'arms',
     'classes',
     'subjects',
+    'subject_assignments',
     'students',
     'exam_schedules',
     'notifications',

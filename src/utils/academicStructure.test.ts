@@ -1,0 +1,311 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  canTeacherAccessClassSubject,
+  getClassesUsingSubject,
+  getClassMasterClasses,
+  getEffectiveTeacherAssignments,
+  getEligibleSubjectTeachers,
+  getHistoricalDependencies,
+  isDuplicateArm,
+  isDuplicateClass,
+  isDuplicateDepartment,
+  isDuplicateSubject,
+  makeSubjectAssignmentId,
+  syncClassMasterMembership,
+  validateSubjectTeacherAssignment,
+} from './academicStructure';
+import type {
+  AcademicArm,
+  Department,
+  School,
+  SchoolClass,
+  SchoolMember,
+  Subject,
+  SubjectTeacherAssignment,
+} from '../types/smartreport';
+import { ROLE_TEMPLATE_PERMISSIONS } from './permissions';
+
+const now = '2026-01-10T00:00:00Z';
+
+const school: School = {
+  id: 'sch-1',
+  name: 'Model College',
+  code: 'MDL',
+  address: 'Kano',
+  contactEmail: 'info@mdl.edu',
+  contactPhone: '08000000000',
+  environment: 'testing',
+  status: 'Active',
+  activeSessionId: 'ses-1',
+  activeTermId: 'trm-1',
+  ownerUid: 'prn-1',
+  createdAt: now,
+  updatedAt: now,
+};
+
+const departments: Department[] = [
+  { id: 'dep-sci', schoolId: 'sch-1', code: 'SCI', name: 'Science', isActive: true, createdAt: now },
+  { id: 'dep-art', schoolId: 'sch-1', code: 'ART', name: 'Art', isActive: true, createdAt: now },
+];
+
+const arms: AcademicArm[] = [
+  { id: 'arm-ss1', schoolId: 'sch-1', code: 'SS1', name: 'SS 1', isActive: true, createdAt: now },
+];
+
+const subjects: Subject[] = [
+  { id: 'sub-eng', schoolId: 'sch-1', code: 'ENG', name: 'English Language', isShared: true, isActive: true, createdAt: now },
+  { id: 'sub-bio', schoolId: 'sch-1', code: 'BIO', name: 'Biology', departmentIds: ['dep-sci'], isShared: false, isActive: true, createdAt: now },
+  { id: 'sub-lit', schoolId: 'sch-1', code: 'LIT', name: 'Literature', departmentIds: ['dep-art'], isShared: false, isActive: true, createdAt: now },
+];
+
+const classes: SchoolClass[] = [
+  {
+    id: 'cls-sci-m1',
+    schoolId: 'sch-1',
+    name: 'Model One',
+    code: 'SCI-M1',
+    armId: 'arm-ss1',
+    arm: 'SS 1',
+    level: 'SS 1',
+    departmentId: 'dep-sci',
+    departmentCode: 'SCI',
+    classMasterUid: 'cm-sci',
+    subjectIds: ['sub-eng', 'sub-bio'],
+    isActive: true,
+    createdAt: now,
+  },
+  {
+    id: 'cls-art-s1',
+    schoolId: 'sch-1',
+    name: 'SS One',
+    code: 'ART-S1',
+    armId: 'arm-ss1',
+    arm: 'SS 1',
+    level: 'SS 1',
+    departmentId: 'dep-art',
+    departmentCode: 'ART',
+    classMasterUid: 'cm-art',
+    subjectIds: ['sub-eng', 'sub-lit'],
+    isActive: true,
+    createdAt: now,
+  },
+];
+
+const makeMember = (overrides: Partial<SchoolMember>): SchoolMember => ({
+  uid: 'u-x',
+  schoolId: 'sch-1',
+  displayName: 'Staff Member',
+  staffId: 'MDL-STF-001',
+  roleLabel: 'Subject Teacher',
+  roleTemplates: ['subject_teacher'],
+  permissions: [...ROLE_TEMPLATE_PERMISSIONS.subject_teacher],
+  assignedClassIds: [],
+  assignedSubjectAssignments: [],
+  classMasterClassIds: [],
+  status: 'Active',
+  activationMethod: 'google',
+  createdAt: now,
+  updatedAt: now,
+  ...overrides,
+});
+
+const principal = makeMember({
+  uid: 'prn-1',
+  displayName: 'Dr. Principal',
+  roleLabel: 'Principal',
+  roleTemplates: ['principal'],
+  permissions: [...ROLE_TEMPLATE_PERMISSIONS.principal],
+});
+
+const cmSci = makeMember({
+  uid: 'cm-sci',
+  displayName: 'Class Master Science',
+  roleLabel: 'Class Master',
+  roleTemplates: ['class_master'],
+  permissions: [...ROLE_TEMPLATE_PERMISSIONS.class_master],
+  classMasterClassIds: ['cls-sci-m1'],
+});
+
+const teacherA = makeMember({ uid: 'tch-a', displayName: 'Teacher Alpha', staffId: 'MDL-TCH-001' });
+const teacherB = makeMember({ uid: 'tch-b', displayName: 'Teacher Beta', staffId: 'MDL-TCH-002' });
+const inactiveTeacher = makeMember({ uid: 'tch-off', displayName: 'Teacher Off', status: 'Suspended' });
+const otherSchoolTeacher = makeMember({ uid: 'tch-other', schoolId: 'sch-2', displayName: 'Outsider' });
+
+test('duplicate validation prevents duplicate departments, arms, subjects, and classes', () => {
+  assert.equal(isDuplicateDepartment(departments, 'science', 'SC2').duplicate, true);
+  assert.equal(isDuplicateDepartment(departments, 'Commercial', 'SCI').duplicate, true);
+  assert.equal(isDuplicateDepartment(departments, 'Commercial', 'COM').duplicate, false);
+
+  assert.equal(isDuplicateArm(arms, 'ss 1', 'S1').duplicate, true);
+  assert.equal(isDuplicateArm(arms, 'Senior One', 'SS1').duplicate, true);
+  assert.equal(isDuplicateArm(arms, 'SS 2', 'SS2').duplicate, false);
+
+  assert.equal(isDuplicateSubject(subjects, 'english language', 'ENL').duplicate, true);
+  assert.equal(isDuplicateSubject(subjects, 'Eng Lang', 'ENG').duplicate, true);
+  assert.equal(isDuplicateSubject(subjects, 'Physics', 'PHY').duplicate, false);
+
+  // Same arm can be reused across different departments without duplication
+  assert.equal(
+    isDuplicateClass(classes, 'Model One', 'ARB-M1', 'dep-arb', 'arm-ss1', 'SS 1').duplicate,
+    false
+  );
+  assert.equal(
+    isDuplicateClass(classes, 'Model One', 'SCI-M1', 'dep-sci', 'arm-ss1', 'SS 1').duplicate,
+    true
+  );
+  // Shared subject appears across multiple classes without duplicating catalogue entries
+  assert.equal(getClassesUsingSubject(classes, 'sub-eng').length, 2);
+  assert.equal(getClassesUsingSubject(classes, 'sub-bio').length, 1);
+});
+
+test('Class Master can assign eligible active Subject Teachers ONLY within assigned class and approved subjects', () => {
+  const dataset = { school, classes, subjects };
+
+  // Allowed: Science Class Master assigns active Subject Teacher to approved Biology in Model One
+  assert.equal(
+    validateSubjectTeacherAssignment({
+      dataset,
+      actor: cmSci,
+      isPrincipalOrOwner: false,
+      classId: 'cls-sci-m1',
+      subjectId: 'sub-bio',
+      targetTeacher: teacherA,
+    }).allowed,
+    true
+  );
+
+  // Denied: Science Class Master tries to assign teacher to Art class
+  assert.equal(
+    validateSubjectTeacherAssignment({
+      dataset,
+      actor: cmSci,
+      isPrincipalOrOwner: false,
+      classId: 'cls-art-s1',
+      subjectId: 'sub-lit',
+      targetTeacher: teacherA,
+    }).allowed,
+    false
+  );
+
+  // Denied: Science Class Master tries to assign Literature (not approved for Model One!)
+  assert.equal(
+    validateSubjectTeacherAssignment({
+      dataset,
+      actor: cmSci,
+      isPrincipalOrOwner: false,
+      classId: 'cls-sci-m1',
+      subjectId: 'sub-lit',
+      targetTeacher: teacherA,
+    }).allowed,
+    false
+  );
+
+  // Denied: Assigning inactive teacher or teacher from another school
+  assert.equal(
+    validateSubjectTeacherAssignment({
+      dataset,
+      actor: cmSci,
+      isPrincipalOrOwner: false,
+      classId: 'cls-sci-m1',
+      subjectId: 'sub-bio',
+      targetTeacher: inactiveTeacher,
+    }).allowed,
+    false
+  );
+  assert.equal(
+    validateSubjectTeacherAssignment({
+      dataset,
+      actor: cmSci,
+      isPrincipalOrOwner: false,
+      classId: 'cls-sci-m1',
+      subjectId: 'sub-bio',
+      targetTeacher: otherSchoolTeacher,
+    }).allowed,
+    false
+  );
+
+  // Principal can oversee / correct any valid school class-subject assignment
+  assert.equal(
+    validateSubjectTeacherAssignment({
+      dataset,
+      actor: principal,
+      isPrincipalOrOwner: true,
+      classId: 'cls-art-s1',
+      subjectId: 'sub-lit',
+      targetTeacher: teacherB,
+    }).allowed,
+    true
+  );
+
+  assert.equal(getEligibleSubjectTeachers([principal, cmSci, teacherA, teacherB, inactiveTeacher]).length, 2);
+  assert.deepEqual(
+    getClassMasterClasses(classes, cmSci).map((c) => c.id),
+    ['cls-sci-m1']
+  );
+});
+
+test('Subject Teacher access strictly follows active assignments and revokes immediately', () => {
+  const assignId = makeSubjectAssignmentId('cls-sci-m1', 'sub-eng', 'tch-a');
+  const activeAssignment: SubjectTeacherAssignment = {
+    id: assignId,
+    schoolId: 'sch-1',
+    classId: 'cls-sci-m1',
+    subjectId: 'sub-eng',
+    teacherUid: 'tch-a',
+    teacherName: 'Teacher Alpha',
+    assignedByUid: 'cm-sci',
+    assignedByName: 'Class Master Science',
+    isActive: true,
+    assignedAt: now,
+    updatedAt: now,
+  };
+
+  const teacherWithLegacy = makeMember({
+    ...teacherA,
+    assignedSubjectAssignments: [{ classId: 'cls-sci-m1', subjectId: 'sub-eng' }],
+  });
+
+  // Active assignment grants access to assigned subject only (NOT Biology or Art class)
+  const dsActive = { classes, subjects, subjectAssignments: [activeAssignment] };
+  assert.equal(canTeacherAccessClassSubject(dsActive, teacherWithLegacy, 'cls-sci-m1', 'sub-eng'), true);
+  assert.equal(canTeacherAccessClassSubject(dsActive, teacherWithLegacy, 'cls-sci-m1', 'sub-bio'), false);
+  assert.equal(canTeacherAccessClassSubject(dsActive, teacherWithLegacy, 'cls-art-s1', 'sub-eng'), false);
+
+  // Revoking explicit assignment MUST immediately block access even if legacy array still lists it!
+  const dsRevoked = {
+    classes,
+    subjects,
+    subjectAssignments: [{ ...activeAssignment, isActive: false, revokedAt: now, revokedReason: 'Reassigned' }],
+  };
+  assert.equal(canTeacherAccessClassSubject(dsRevoked, teacherWithLegacy, 'cls-sci-m1', 'sub-eng'), false);
+  assert.equal(getEffectiveTeacherAssignments(dsRevoked, teacherWithLegacy).length, 0);
+});
+
+test('syncClassMasterMembership updates previous and new Class Master cleanly', () => {
+  const { changedMembers, nextMembers } = syncClassMasterMembership(
+    [cmSci, teacherA],
+    'cls-sci-m1',
+    'cm-sci',
+    'tch-a',
+    now
+  );
+  assert.equal(changedMembers.length, 2);
+  assert.deepEqual(nextMembers.find((m) => m.uid === 'cm-sci')?.classMasterClassIds, []);
+  assert.deepEqual(nextMembers.find((m) => m.uid === 'tch-a')?.classMasterClassIds, ['cls-sci-m1']);
+});
+
+test('getHistoricalDependencies protects departments, arms, classes, and subjects with records', () => {
+  const ds = {
+    classes,
+    students: [{ id: 'stu-1', schoolId: 'sch-1', studentNumber: 'MDL-001', fullName: 'A', gender: 'Male' as const, classId: 'cls-sci-m1', status: 'Active' as const, createdAt: now, updatedAt: now }],
+    assessments: [],
+    reportCards: [],
+    subjectAssignments: [],
+  };
+  assert.equal(getHistoricalDependencies(ds, 'department', 'dep-sci').hasDependencies, true);
+  assert.equal(getHistoricalDependencies(ds, 'arm', 'arm-ss1').hasDependencies, true);
+  assert.equal(getHistoricalDependencies(ds, 'class', 'cls-sci-m1').hasDependencies, true);
+  assert.equal(getHistoricalDependencies(ds, 'subject', 'sub-eng').hasDependencies, true);
+  assert.equal(getHistoricalDependencies(ds, 'subject', 'sub-unused').hasDependencies, false);
+});

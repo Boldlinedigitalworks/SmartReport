@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Upload } from 'lucide-react';
 import type {
   AcademicSession,
@@ -632,355 +632,440 @@ export function SessionsAndTermsPanel({
 
 export function ClassesAndSubjectsPanel({
   dataset,
+  actor,
   canManage,
+  isPrincipalOrOwner,
+  isClassMaster,
   onSaveClass,
-  onSaveSubject,
-  onUpdateConfiguredArms,
+  onRevokeAssignment,
 }: {
   dataset: SchoolDataset;
+  actor: SchoolMember;
   canManage: boolean;
-  onSaveClass: (cls: SchoolClass) => void;
-  onSaveSubject: (subj: Subject) => void;
-  onUpdateConfiguredArms?: (arms: string[]) => void;
+  isPrincipalOrOwner: boolean;
+  isClassMaster: boolean;
+  onSaveClass: (cls: SchoolClass, previous?: SchoolClass) => void;
+  onRevokeAssignment?: (assignmentId: string, reason: string) => void;
 }) {
-  const configuredArms = dataset.school.configuredArms?.length
-    ? dataset.school.configuredArms
-    : DEFAULT_CLASS_ARMS;
+  const activeDepartments = useMemo(
+    () =>
+      [...dataset.departments]
+        .filter((d) => d.isActive !== false)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
+    [dataset.departments]
+  );
+
+  const activeArms = useMemo(
+    () =>
+      [...dataset.arms]
+        .filter((a) => a.isActive !== false)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
+    [dataset.arms]
+  );
 
   const [clsName, setClsName] = useState('');
-  const [clsArm, setClsArm] = useState(configuredArms[0] ?? 'SS 2');
-  const [clsDeptId, setClsDeptId] = useState(dataset.departments[0]?.id ?? '');
-  const [newArmInput, setNewArmInput] = useState('');
-  const [subjName, setSubjName] = useState('');
-  const [subjCode, setSubjCode] = useState('');
-  const [subjDeptId, setSubjDeptId] = useState(dataset.departments[0]?.id ?? '');
+  const [clsCode, setClsCode] = useState('');
+  const [clsArmId, setClsArmId] = useState(activeArms[0]?.id ?? '');
+  const [clsDeptId, setClsDeptId] = useState(activeDepartments[0]?.id ?? '');
+  const [formError, setFormError] = useState('');
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [revokeReason, setRevokeReason] = useState('');
 
-  const deptById = new Map(dataset.departments.map((d) => [d.id, d]));
+  const deptById = useMemo(() => new Map(dataset.departments.map((d) => [d.id, d])), [dataset.departments]);
+  const armById = useMemo(() => new Map(dataset.arms.map((a) => [a.id, a])), [dataset.arms]);
+  const subjectById = useMemo(() => new Map(dataset.subjects.map((s) => [s.id, s])), [dataset.subjects]);
+  const memberByUid = useMemo(() => new Map(dataset.members.map((m) => [m.uid, m])), [dataset.members]);
 
-  const toggleSubjectOnClass = (cls: SchoolClass, subjectId: string) => {
-    const exists = cls.subjectIds.includes(subjectId);
-    const subjectIds = exists
-      ? cls.subjectIds.filter((id) => id !== subjectId)
-      : [...cls.subjectIds, subjectId];
-    onSaveClass({ ...cls, subjectIds });
-  };
+  const sortedMembers = useMemo(
+    () =>
+      [...dataset.members]
+        .filter((m) => m.status === 'Active' && !m.isCommonStaff)
+        .sort((a, b) => a.displayName.trim().localeCompare(b.displayName.trim(), undefined, { sensitivity: 'base' })),
+    [dataset.members]
+  );
 
-  const handleAddConfiguredArm = (e: React.FormEvent) => {
+  // Subject Teacher view: strictly active assigned class-subject pairs
+  const isPureSubjectTeacher = !canManage && !isPrincipalOrOwner && !isClassMaster;
+  const teacherAssignments = useMemo(() => {
+    if (!isPureSubjectTeacher) return [];
+    const activeMap = new Set(dataset.classes.filter((c) => c.isActive !== false).map((c) => c.id));
+    const explicit = dataset.subjectAssignments.filter((a) => a.teacherUid === actor.uid);
+    const explicitKeys = new Set(explicit.map((a) => `${a.classId}__${a.subjectId}`));
+    const merged: { classId: string; subjectId: string; assignedByName?: string }[] = [];
+    for (const a of explicit) {
+      if (a.isActive && activeMap.has(a.classId)) {
+        merged.push({ classId: a.classId, subjectId: a.subjectId, assignedByName: a.assignedByName });
+      }
+    }
+    for (const leg of actor.assignedSubjectAssignments ?? []) {
+      const k = `${leg.classId}__${leg.subjectId}`;
+      if (!explicitKeys.has(k) && activeMap.has(leg.classId)) {
+        merged.push({ classId: leg.classId, subjectId: leg.subjectId });
+      }
+    }
+    return merged;
+  }, [isPureSubjectTeacher, dataset.classes, dataset.subjectAssignments, actor]);
+
+  const visibleClasses = useMemo(() => {
+    if (canManage || isPrincipalOrOwner) {
+      return [...dataset.classes].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    }
+    if (isClassMaster) {
+      const assignedIds = new Set(actor.classMasterClassIds ?? []);
+      return dataset.classes
+        .filter((c) => assignedIds.has(c.id) || c.classMasterUid === actor.uid)
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    }
+    const clsIds = new Set(teacherAssignments.map((a) => a.classId));
+    return dataset.classes.filter((c) => clsIds.has(c.id));
+  }, [canManage, isPrincipalOrOwner, isClassMaster, dataset.classes, actor, teacherAssignments]);
+
+  const handleCreateClass = (e: React.FormEvent) => {
     e.preventDefault();
-    const clean = newArmInput.trim().toUpperCase().replace(/\s+/g, ' ');
-    if (!clean || configuredArms.includes(clean)) return;
-    onUpdateConfiguredArms?.([...configuredArms, clean]);
-    setClsArm(clean);
-    setNewArmInput('');
+    setFormError('');
+    const name = clsName.trim();
+    const code = clsCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!name) return;
+    if (code && dataset.classes.some((c) => c.code?.toUpperCase() === code)) {
+      setFormError(`Class abbreviation "${code}" is already in use.`);
+      return;
+    }
+    const pickedDept = deptById.get(clsDeptId);
+    const pickedArm = armById.get(clsArmId);
+    const now = new Date().toISOString();
+    onSaveClass({
+      id: makeUniqueId('cls'),
+      schoolId: dataset.school.id,
+      name,
+      code: code || undefined,
+      armId: pickedArm?.id,
+      arm: pickedArm?.name ?? '',
+      level: pickedArm?.name ?? '',
+      departmentId: pickedDept?.id,
+      departmentCode: pickedDept?.code,
+      subjectIds: [],
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    setClsName('');
+    setClsCode('');
   };
 
-  const handleRemoveConfiguredArm = (arm: string) => {
-    if (configuredArms.length <= 1) return;
-    onUpdateConfiguredArms?.(configuredArms.filter((a) => a !== arm));
-  };
+  const title = isPureSubjectTeacher
+    ? 'My Subjects & Classes'
+    : !canManage && isClassMaster
+    ? 'My Assigned Class'
+    : 'Classes & Assignments';
+
+  const subtitle = isPureSubjectTeacher
+    ? 'Classes and subjects currently assigned to your account by your Class Master.'
+    : !canManage && isClassMaster
+    ? 'View your assigned class, approved subjects, and active students. Assign Subject Teachers under Subjects & Subject Teachers.'
+    : 'Create teaching classes linked to departments and reusable arms, assign Class Masters, and oversee Subject Teacher assignments.';
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-[#0F2A44]">Classes &amp; Assignments</h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Enter each class full name (e.g. Model Science), select its configured arm (e.g. SS 2), and link it to a department (e.g. SCI, ART).
-        </p>
+        <h1 className="text-2xl font-bold text-[#0F2A44]">{title}</h1>
+        <p className="text-sm text-slate-600 mt-1">{subtitle}</p>
       </div>
 
-      {/* Principal-configured Arms Bar */}
-      {canManage && onUpdateConfiguredArms && (
-        <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-[#0F2A44]">Configured Class Arms / Levels</h2>
-              <p className="text-xs text-slate-500">
-                Manage the arm dropdown choices available when creating or editing classes.
-              </p>
-            </div>
-            <form onSubmit={handleAddConfiguredArm} className="flex items-center gap-2">
-              <input
-                value={newArmInput}
-                onChange={(e) => setNewArmInput(e.target.value)}
-                placeholder="Add arm (e.g. SS 3)"
-                maxLength={16}
-                className="w-40 px-2.5 py-1.5 border border-slate-300 rounded text-xs"
-              />
-              <button
-                type="submit"
-                className="px-3 py-1.5 text-xs font-medium bg-[#0F2A44] text-white rounded hover:bg-[#163A5F]"
-              >
-                Add Arm
-              </button>
-            </form>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {configuredArms.map((arm) => (
-              <span
-                key={arm}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-slate-50 border border-slate-200 rounded text-slate-800"
-              >
-                {arm}
-                {configuredArms.length > 1 && (
-                  <button
-                    type="button"
-                    aria-label={`Remove arm ${arm}`}
-                    onClick={() => handleRemoveConfiguredArm(arm)}
-                    className="text-slate-400 hover:text-red-600"
-                  >
-                    ×
-                  </button>
-                )}
-              </span>
-            ))}
-          </div>
-        </section>
+      {formError && (
+        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
+          {formError}
+        </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section className="lg:col-span-2 bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <h2 className="text-base font-semibold text-[#0F2A44]">Classes</h2>
-          <div className="space-y-4">
-            {dataset.classes.length === 0 ? (
-              <p className="text-sm text-slate-500 py-4">No classes created yet.</p>
-            ) : (
-              dataset.classes.map((cls) => {
-                const dept = cls.departmentId ? deptById.get(cls.departmentId) : undefined;
+      {/* Create Class Form (Principal only) */}
+      {canManage && (
+        <form
+          onSubmit={handleCreateClass}
+          className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3"
+        >
+          <h2 className="text-sm font-semibold text-[#0F2A44]">Create New Teaching Class</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <input
+              required
+              value={clsName}
+              onChange={(e) => setClsName(e.target.value)}
+              placeholder="Class Name (e.g. Model One)"
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <input
+              value={clsCode}
+              onChange={(e) => setClsCode(e.target.value.toUpperCase())}
+              placeholder="Abbreviation (e.g. SCI-M1)"
+              maxLength={20}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+            />
+            <select
+              aria-label="Class Department"
+              value={clsDeptId}
+              onChange={(e) => setClsDeptId(e.target.value)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              <option value="">General / No Dept</option>
+              {activeDepartments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code} — {d.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Class Arm / Level"
+              value={clsArmId}
+              onChange={(e) => setClsArmId(e.target.value)}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+            >
+              <option value="">Select Arm / Level</option>
+              {activeArms.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} ({a.code})
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              className="rounded-lg bg-[#0F2A44] text-white px-4 py-2 text-sm font-semibold hover:bg-[#163A5F]"
+            >
+              Create Class
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Configure approved subjects for each class in <strong>Departments &amp; Subjects → D. Class Subject Config</strong>. Assign its Class Master below; the Class Master will then assign Subject Teachers.
+          </p>
+        </form>
+      )}
+
+      {/* Subject Teacher Assignments Quick View */}
+      {isPureSubjectTeacher && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+          <h2 className="text-sm font-semibold text-[#0F2A44] mb-3">Assigned Subjects ({teacherAssignments.length})</h2>
+          {teacherAssignments.length === 0 ? (
+            <p className="text-sm text-slate-500 py-4">
+              You have no active subject assignments yet. Once your Class Master assigns you to approved subjects, they will appear here and under CA &amp; Exam Entry.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {teacherAssignments.map((a) => {
+                const cls = dataset.classes.find((c) => c.id === a.classId);
+                const sub = subjectById.get(a.subjectId);
+                if (!cls || !sub) return null;
                 return (
-                  <div key={cls.id} className="border border-slate-200 rounded-md p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h3 className="font-semibold text-[#0F2A44]">
-                          {formatClassFullLabel(cls.name, cls.arm, dept?.code ?? cls.departmentCode)}
-                        </h3>
-                        <p className="text-xs text-slate-500">
-                          Arm: {cls.arm || cls.level || '—'} · Department: {dept ? `${dept.code} — ${dept.name}` : cls.departmentCode || 'General'} · {cls.subjectIds.length} subjects ·{' '}
-                          {dataset.students.filter((s) => s.classId === cls.id && s.status === 'Active').length} active students
-                        </p>
-                      </div>
-                      {canManage && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <select
-                            aria-label={`Class Arm for ${cls.name}`}
-                            value={cls.arm ?? cls.level ?? ''}
-                            onChange={(e) =>
-                              onSaveClass({ ...cls, arm: e.target.value, level: e.target.value })
-                            }
-                            className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
-                          >
-                            {!configuredArms.includes(cls.arm ?? '') && cls.arm && (
-                              <option value={cls.arm}>{cls.arm}</option>
-                            )}
-                            {configuredArms.map((arm) => (
-                              <option key={arm} value={arm}>{arm}</option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label={`Department for ${cls.name}`}
-                            value={cls.departmentId ?? ''}
-                            onChange={(e) => {
-                              const picked = deptById.get(e.target.value);
-                              onSaveClass({
-                                ...cls,
-                                departmentId: picked?.id,
-                                departmentCode: picked?.code,
-                              });
-                            }}
-                            className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
-                          >
-                            <option value="">General</option>
-                            {dataset.departments.map((d) => (
-                              <option key={d.id} value={d.id}>
-                                {d.code} — {d.name}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label={`Class Master for ${cls.name}`}
-                            value={cls.classMasterUid ?? ''}
-                            onChange={(e) => {
-                              const next: SchoolClass = { ...cls };
-                              if (e.target.value) {
-                                next.classMasterUid = e.target.value;
-                              } else {
-                                delete next.classMasterUid;
-                              }
-                              onSaveClass(next);
-                            }}
-                            className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
-                          >
-                            <option value="">Assign Class Master...</option>
-                            {[...dataset.members]
-                              .sort((a, b) => a.displayName.trim().localeCompare(b.displayName.trim(), undefined, { sensitivity: 'base' }))
-                              .map((m) => (
-                                <option key={m.uid} value={m.uid}>
-                                  {m.displayName} ({m.staffId})
-                                </option>
-                              ))}
-                          </select>
-                        </div>
+                  <div key={`${a.classId}__${a.subjectId}`} className="border border-slate-200 rounded-lg p-3.5 bg-slate-50/70">
+                    <p className="font-semibold text-[#0F2A44] text-sm">{formatSubjectDisplay(sub.code, sub.name)}</p>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      {formatClassFullLabel(cls.name, cls.arm, cls.departmentCode)}
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {dataset.students.filter((s) => s.classId === cls.id && s.status === 'Active').length} active students
+                      {a.assignedByName ? ` · Assigned by ${a.assignedByName}` : ''}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Classes List */}
+      <div className="space-y-4">
+        {visibleClasses.length === 0 ? (
+          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+            No classes available for your current view.
+          </div>
+        ) : (
+          visibleClasses.map((cls) => {
+            const active = cls.isActive !== false;
+            const dept = cls.departmentId ? deptById.get(cls.departmentId) : undefined;
+            const arm = cls.armId ? armById.get(cls.armId) : undefined;
+            const master = cls.classMasterUid ? memberByUid.get(cls.classMasterUid) : undefined;
+            const classAssignments = dataset.subjectAssignments.filter(
+              (a) => a.classId === cls.id && a.isActive
+            );
+            const activeStudents = dataset.students.filter(
+              (s) => s.classId === cls.id && s.status === 'Active'
+            ).length;
+
+            return (
+              <div
+                key={cls.id}
+                className={`bg-white border rounded-xl p-5 shadow-sm space-y-4 ${
+                  active ? 'border-slate-200' : 'border-amber-200 bg-amber-50/30'
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {cls.code && (
+                        <span className="font-mono text-xs font-bold text-[#0F2A44] bg-slate-100 px-2 py-0.5 rounded">
+                          {cls.code}
+                        </span>
                       )}
+                      <h3 className="text-base font-bold text-[#0F2A44]">
+                        {formatClassFullLabel(cls.name, arm?.name ?? cls.arm, dept?.code ?? cls.departmentCode)}
+                      </h3>
+                      <span className={`text-xs font-semibold ${active ? 'text-emerald-700' : 'text-amber-700'}`}>
+                        {active ? 'Active' : 'Inactive'}
+                      </span>
                     </div>
-                    <div className="flex flex-wrap gap-2">
-                      {dataset.subjects.map((sub) => {
-                        const active = cls.subjectIds.includes(sub.id);
+                    <p className="text-xs text-slate-500 mt-1">
+                      Class Master: <strong className="text-slate-800">{master?.displayName ?? 'Unassigned'}</strong> ·{' '}
+                      {cls.subjectIds.length} approved subject(s) · {classAssignments.length} teacher assignment(s) · {activeStudents} active student(s)
+                    </p>
+                  </div>
+
+                  {canManage && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label={`Class Arm for ${cls.name}`}
+                        value={cls.armId ?? ''}
+                        onChange={(e) => {
+                          const picked = armById.get(e.target.value);
+                          onSaveClass(
+                            {
+                              ...cls,
+                              armId: picked?.id,
+                              arm: picked?.name ?? cls.arm,
+                              level: picked?.name ?? cls.level,
+                              updatedAt: new Date().toISOString(),
+                            },
+                            cls
+                          );
+                        }}
+                        className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+                      >
+                        <option value="">Arm: {cls.arm || '—'}</option>
+                        {activeArms.map((a) => (
+                          <option key={a.id} value={a.id}>{a.name} ({a.code})</option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label={`Department for ${cls.name}`}
+                        value={cls.departmentId ?? ''}
+                        onChange={(e) => {
+                          const picked = deptById.get(e.target.value);
+                          onSaveClass(
+                            {
+                              ...cls,
+                              departmentId: picked?.id,
+                              departmentCode: picked?.code,
+                              updatedAt: new Date().toISOString(),
+                            },
+                            cls
+                          );
+                        }}
+                        className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+                      >
+                        <option value="">General</option>
+                        {dataset.departments.map((d) => (
+                          <option key={d.id} value={d.id}>{d.code} — {d.name}</option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label={`Class Master for ${cls.name}`}
+                        value={cls.classMasterUid ?? ''}
+                        onChange={(e) => {
+                          const next: SchoolClass = { ...cls, updatedAt: new Date().toISOString() };
+                          if (e.target.value) next.classMasterUid = e.target.value;
+                          else delete next.classMasterUid;
+                          onSaveClass(next, cls);
+                        }}
+                        className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white font-medium"
+                      >
+                        <option value="">Assign Class Master...</option>
+                        {sortedMembers.map((m) => (
+                          <option key={m.uid} value={m.uid}>
+                            {m.displayName} ({m.staffId})
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSaveClass({ ...cls, isActive: !active, updatedAt: new Date().toISOString() }, cls)
+                        }
+                        className="px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        {active ? 'Deactivate' : 'Activate'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Principal Oversight: Configured Subjects & Class-Master-Assigned Subject Teachers */}
+                <div className="border-t border-slate-100 pt-3">
+                  <p className="text-xs font-semibold text-slate-700 mb-2">
+                    Approved Subjects &amp; Assigned Subject Teachers (Managed by Class Master)
+                  </p>
+                  {cls.subjectIds.length === 0 ? (
+                    <p className="text-xs text-slate-400 italic">
+                      No approved subjects configured yet. Use Departments &amp; Subjects → D. Class Subject Config.
+                    </p>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+                      {cls.subjectIds.map((subId) => {
+                        const sub = subjectById.get(subId);
+                        if (!sub) return null;
+                        const assigns = classAssignments.filter((a) => a.subjectId === subId);
                         return (
-                          <button
-                            key={sub.id}
-                            type="button"
-                            disabled={!canManage}
-                            onClick={() => toggleSubjectOnClass(cls, sub.id)}
-                            className={`px-2.5 py-1 text-xs rounded border transition-colors ${
-                              active
-                                ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
-                                : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-                            }`}
-                          >
-                            {formatSubjectDisplay(sub.code, sub.name)}
-                          </button>
+                          <div key={subId} className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 space-y-1">
+                            <p className="font-semibold text-[#0F2A44]">
+                              {formatSubjectDisplay(sub.code, sub.name)}
+                            </p>
+                            {assigns.length === 0 ? (
+                              <p className="text-amber-700">Awaiting Class Master assignment</p>
+                            ) : (
+                              assigns.map((a) => (
+                                <div key={a.id} className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-slate-700 font-medium">{a.teacherName}</span>
+                                    {canManage && onRevokeAssignment && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setRevokingId(revokingId === a.id ? null : a.id)}
+                                        className="text-red-700 hover:underline font-semibold"
+                                      >
+                                        Revoke
+                                      </button>
+                                    )}
+                                  </div>
+                                  {canManage && onRevokeAssignment && revokingId === a.id && (
+                                    <div className="flex items-center gap-1 pt-1">
+                                      <input
+                                        value={revokeReason}
+                                        onChange={(e) => setRevokeReason(e.target.value)}
+                                        placeholder="Reason for revocation"
+                                        className="flex-1 min-w-0 rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px]"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          onRevokeAssignment(a.id, revokeReason.trim() || 'Principal oversight revocation');
+                                          setRevokingId(null);
+                                          setRevokeReason('');
+                                        }}
+                                        className="rounded bg-red-700 text-white px-2 py-0.5 text-[11px] font-semibold"
+                                      >
+                                        Confirm
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              ))
+                            )}
+                          </div>
                         );
                       })}
                     </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {canManage && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const pickedDept = deptById.get(clsDeptId);
-                onSaveClass({
-                  id: makeUniqueId('cls'),
-                  schoolId: dataset.school.id,
-                  name: clsName.trim(),
-                  arm: clsArm,
-                  level: clsArm,
-                  departmentId: pickedDept?.id,
-                  departmentCode: pickedDept?.code,
-                  subjectIds: dataset.subjects.map((s) => s.id),
-                  createdAt: new Date().toISOString(),
-                });
-                setClsName('');
-              }}
-              className="pt-4 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-4 gap-2"
-            >
-              <input
-                required
-                value={clsName}
-                onChange={(e) => setClsName(e.target.value)}
-                placeholder="Full class name (e.g. Model Science)"
-                className="sm:col-span-2 px-3 py-2 border border-slate-300 rounded text-sm"
-              />
-              <select
-                aria-label="Class Arm"
-                value={clsArm}
-                onChange={(e) => setClsArm(e.target.value)}
-                className="px-3 py-2 border border-slate-300 rounded text-sm bg-white"
-              >
-                {configuredArms.map((arm) => (
-                  <option key={arm} value={arm}>{arm}</option>
-                ))}
-              </select>
-              <select
-                aria-label="Class Department"
-                value={clsDeptId}
-                onChange={(e) => setClsDeptId(e.target.value)}
-                className="px-3 py-2 border border-slate-300 rounded text-sm bg-white"
-              >
-                <option value="">General</option>
-                {dataset.departments.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.code} — {d.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="submit"
-                className="sm:col-span-4 px-4 py-2 text-sm font-medium bg-[#0F2A44] text-white rounded hover:bg-[#163A5F]"
-              >
-                Add Class
-              </button>
-            </form>
-          )}
-        </section>
-
-        <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-          <h2 className="text-base font-semibold text-[#0F2A44]">Subject Catalog</h2>
-          <div className="divide-y divide-slate-200 text-sm">
-            {dataset.subjects.map((sub) => {
-              const dept = sub.departmentId ? deptById.get(sub.departmentId) : undefined;
-              return (
-                <div key={sub.id} className="py-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-mono text-xs font-semibold text-[#0F2A44] shrink-0">{sub.code}</span>
-                    <span className="text-slate-300 shrink-0" aria-hidden="true">|</span>
-                    <span className="font-medium text-slate-900 truncate">{sub.name}</span>
-                  </div>
-                  <span className="font-mono text-[11px] text-slate-500 shrink-0">
-                    {dept?.code ?? sub.arm ?? 'GEN'}
-                  </span>
+                  )}
                 </div>
-              );
-            })}
-          </div>
-          {canManage && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const dept = deptById.get(subjDeptId);
-                onSaveSubject({
-                  id: makeUniqueId('sub'),
-                  schoolId: dataset.school.id,
-                  name: subjName.trim(),
-                  code: subjCode.trim().toUpperCase(),
-                  arm: dept?.code ?? '',
-                  departmentId: dept?.id,
-                  createdAt: new Date().toISOString(),
-                });
-                setSubjName('');
-                setSubjCode('');
-              }}
-              className="pt-3 border-t border-slate-200 space-y-2"
-            >
-              <input
-                required
-                value={subjName}
-                onChange={(e) => setSubjName(e.target.value)}
-                placeholder="Subject name (e.g. Geography)"
-                className="w-full px-3 py-1.5 border border-slate-300 rounded text-sm"
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  required
-                  maxLength={10}
-                  value={subjCode}
-                  onChange={(e) => setSubjCode(e.target.value.toUpperCase())}
-                  placeholder="Code (e.g. GEO)"
-                  className="w-full px-3 py-1.5 border border-slate-300 rounded text-sm font-mono"
-                />
-                <select
-                  aria-label="Subject Department"
-                  value={subjDeptId}
-                  onChange={(e) => setSubjDeptId(e.target.value)}
-                  className="w-full px-2 py-1.5 border border-slate-300 rounded text-xs bg-white"
-                >
-                  <option value="">General</option>
-                  {dataset.departments.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.code} — {d.name}
-                    </option>
-                  ))}
-                </select>
               </div>
-              <button type="submit" className="w-full py-1.5 text-sm font-medium bg-[#0F2A44] text-white rounded hover:bg-[#163A5F]">
-                Add Subject
-              </button>
-            </form>
-          )}
-        </section>
+            );
+          })
+        )}
       </div>
     </div>
   );

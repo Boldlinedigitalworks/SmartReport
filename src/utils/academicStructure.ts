@@ -1,0 +1,448 @@
+import type {
+  AcademicArm,
+  Department,
+  SchoolClass,
+  SchoolDataset,
+  SchoolMember,
+  Subject,
+  SubjectTeacherAssignment,
+} from '../types/smartreport';
+import { compareByName } from './academicEngine';
+
+export function normalizeCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+}
+
+export function normalizeName(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+/**
+ * Deterministic ID matching Firestore security rules:
+ * `${classId}__${subjectId}__${teacherUid}`
+ */
+export function makeSubjectAssignmentId(
+  classId: string,
+  subjectId: string,
+  teacherUid: string
+): string {
+  return `${classId}__${subjectId}__${teacherUid}`;
+}
+
+export function isEntityActive(entity: { isActive?: boolean }): boolean {
+  return entity.isActive !== false;
+}
+
+export function isDuplicateDepartment(
+  departments: Department[],
+  name: string,
+  code: string,
+  excludeId?: string
+): { duplicate: boolean; field?: 'name' | 'code'; message?: string } {
+  const n = normalizeName(name);
+  const c = normalizeCode(code);
+  for (const d of departments) {
+    if (excludeId && d.id === excludeId) continue;
+    if (normalizeCode(d.code) === c && c.length > 0) {
+      return {
+        duplicate: true,
+        field: 'code',
+        message: `Department abbreviation "${c}" is already used by "${d.name}".`,
+      };
+    }
+    if (normalizeName(d.name) === n && n.length > 0) {
+      return {
+        duplicate: true,
+        field: 'name',
+        message: `Department name "${d.name}" already exists.`,
+      };
+    }
+  }
+  return { duplicate: false };
+}
+
+export function isDuplicateArm(
+  arms: AcademicArm[],
+  name: string,
+  code: string,
+  excludeId?: string
+): { duplicate: boolean; field?: 'name' | 'code'; message?: string } {
+  const n = normalizeName(name);
+  const c = normalizeCode(code);
+  for (const a of arms) {
+    if (excludeId && a.id === excludeId) continue;
+    if (normalizeCode(a.code) === c && c.length > 0) {
+      return {
+        duplicate: true,
+        field: 'code',
+        message: `Arm/Level abbreviation "${c}" is already used by "${a.name}".`,
+      };
+    }
+    if (normalizeName(a.name) === n && n.length > 0) {
+      return {
+        duplicate: true,
+        field: 'name',
+        message: `Arm/Level "${a.name}" already exists. Reuse it across departments instead of duplicating.`,
+      };
+    }
+  }
+  return { duplicate: false };
+}
+
+export function isDuplicateSubject(
+  subjects: Subject[],
+  name: string,
+  code: string,
+  excludeId?: string
+): { duplicate: boolean; field?: 'name' | 'code'; message?: string } {
+  const n = normalizeName(name);
+  const c = normalizeCode(code);
+  for (const s of subjects) {
+    if (excludeId && s.id === excludeId) continue;
+    if (normalizeCode(s.code) === c && c.length > 0) {
+      return {
+        duplicate: true,
+        field: 'code',
+        message: `Subject code "${c}" is already registered for "${s.name}". Reuse the existing central catalogue entry.`,
+      };
+    }
+    if (normalizeName(s.name) === n && n.length > 0) {
+      return {
+        duplicate: true,
+        field: 'name',
+        message: `Subject "${s.name}" (${s.code}) already exists in the central catalogue. Reuse it across classes instead of duplicating.`,
+      };
+    }
+  }
+  return { duplicate: false };
+}
+
+export function isDuplicateClass(
+  classes: SchoolClass[],
+  name: string,
+  code?: string,
+  departmentId?: string,
+  armId?: string,
+  arm?: string,
+  excludeId?: string
+): { duplicate: boolean; message?: string } {
+  const n = normalizeName(name);
+  const c = code ? normalizeCode(code) : '';
+  for (const cls of classes) {
+    if (excludeId && cls.id === excludeId) continue;
+    if (c && cls.code && normalizeCode(cls.code) === c) {
+      return {
+        duplicate: true,
+        message: `Class abbreviation "${c}" is already used by "${cls.name}".`,
+      };
+    }
+    const sameDept = (cls.departmentId ?? '') === (departmentId ?? '');
+    const sameArm = armId
+      ? cls.armId === armId
+      : normalizeName(cls.arm ?? cls.level ?? '') === normalizeName(arm ?? '');
+    if (normalizeName(cls.name) === n && sameDept && sameArm) {
+      return {
+        duplicate: true,
+        message: `A class named "${cls.name}" already exists for this department and arm.`,
+      };
+    }
+  }
+  return { duplicate: false };
+}
+
+export interface HistoricalDependencyReport {
+  hasDependencies: boolean;
+  reasons: string[];
+  classCount: number;
+  studentCount: number;
+  assessmentCount: number;
+  reportCardCount: number;
+  assignmentCount: number;
+}
+
+export function getHistoricalDependencies(
+  dataset: Pick<
+    SchoolDataset,
+    'classes' | 'students' | 'assessments' | 'reportCards' | 'subjectAssignments'
+  >,
+  entityType: 'department' | 'arm' | 'class' | 'subject',
+  entityId: string
+): HistoricalDependencyReport {
+  const reasons: string[] = [];
+  let classCount = 0;
+  let studentCount = 0;
+  let assessmentCount = 0;
+  let reportCardCount = 0;
+  let assignmentCount = 0;
+
+  if (entityType === 'department') {
+    const linkedClasses = dataset.classes.filter((c) => c.departmentId === entityId);
+    classCount = linkedClasses.length;
+    if (classCount > 0) reasons.push(`${classCount} class(es) linked`);
+    const clsIds = new Set(linkedClasses.map((c) => c.id));
+    assessmentCount = dataset.assessments.filter((a) => clsIds.has(a.classId)).length;
+    reportCardCount = dataset.reportCards.filter((rc) => clsIds.has(rc.classId)).length;
+    if (assessmentCount > 0) reasons.push(`${assessmentCount} assessment record(s)`);
+    if (reportCardCount > 0) reasons.push(`${reportCardCount} report card snapshot(s)`);
+  } else if (entityType === 'arm') {
+    const linkedClasses = dataset.classes.filter((c) => c.armId === entityId);
+    classCount = linkedClasses.length;
+    if (classCount > 0) reasons.push(`${classCount} class(es) using this arm`);
+    const clsIds = new Set(linkedClasses.map((c) => c.id));
+    assessmentCount = dataset.assessments.filter((a) => clsIds.has(a.classId)).length;
+    reportCardCount = dataset.reportCards.filter((rc) => clsIds.has(rc.classId)).length;
+    if (assessmentCount > 0) reasons.push(`${assessmentCount} assessment record(s)`);
+    if (reportCardCount > 0) reasons.push(`${reportCardCount} report card snapshot(s)`);
+  } else if (entityType === 'class') {
+    studentCount = dataset.students.filter((s) => s.classId === entityId).length;
+    assessmentCount = dataset.assessments.filter((a) => a.classId === entityId).length;
+    reportCardCount = dataset.reportCards.filter((rc) => rc.classId === entityId).length;
+    assignmentCount = dataset.subjectAssignments.filter((a) => a.classId === entityId).length;
+    if (studentCount > 0) reasons.push(`${studentCount} student record(s)`);
+    if (assessmentCount > 0) reasons.push(`${assessmentCount} assessment record(s)`);
+    if (reportCardCount > 0) reasons.push(`${reportCardCount} report card snapshot(s)`);
+    if (assignmentCount > 0) reasons.push(`${assignmentCount} subject assignment(s)`);
+  } else if (entityType === 'subject') {
+    classCount = dataset.classes.filter((c) => c.subjectIds.includes(entityId)).length;
+    assessmentCount = dataset.assessments.filter((a) => a.subjectId === entityId).length;
+    reportCardCount = dataset.reportCards.filter((rc) =>
+      rc.subjects.some((line) => line.subjectId === entityId)
+    ).length;
+    assignmentCount = dataset.subjectAssignments.filter((a) => a.subjectId === entityId).length;
+    if (classCount > 0) reasons.push(`${classCount} class(es) studying this subject`);
+    if (assessmentCount > 0) reasons.push(`${assessmentCount} assessment record(s)`);
+    if (reportCardCount > 0) reasons.push(`${reportCardCount} report card snapshot(s)`);
+    if (assignmentCount > 0) reasons.push(`${assignmentCount} teacher assignment(s)`);
+  }
+
+  return {
+    hasDependencies: reasons.length > 0,
+    reasons,
+    classCount,
+    studentCount,
+    assessmentCount,
+    reportCardCount,
+    assignmentCount,
+  };
+}
+
+/**
+ * Returns active staff eligible to serve as Subject Teachers, sorted alphabetically.
+ */
+export function getEligibleSubjectTeachers(members: SchoolMember[]): SchoolMember[] {
+  return members
+    .filter(
+      (m) =>
+        m.status === 'Active' &&
+        !m.isCommonStaff &&
+        (m.roleTemplates.includes('subject_teacher') ||
+          m.permissions.includes('enter_ca') ||
+          m.permissions.includes('enter_exam'))
+    )
+    .sort((a, b) => compareByName(a.displayName, b.displayName));
+}
+
+/**
+ * Returns effective active class-subject assignments for a teacher.
+ * Explicit `subjectAssignments` records (including `isActive: false` revocations)
+ * ALWAYS take precedence over legacy `member.assignedSubjectAssignments`.
+ */
+export function getEffectiveTeacherAssignments(
+  dataset: Pick<SchoolDataset, 'subjectAssignments' | 'classes' | 'subjects'>,
+  member: Pick<SchoolMember, 'uid' | 'status' | 'assignedSubjectAssignments'>
+): { classId: string; subjectId: string; source: 'assignment_record' | 'legacy_member' }[] {
+  if (member.status !== 'Active') return [];
+
+  const activeClassMap = new Map(
+    dataset.classes.filter((c) => isEntityActive(c)).map((c) => [c.id, c])
+  );
+  const activeSubjectIds = new Set(
+    dataset.subjects.filter((s) => isEntityActive(s)).map((s) => s.id)
+  );
+
+  const explicitRecords = dataset.subjectAssignments.filter((a) => a.teacherUid === member.uid);
+  const explicitKeySet = new Set(explicitRecords.map((a) => `${a.classId}__${a.subjectId}`));
+
+  const results: { classId: string; subjectId: string; source: 'assignment_record' | 'legacy_member' }[] = [];
+  const seen = new Set<string>();
+
+  for (const rec of explicitRecords) {
+    if (!rec.isActive) continue;
+    const cls = activeClassMap.get(rec.classId);
+    if (!cls || !cls.subjectIds.includes(rec.subjectId) || !activeSubjectIds.has(rec.subjectId)) {
+      continue;
+    }
+    const key = `${rec.classId}__${rec.subjectId}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      results.push({ classId: rec.classId, subjectId: rec.subjectId, source: 'assignment_record' });
+    }
+  }
+
+  for (const legacy of member.assignedSubjectAssignments ?? []) {
+    const key = `${legacy.classId}__${legacy.subjectId}`;
+    // If an explicit record exists (even if revoked!), do NOT resurrect legacy assignment
+    if (explicitKeySet.has(key) || seen.has(key)) continue;
+    const cls = activeClassMap.get(legacy.classId);
+    if (!cls || !cls.subjectIds.includes(legacy.subjectId) || !activeSubjectIds.has(legacy.subjectId)) {
+      continue;
+    }
+    seen.add(key);
+    results.push({ classId: legacy.classId, subjectId: legacy.subjectId, source: 'legacy_member' });
+  }
+
+  return results;
+}
+
+/**
+ * Checks whether a member is currently authorized to enter scores for (classId, subjectId).
+ */
+export function canTeacherAccessClassSubject(
+  dataset: Pick<SchoolDataset, 'subjectAssignments' | 'classes' | 'subjects'>,
+  member: SchoolMember,
+  classId: string,
+  subjectId: string
+): boolean {
+  if (member.status !== 'Active') return false;
+  if (!member.permissions.includes('enter_ca') && !member.permissions.includes('enter_exam')) {
+    return false;
+  }
+  return getEffectiveTeacherAssignments(dataset, member).some(
+    (a) => a.classId === classId && a.subjectId === subjectId
+  );
+}
+
+/**
+ * Returns active SubjectTeacherAssignment records for a class-subject pair (sorted by teacher name).
+ */
+export function getActiveAssignmentsForClassSubject(
+  assignments: SubjectTeacherAssignment[],
+  classId: string,
+  subjectId: string
+): SubjectTeacherAssignment[] {
+  return assignments
+    .filter((a) => a.classId === classId && a.subjectId === subjectId && a.isActive)
+    .sort((a, b) => compareByName(a.teacherName, b.teacherName));
+}
+
+/**
+ * Validates whether a Class Master (or Principal) is allowed to assign a target teacher
+ * to a specific class & subject.
+ */
+export function validateSubjectTeacherAssignment(params: {
+  dataset: Pick<SchoolDataset, 'school' | 'classes' | 'subjects'>;
+  actor: SchoolMember;
+  isPrincipalOrOwner: boolean;
+  classId: string;
+  subjectId: string;
+  targetTeacher: SchoolMember | undefined;
+}): { allowed: boolean; reason?: string } {
+  const { dataset, actor, isPrincipalOrOwner, classId, subjectId, targetTeacher } = params;
+  if (actor.status !== 'Active') {
+    return { allowed: false, reason: 'Your account is not active.' };
+  }
+  const cls = dataset.classes.find((c) => c.id === classId);
+  if (!cls || cls.schoolId !== dataset.school.id) {
+    return { allowed: false, reason: 'Selected class does not belong to this school.' };
+  }
+  if (!isEntityActive(cls)) {
+    return { allowed: false, reason: 'Cannot assign teachers to an inactive class.' };
+  }
+  const subject = dataset.subjects.find((s) => s.id === subjectId);
+  if (!subject || subject.schoolId !== dataset.school.id || !isEntityActive(subject)) {
+    return { allowed: false, reason: 'Selected subject is inactive or not in this school catalogue.' };
+  }
+  if (!cls.subjectIds.includes(subjectId)) {
+    return {
+      allowed: false,
+      reason: 'This subject has not been approved for this class by the Principal.',
+    };
+  }
+  if (!isPrincipalOrOwner) {
+    if (!actor.permissions.includes('assign_subject_teachers')) {
+      return { allowed: false, reason: 'You do not have permission to assign Subject Teachers.' };
+    }
+    const assignedToActor =
+      actor.classMasterClassIds.includes(classId) || cls.classMasterUid === actor.uid;
+    if (!assignedToActor) {
+      return {
+        allowed: false,
+        reason: 'You may only assign Subject Teachers within your own assigned class(es).',
+      };
+    }
+  }
+  if (!targetTeacher || targetTeacher.schoolId !== dataset.school.id) {
+    return { allowed: false, reason: 'Selected staff member does not belong to this school.' };
+  }
+  if (targetTeacher.status !== 'Active' || targetTeacher.isCommonStaff) {
+    return { allowed: false, reason: 'Only active authorized school staff can be assigned.' };
+  }
+  const isEligible =
+    targetTeacher.roleTemplates.includes('subject_teacher') ||
+    targetTeacher.permissions.includes('enter_ca') ||
+    targetTeacher.permissions.includes('enter_exam');
+  if (!isEligible) {
+    return {
+      allowed: false,
+      reason: 'This staff member is not authorized to serve as a Subject Teacher.',
+    };
+  }
+  return { allowed: true };
+}
+
+/**
+ * Synchronizes `classMasterClassIds` on member documents when the Principal changes
+ * a class's assigned Class Master.
+ */
+export function syncClassMasterMembership(
+  members: SchoolMember[],
+  classId: string,
+  previousMasterUid: string | undefined,
+  nextMasterUid: string | undefined,
+  nowIso: string = new Date().toISOString()
+): { nextMembers: SchoolMember[]; changedMembers: SchoolMember[] } {
+  const changedMembers: SchoolMember[] = [];
+  const nextMembers = members.map((m) => {
+    let changed = false;
+    let classMasterClassIds = m.classMasterClassIds ?? [];
+    if (previousMasterUid && previousMasterUid !== nextMasterUid && m.uid === previousMasterUid) {
+      if (classMasterClassIds.includes(classId)) {
+        classMasterClassIds = classMasterClassIds.filter((id) => id !== classId);
+        changed = true;
+      }
+    }
+    if (nextMasterUid && m.uid === nextMasterUid) {
+      if (!classMasterClassIds.includes(classId)) {
+        classMasterClassIds = [...classMasterClassIds, classId];
+        changed = true;
+      }
+    }
+    if (!changed) return m;
+    const updated: SchoolMember = { ...m, classMasterClassIds, updatedAt: nowIso };
+    changedMembers.push(updated);
+    return updated;
+  });
+  return { nextMembers, changedMembers };
+}
+
+/**
+ * Returns the classes assigned to a Class Master.
+ */
+export function getClassMasterClasses(
+  classes: SchoolClass[],
+  member: Pick<SchoolMember, 'uid' | 'classMasterClassIds'>
+): SchoolClass[] {
+  const assignedIds = new Set(member.classMasterClassIds ?? []);
+  return classes
+    .filter((c) => assignedIds.has(c.id) || c.classMasterUid === member.uid)
+    .sort((a, b) => compareByName(a.name, b.name));
+}
+
+/**
+ * Returns classes that currently include a subject from the central catalogue.
+ */
+export function getClassesUsingSubject(classes: SchoolClass[], subjectId: string): SchoolClass[] {
+  return classes
+    .filter((c) => c.subjectIds.includes(subjectId))
+    .sort((a, b) => compareByName(a.name, b.name));
+}

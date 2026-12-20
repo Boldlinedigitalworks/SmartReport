@@ -5,6 +5,7 @@ export type SchoolPermission =
   | 'manage_sessions_terms'
   | 'manage_departments'
   | 'manage_classes_subjects'
+  | 'assign_subject_teachers'
   | 'manage_students'
   | 'manage_teachers'
   | 'manage_permissions'
@@ -247,21 +248,37 @@ export interface Department {
   code: string;
   name: string;
   description?: string;
+  isActive?: boolean;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AcademicArm {
+  id: string;
+  schoolId: string;
+  name: string;
+  code: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt?: string;
 }
 
 export interface SchoolClass {
   id: string;
   schoolId: string;
   name: string;
+  code?: string;
   arm?: string;
+  armId?: string;
   section?: string;
   level: string;
   departmentId?: string;
   departmentCode?: string;
   classMasterUid?: string;
   subjectIds: string[];
+  isActive?: boolean;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Subject {
@@ -273,7 +290,27 @@ export interface Subject {
   departmentId?: string;
   departmentIds?: string[];
   isShared?: boolean;
+  isActive?: boolean;
   createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SubjectTeacherAssignment {
+  id: string;
+  schoolId: string;
+  classId: string;
+  subjectId: string;
+  teacherUid: string;
+  teacherName: string;
+  assignedByUid: string;
+  assignedByName: string;
+  isActive: boolean;
+  assignedAt: string;
+  updatedAt: string;
+  revokedAt?: string;
+  revokedByUid?: string;
+  revokedByName?: string;
+  revokedReason?: string;
 }
 
 export interface Student {
@@ -543,6 +580,7 @@ export interface AuditLogEntry {
   schoolId?: string;
   actorUid: string;
   actorName: string;
+  actorRole?: string;
   action: string;
   targetType: string;
   targetId: string;
@@ -559,8 +597,10 @@ export interface SchoolDataset {
   sessions: AcademicSession[];
   terms: AcademicTerm[];
   departments: Department[];
+  arms: AcademicArm[];
   classes: SchoolClass[];
   subjects: Subject[];
+  subjectAssignments: SubjectTeacherAssignment[];
   students: Student[];
   examSchedules: ExamScheduleItem[];
   notifications: AppNotification[];

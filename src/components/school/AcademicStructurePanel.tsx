@@ -1,0 +1,1192 @@
+import React, { useMemo, useState } from 'react';
+import {
+  BookOpen,
+  CheckSquare,
+  Edit3,
+  Layers,
+  Plus,
+  Search,
+  Sliders,
+  Trash2,
+} from 'lucide-react';
+import type {
+  AcademicArm,
+  Department,
+  SchoolClass,
+  SchoolDataset,
+  Subject,
+} from '../../types/smartreport';
+import {
+  compareByName,
+  formatClassFullLabel,
+  formatSubjectDisplay,
+} from '../../utils/academicEngine';
+import {
+  getClassesUsingSubject,
+  getHistoricalDependencies,
+  isDuplicateArm,
+  isDuplicateDepartment,
+  isDuplicateSubject,
+  isEntityActive,
+  normalizeCode,
+} from '../../utils/academicStructure';
+import { makeUniqueId } from '../../utils/security';
+
+type StructureTab = 'departments' | 'arms' | 'subjects' | 'class_subjects';
+
+function subjectBelongsToDept(sub: Subject, deptId: string): boolean {
+  if (sub.isShared) return true;
+  if (sub.departmentIds && sub.departmentIds.length > 0) {
+    return sub.departmentIds.includes(deptId);
+  }
+  return sub.departmentId === deptId;
+}
+
+function resolveSubjectDeptIds(sub: Subject): string[] {
+  if (sub.departmentIds && sub.departmentIds.length > 0) return sub.departmentIds;
+  return sub.departmentId ? [sub.departmentId] : [];
+}
+
+export function AcademicStructurePanel(props: {
+  dataset: SchoolDataset;
+  canManage: boolean;
+  onSaveDepartment: (dept: Department, previous?: Department) => Promise<void> | void;
+  onDeleteDepartment: (dept: Department) => Promise<void> | void;
+  onSaveArm: (arm: AcademicArm, previous?: AcademicArm) => Promise<void> | void;
+  onSaveSubject: (subject: Subject, previous?: Subject) => Promise<void> | void;
+  onSaveSubjectsBulk: (subjects: Subject[]) => Promise<void> | void;
+  onSaveClassSubjects: (cls: SchoolClass, previousSubjectIds: string[]) => Promise<void> | void;
+}) {
+  const [tab, setTab] = useState<StructureTab>('departments');
+  const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState('');
+
+  // A. Departments
+  const [deptCode, setDeptCode] = useState('');
+  const [deptName, setDeptName] = useState('');
+  const [deptDesc, setDeptDesc] = useState('');
+  const [editingDeptId, setEditingDeptId] = useState<string | null>(null);
+  const [editDeptName, setEditDeptName] = useState('');
+  const [editDeptCode, setEditDeptCode] = useState('');
+  const [editDeptDesc, setEditDeptDesc] = useState('');
+
+  // B. Arms / Levels (reusable school-wide!)
+  const [armName, setArmName] = useState('');
+  const [armCode, setArmCode] = useState('');
+  const [editingArmId, setEditingArmId] = useState<string | null>(null);
+  const [editArmName, setEditArmName] = useState('');
+  const [editArmCode, setEditArmCode] = useState('');
+
+  // C. All Subjects — Central Subject Catalogue
+  const [subCode, setSubCode] = useState('');
+  const [subName, setSubName] = useState('');
+  const [subIsShared, setSubIsShared] = useState(true);
+  const [subDeptIds, setSubDeptIds] = useState<string[]>([]);
+  const [subSearch, setSubSearch] = useState('');
+  const [subDeptFilter, setSubDeptFilter] = useState('all');
+  const [subStatusFilter, setSubStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [editingSubId, setEditingSubId] = useState<string | null>(null);
+  const [editSubName, setEditSubName] = useState('');
+  const [editSubCode, setEditSubCode] = useState('');
+  const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
+  const [bulkIsShared, setBulkIsShared] = useState(false);
+  const [bulkDeptIds, setBulkDeptIds] = useState<string[]>([]);
+
+  // D. Class Subject Configuration
+  const [cfgDeptId, setCfgDeptId] = useState('all');
+  const [cfgArmId, setCfgArmId] = useState('all');
+  const [cfgClassId, setCfgClassId] = useState(props.dataset.classes[0]?.id ?? '');
+  const [cfgDraftSubjectIds, setCfgDraftSubjectIds] = useState<string[] | null>(null);
+
+  const deptMap = useMemo(
+    () => new Map(props.dataset.departments.map((d) => [d.id, d])),
+    [props.dataset.departments]
+  );
+
+  const sortedDepartments = useMemo(
+    () => [...props.dataset.departments].sort((a, b) => compareByName(a.name, b.name)),
+    [props.dataset.departments]
+  );
+
+  const sortedArms = useMemo(
+    () => [...props.dataset.arms].sort((a, b) => compareByName(a.name, b.name)),
+    [props.dataset.arms]
+  );
+
+  const filteredSubjects = useMemo(() => {
+    return [...props.dataset.subjects]
+      .filter((s) => {
+        if (subStatusFilter === 'active' && !isEntityActive(s)) return false;
+        if (subStatusFilter === 'inactive' && isEntityActive(s)) return false;
+        if (subDeptFilter === 'shared') {
+          const isShared =
+            s.isShared || (!s.departmentId && (!s.departmentIds || s.departmentIds.length === 0));
+          if (!isShared) return false;
+        } else if (subDeptFilter !== 'all' && !subjectBelongsToDept(s, subDeptFilter)) {
+          return false;
+        }
+        if (subSearch.trim()) {
+          const q = subSearch.trim().toLowerCase();
+          return s.name.toLowerCase().includes(q) || s.code.toLowerCase().includes(q);
+        }
+        return true;
+      })
+      .sort((a, b) => compareByName(a.name, b.name));
+  }, [props.dataset.subjects, subDeptFilter, subStatusFilter, subSearch]);
+
+  const visibleSubjectIds = useMemo(() => filteredSubjects.map((s) => s.id), [filteredSubjects]);
+  const allVisibleSelected =
+    visibleSubjectIds.length > 0 && visibleSubjectIds.every((id) => selectedSubjectIds.includes(id));
+
+  const filteredCfgClasses = useMemo(() => {
+    return props.dataset.classes
+      .filter((c) => {
+        if (cfgDeptId !== 'all' && c.departmentId !== cfgDeptId) return false;
+        if (cfgArmId !== 'all' && c.armId !== cfgArmId && c.arm !== cfgArmId) return false;
+        return true;
+      })
+      .sort((a, b) => compareByName(a.name, b.name));
+  }, [props.dataset.classes, cfgDeptId, cfgArmId]);
+
+  const selectedCfgClass = filteredCfgClasses.find((c) => c.id === cfgClassId) ?? filteredCfgClasses[0];
+  const currentCfgSubjectIds = cfgDraftSubjectIds ?? selectedCfgClass?.subjectIds ?? [];
+
+  const activeCatalogueSubjects = useMemo(
+    () =>
+      [...props.dataset.subjects]
+        .filter((s) => isEntityActive(s))
+        .sort((a, b) => compareByName(a.name, b.name)),
+    [props.dataset.subjects]
+  );
+
+  const flash = (msg: string) => {
+    setError('');
+    setFeedback(msg);
+  };
+
+  // --- Handlers: A. Departments ---
+  const handleAddDept = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const code = normalizeCode(deptCode);
+    const name = deptName.trim();
+    const dup = isDuplicateDepartment(props.dataset.departments, name, code);
+    if (dup.duplicate) {
+      setError(dup.message ?? 'Duplicate department.');
+      return;
+    }
+    const now = new Date().toISOString();
+    await props.onSaveDepartment({
+      id: makeUniqueId('dep'),
+      schoolId: props.dataset.school.id,
+      code,
+      name,
+      description: deptDesc.trim(),
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    setDeptCode('');
+    setDeptName('');
+    setDeptDesc('');
+    flash(`Created department "${code} — ${name}".`);
+  };
+
+  const handleSaveDeptEdit = async (dept: Department) => {
+    setError('');
+    const code = normalizeCode(editDeptCode);
+    const name = editDeptName.trim();
+    const dup = isDuplicateDepartment(props.dataset.departments, name, code, dept.id);
+    if (dup.duplicate) {
+      setError(dup.message ?? 'Duplicate department.');
+      return;
+    }
+    await props.onSaveDepartment(
+      { ...dept, code, name, description: editDeptDesc.trim(), updatedAt: new Date().toISOString() },
+      dept
+    );
+    setEditingDeptId(null);
+    flash(`Updated department "${code} — ${name}".`);
+  };
+
+  const handleToggleDeptActive = async (dept: Department) => {
+    const nextActive = !isEntityActive(dept);
+    await props.onSaveDepartment(
+      { ...dept, isActive: nextActive, updatedAt: new Date().toISOString() },
+      dept
+    );
+    flash(`${dept.name} marked ${nextActive ? 'Active' : 'Inactive'}.`);
+  };
+
+  const handleSafeDeleteDept = async (dept: Department) => {
+    const deps = getHistoricalDependencies(props.dataset, 'department', dept.id);
+    if (deps.hasDependencies) {
+      setError(
+        `Cannot delete "${dept.name}" because it has linked records (${deps.reasons.join(', ')}). Deactivate it instead to preserve history.`
+      );
+      return;
+    }
+    await props.onDeleteDepartment(dept);
+    flash(`Deleted unused department "${dept.name}".`);
+  };
+
+  // --- Handlers: B. Arms / Levels ---
+  const handleAddArm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const name = armName.trim();
+    const code = normalizeCode(armCode || armName);
+    const dup = isDuplicateArm(props.dataset.arms, name, code);
+    if (dup.duplicate) {
+      setError(dup.message ?? 'Duplicate arm.');
+      return;
+    }
+    const now = new Date().toISOString();
+    await props.onSaveArm({
+      id: makeUniqueId('arm'),
+      schoolId: props.dataset.school.id,
+      name,
+      code,
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    setArmName('');
+    setArmCode('');
+    flash(`Created reusable arm/level "${name}" (${code}). You can now use it across all departments.`);
+  };
+
+  const handleSaveArmEdit = async (arm: AcademicArm) => {
+    setError('');
+    const name = editArmName.trim();
+    const code = normalizeCode(editArmCode);
+    const dup = isDuplicateArm(props.dataset.arms, name, code, arm.id);
+    if (dup.duplicate) {
+      setError(dup.message ?? 'Duplicate arm.');
+      return;
+    }
+    await props.onSaveArm({ ...arm, name, code, updatedAt: new Date().toISOString() }, arm);
+    setEditingArmId(null);
+    flash(`Updated arm/level "${name}" (${code}).`);
+  };
+
+  const handleToggleArmActive = async (arm: AcademicArm) => {
+    const nextActive = !isEntityActive(arm);
+    await props.onSaveArm({ ...arm, isActive: nextActive, updatedAt: new Date().toISOString() }, arm);
+    flash(`${arm.name} marked ${nextActive ? 'Active' : 'Inactive'}.`);
+  };
+
+  // --- Handlers: C. Central Subject Catalogue ---
+  const handleAddSubject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const code = normalizeCode(subCode);
+    const name = subName.trim();
+    const dup = isDuplicateSubject(props.dataset.subjects, name, code);
+    if (dup.duplicate) {
+      setError(dup.message ?? 'Duplicate subject.');
+      return;
+    }
+    const now = new Date().toISOString();
+    const targetDeptIds = subIsShared ? [] : subDeptIds;
+    const firstDept = targetDeptIds[0] ? deptMap.get(targetDeptIds[0]) : undefined;
+    await props.onSaveSubject({
+      id: makeUniqueId('sub'),
+      schoolId: props.dataset.school.id,
+      code,
+      name,
+      isShared: subIsShared || targetDeptIds.length === 0,
+      departmentIds: targetDeptIds,
+      departmentId: targetDeptIds[0],
+      arm: subIsShared || targetDeptIds.length === 0 ? 'ALL' : firstDept?.code ?? '',
+      isActive: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    setSubCode('');
+    setSubName('');
+    setSubDeptIds([]);
+    flash(`Added "${code} | ${name}" to the central subject catalogue.`);
+  };
+
+  const handleSaveSubjectEdit = async (sub: Subject) => {
+    setError('');
+    const code = normalizeCode(editSubCode);
+    const name = editSubName.trim();
+    const dup = isDuplicateSubject(props.dataset.subjects, name, code, sub.id);
+    if (dup.duplicate) {
+      setError(dup.message ?? 'Duplicate subject.');
+      return;
+    }
+    await props.onSaveSubject({ ...sub, code, name, updatedAt: new Date().toISOString() }, sub);
+    setEditingSubId(null);
+    flash(`Updated subject "${code} | ${name}". Historical results stay linked by stable ID.`);
+  };
+
+  const handleToggleSubjectActive = async (sub: Subject) => {
+    const nextActive = !isEntityActive(sub);
+    await props.onSaveSubject(
+      { ...sub, isActive: nextActive, updatedAt: new Date().toISOString() },
+      sub
+    );
+    flash(`${sub.name} marked ${nextActive ? 'Active' : 'Inactive'}.`);
+  };
+
+  const handleApplyBulkDepartments = async () => {
+    setError('');
+    if (selectedSubjectIds.length === 0) return;
+    if (!bulkIsShared && bulkDeptIds.length === 0) {
+      setError('Select at least one department or choose "Shared (All Departments)".');
+      return;
+    }
+    const targetSubjects = props.dataset.subjects.filter((s) => selectedSubjectIds.includes(s.id));
+    const firstDept = !bulkIsShared && bulkDeptIds[0] ? deptMap.get(bulkDeptIds[0]) : undefined;
+    const now = new Date().toISOString();
+    const updated: Subject[] = targetSubjects.map((s) =>
+      bulkIsShared
+        ? { ...s, isShared: true, departmentIds: [], departmentId: undefined, arm: 'ALL', updatedAt: now }
+        : { ...s, isShared: false, departmentIds: bulkDeptIds, departmentId: bulkDeptIds[0], arm: firstDept?.code ?? '', updatedAt: now }
+    );
+    await props.onSaveSubjectsBulk(updated);
+    setSelectedSubjectIds([]);
+    setBulkDeptIds([]);
+    setBulkIsShared(false);
+    flash(`Updated department category for ${updated.length} subject(s).`);
+  };
+
+  // --- Handlers: D. Class Subject Configuration ---
+  const toggleDraftSubject = (subjectId: string) => {
+    if (!selectedCfgClass) return;
+    const base = cfgDraftSubjectIds ?? selectedCfgClass.subjectIds;
+    const next = base.includes(subjectId)
+      ? base.filter((id) => id !== subjectId)
+      : [...base, subjectId];
+    setCfgDraftSubjectIds(next);
+  };
+
+  const handleSaveClassSubjects = async () => {
+    if (!selectedCfgClass) return;
+    const nextIds = cfgDraftSubjectIds ?? selectedCfgClass.subjectIds;
+    await props.onSaveClassSubjects(
+      { ...selectedCfgClass, subjectIds: nextIds, updatedAt: new Date().toISOString() },
+      selectedCfgClass.subjectIds
+    );
+    setCfgDraftSubjectIds(null);
+    flash(
+      `Saved ${nextIds.length} approved subject(s) for ${formatClassFullLabel(selectedCfgClass.name, selectedCfgClass.arm, selectedCfgClass.departmentCode)}. Historical scores remain intact.`
+    );
+  };
+
+  const tabs: { id: StructureTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'departments', label: 'A. Departments / Sections', icon: <Layers className="w-4 h-4" /> },
+    { id: 'arms', label: 'B. Arms / Levels', icon: <Sliders className="w-4 h-4" /> },
+    { id: 'subjects', label: 'C. All Subjects Catalogue', icon: <BookOpen className="w-4 h-4" /> },
+    { id: 'class_subjects', label: 'D. Class Subject Config', icon: <CheckSquare className="w-4 h-4" /> },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold text-[#0F2A44]">Departments &amp; Subjects</h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Configure your school&apos;s departments, reusable arms/levels, single central subject catalogue, and per-class approved subjects without duplicating records.
+        </p>
+      </div>
+
+      {/* Section Tabs */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3" role="tablist">
+        {tabs.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.id}
+            onClick={() => {
+              setTab(t.id);
+              setError('');
+              setFeedback('');
+            }}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+              tab === t.id
+                ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            {t.icon}
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {error && (
+        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
+          {error}
+        </div>
+      )}
+      {feedback && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-900">
+          {feedback}
+        </div>
+      )}
+
+      {/* SECTION A: DEPARTMENTS / SECTIONS */}
+      {tab === 'departments' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div>
+            <h2 className="text-lg font-semibold text-[#0F2A44]">A. Departments / Sections</h2>
+            <p className="text-xs text-slate-500">
+              Create academic departments with unique abbreviations (e.g. Science / SCI, Art / ART, Arabic / ARB). Deactivate instead of deleting when classes or historical results exist.
+            </p>
+          </div>
+
+          {props.canManage && (
+            <form onSubmit={handleAddDept} className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <input
+                required
+                value={deptCode}
+                onChange={(e) => setDeptCode(e.target.value)}
+                placeholder="Abbreviation (e.g. SCI)"
+                maxLength={12}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+              />
+              <input
+                required
+                value={deptName}
+                onChange={(e) => setDeptName(e.target.value)}
+                placeholder="Department Name (e.g. Science)"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <input
+                value={deptDesc}
+                onChange={(e) => setDeptDesc(e.target.value)}
+                placeholder="Description (optional)"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F2A44] text-white px-4 py-2 text-sm font-semibold hover:bg-[#163A5F]"
+              >
+                <Plus className="w-4 h-4" />
+                Add Department
+              </button>
+            </form>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {sortedDepartments.map((dept) => {
+              const active = isEntityActive(dept);
+              const linkedClasses = props.dataset.classes.filter((c) => c.departmentId === dept.id);
+              const isEditing = editingDeptId === dept.id;
+              return (
+                <div
+                  key={dept.id}
+                  className={`border rounded-xl p-4 space-y-3 ${
+                    active ? 'border-slate-200 bg-slate-50/60' : 'border-amber-200 bg-amber-50/40'
+                  }`}
+                >
+                  {isEditing ? (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-3 gap-2">
+                        <input
+                          value={editDeptCode}
+                          onChange={(e) => setEditDeptCode(e.target.value)}
+                          className="rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs uppercase font-mono"
+                        />
+                        <input
+                          value={editDeptName}
+                          onChange={(e) => setEditDeptName(e.target.value)}
+                          className="col-span-2 rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                      <input
+                        value={editDeptDesc}
+                        onChange={(e) => setEditDeptDesc(e.target.value)}
+                        placeholder="Description"
+                        className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveDeptEdit(dept)}
+                          className="rounded bg-[#0F2A44] text-white px-3 py-1 text-xs font-semibold"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingDeptId(null)}
+                          className="rounded border border-slate-300 bg-white px-3 py-1 text-xs"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-bold text-[#0F2A44] bg-white border border-slate-200 px-2 py-0.5 rounded">
+                            {dept.code}
+                          </span>
+                          <h3 className="font-bold text-slate-900 text-sm">{dept.name}</h3>
+                          <span className={`text-[11px] font-semibold ${active ? 'text-emerald-700' : 'text-amber-700'}`}>
+                            {active ? 'Active' : 'Inactive'}
+                          </span>
+                        </div>
+                        {dept.description && <p className="text-xs text-slate-500 mt-1">{dept.description}</p>}
+                      </div>
+                      {props.canManage && (
+                        <div className="flex items-center gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingDeptId(dept.id);
+                              setEditDeptCode(dept.code);
+                              setEditDeptName(dept.name);
+                              setEditDeptDesc(dept.description ?? '');
+                            }}
+                            className="text-slate-600 hover:text-[#0F2A44]"
+                            aria-label={`Edit ${dept.name}`}
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleDeptActive(dept)}
+                            className="text-xs font-semibold text-[#0F2A44] hover:underline"
+                          >
+                            {active ? 'Deactivate' : 'Activate'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleSafeDeleteDept(dept)}
+                            className="text-slate-400 hover:text-red-600"
+                            aria-label={`Delete ${dept.name}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <div className="text-xs text-slate-600 pt-2 border-t border-slate-200">
+                    <span className="font-semibold">Classes ({linkedClasses.length}):</span>{' '}
+                    {linkedClasses.length
+                      ? linkedClasses.map((c) => formatClassFullLabel(c.name, c.arm)).join(', ')
+                      : 'None assigned yet'}
+                  </div>
+                </div>
+              );
+            })}
+            {sortedDepartments.length === 0 && (
+              <p className="text-sm text-slate-500 col-span-full py-4">No departments created yet.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION B: ARMS / LEVELS */}
+      {tab === 'arms' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div>
+            <h2 className="text-lg font-semibold text-[#0F2A44]">B. Arms / Levels (Reusable School-Wide)</h2>
+            <p className="text-xs text-slate-500">
+              Create each arm or level ONCE (e.g. SS 1 / SS1, SS 2 / SS2). Reuse the same arm across Science, Art, Arabic, or any department — never duplicate SS1 per department.
+            </p>
+          </div>
+
+          {props.canManage && (
+            <form onSubmit={handleAddArm} className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                required
+                value={armName}
+                onChange={(e) => setArmName(e.target.value)}
+                placeholder="Arm / Level Name (e.g. SS 1)"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              <input
+                required
+                value={armCode}
+                onChange={(e) => setArmCode(e.target.value)}
+                placeholder="Abbreviation (e.g. SS1)"
+                maxLength={16}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase font-mono"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F2A44] text-white px-4 py-2 text-sm font-semibold hover:bg-[#163A5F]"
+              >
+                <Plus className="w-4 h-4" />
+                Add Arm / Level
+              </button>
+            </form>
+          )}
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-y border-slate-200 text-left text-xs uppercase tracking-wide text-slate-600">
+                  <th className="py-2.5 px-3">Abbreviation</th>
+                  <th className="py-2.5 px-3">Arm / Level Name</th>
+                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-3">Classes Reusing This Arm</th>
+                  {props.canManage && <th className="py-2.5 px-3 text-right">Actions</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sortedArms.map((arm) => {
+                  const active = isEntityActive(arm);
+                  const usingClasses = props.dataset.classes.filter(
+                    (c) => c.armId === arm.id || (!c.armId && c.arm === arm.name)
+                  );
+                  const isEditing = editingArmId === arm.id;
+                  return (
+                    <tr key={arm.id}>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-[#0F2A44]">
+                        {isEditing ? (
+                          <input
+                            value={editArmCode}
+                            onChange={(e) => setEditArmCode(e.target.value)}
+                            className="w-24 rounded border border-slate-300 px-2 py-1 text-xs uppercase"
+                          />
+                        ) : (
+                          arm.code
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium text-slate-900">
+                        {isEditing ? (
+                          <input
+                            value={editArmName}
+                            onChange={(e) => setEditArmName(e.target.value)}
+                            className="w-40 rounded border border-slate-300 px-2 py-1 text-xs"
+                          />
+                        ) : (
+                          arm.name
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-xs font-semibold">
+                        <span className={active ? 'text-emerald-700' : 'text-amber-700'}>
+                          {active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-xs text-slate-600">
+                        {usingClasses.length
+                          ? usingClasses
+                              .map((c) => formatClassFullLabel(c.name, undefined, c.departmentCode))
+                              .join(', ')
+                          : 'Not yet assigned'}
+                      </td>
+                      {props.canManage && (
+                        <td className="py-2.5 px-3 text-right space-x-2 text-xs">
+                          {isEditing ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveArmEdit(arm)}
+                                className="font-semibold text-[#0F2A44] hover:underline"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingArmId(null)}
+                                className="text-slate-500 hover:underline"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingArmId(arm.id);
+                                  setEditArmName(arm.name);
+                                  setEditArmCode(arm.code);
+                                }}
+                                className="font-semibold text-[#0F2A44] hover:underline"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleArmActive(arm)}
+                                className="font-semibold text-slate-600 hover:underline"
+                              >
+                                {active ? 'Deactivate' : 'Activate'}
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+                {sortedArms.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-slate-500">
+                      No arms/levels configured yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* SECTION C: ALL SUBJECTS — CENTRAL SUBJECT CATALOGUE */}
+      {tab === 'subjects' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-semibold text-[#0F2A44]">C. All Subjects — Central Subject Catalogue</h2>
+              <p className="text-xs text-slate-500">
+                Register each school subject ONCE with a stable unique ID (e.g. English Language / ENG). Reuse the same subject across Science, Art, and Arabic classes.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={subSearch}
+                  onChange={(e) => setSubSearch(e.target.value)}
+                  placeholder="Search subjects..."
+                  className="pl-8 pr-3 py-1.5 rounded-lg border border-slate-300 text-xs"
+                />
+              </div>
+              <select
+                aria-label="Filter subjects by department"
+                value={subDeptFilter}
+                onChange={(e) => setSubDeptFilter(e.target.value)}
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+              >
+                <option value="all">All Departments</option>
+                <option value="shared">Shared (All)</option>
+                {sortedDepartments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code} — {d.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter subjects by status"
+                value={subStatusFilter}
+                onChange={(e) => setSubStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
+              >
+                <option value="all">All Statuses</option>
+                <option value="active">Active Only</option>
+                <option value="inactive">Inactive Only</option>
+              </select>
+            </div>
+          </div>
+
+          {props.canManage && (
+            <form onSubmit={handleAddSubject} className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <input
+                  required
+                  value={subCode}
+                  onChange={(e) => setSubCode(e.target.value)}
+                  placeholder="Code (e.g. ENG)"
+                  maxLength={12}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm uppercase font-mono"
+                />
+                <input
+                  required
+                  value={subName}
+                  onChange={(e) => setSubName(e.target.value)}
+                  placeholder="Subject Name (e.g. English Language)"
+                  className="sm:col-span-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F2A44] text-white px-4 py-2 text-sm font-semibold hover:bg-[#163A5F]"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Subject
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="inline-flex items-center gap-1.5 font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={subIsShared}
+                    onChange={(e) => setSubIsShared(e.target.checked)}
+                  />
+                  Shared across ALL departments
+                </label>
+                {!subIsShared &&
+                  sortedDepartments.map((d) => {
+                    const checked = subDeptIds.includes(d.id);
+                    return (
+                      <label
+                        key={d.id}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border cursor-pointer ${
+                          checked ? 'bg-[#0F2A44] text-white border-[#0F2A44]' : 'bg-white border-slate-300 text-slate-700'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          className="sr-only"
+                          checked={checked}
+                          onChange={() =>
+                            setSubDeptIds((prev) =>
+                              prev.includes(d.id) ? prev.filter((id) => id !== d.id) : [...prev, d.id]
+                            )
+                          }
+                        />
+                        {d.code} — {d.name}
+                      </label>
+                    );
+                  })}
+              </div>
+            </form>
+          )}
+
+          {/* Bulk multi-select department categorization */}
+          {props.canManage && selectedSubjectIds.length > 0 && (
+            <div className="p-3.5 rounded-lg border border-[#0F2A44]/25 bg-[#0F2A44]/5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-semibold text-[#0F2A44]">
+                  {selectedSubjectIds.length} subject(s) selected — assign department category in bulk
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedSubjectIds([]);
+                    setBulkDeptIds([]);
+                    setBulkIsShared(false);
+                  }}
+                  className="text-slate-600 font-semibold hover:underline"
+                >
+                  Clear Selection
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="inline-flex items-center gap-1.5 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bulkIsShared}
+                    onChange={(e) => {
+                      setBulkIsShared(e.target.checked);
+                      if (e.target.checked) setBulkDeptIds([]);
+                    }}
+                  />
+                  Shared (All Departments)
+                </label>
+                {sortedDepartments.map((d) => {
+                  const checked = !bulkIsShared && bulkDeptIds.includes(d.id);
+                  return (
+                    <label
+                      key={d.id}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border cursor-pointer ${
+                        checked ? 'bg-[#0F2A44] text-white border-[#0F2A44]' : 'bg-white border-slate-300 text-slate-700'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        className="sr-only"
+                        checked={checked}
+                        onChange={() => {
+                          setBulkIsShared(false);
+                          setBulkDeptIds((prev) =>
+                            prev.includes(d.id) ? prev.filter((id) => id !== d.id) : [...prev, d.id]
+                          );
+                        }}
+                      />
+                      {d.code} — {d.name}
+                    </label>
+                  );
+                })}
+                <button
+                  type="button"
+                  disabled={!bulkIsShared && bulkDeptIds.length === 0}
+                  onClick={() => void handleApplyBulkDepartments()}
+                  className="ml-auto rounded-lg bg-[#0F2A44] text-white px-3.5 py-1.5 text-xs font-semibold disabled:opacity-50"
+                >
+                  Apply to Selected
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-y border-slate-200 text-left text-xs uppercase tracking-wide text-slate-600">
+                  {props.canManage && (
+                    <th className="py-2.5 px-3 w-10">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible subjects"
+                        checked={allVisibleSelected}
+                        onChange={() =>
+                          setSelectedSubjectIds((prev) =>
+                            allVisibleSelected
+                              ? prev.filter((id) => !visibleSubjectIds.includes(id))
+                              : Array.from(new Set([...prev, ...visibleSubjectIds]))
+                          )
+                        }
+                      />
+                    </th>
+                  )}
+                  <th className="py-2.5 px-3">Code</th>
+                  <th className="py-2.5 px-3">Subject</th>
+                  <th className="py-2.5 px-3">Category</th>
+                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-3">Classes Using Subject</th>
+                  {props.canManage && <th className="py-2.5 px-3 text-right">Actions</th>}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredSubjects.map((sub) => {
+                  const active = isEntityActive(sub);
+                  const isShared = Boolean(
+                    sub.isShared || (!sub.departmentId && (!sub.departmentIds || sub.departmentIds.length === 0))
+                  );
+                  const deptLabel = isShared
+                    ? 'Shared (All)'
+                    : resolveSubjectDeptIds(sub)
+                        .map((id) => deptMap.get(id)?.code)
+                        .filter(Boolean)
+                        .join(', ') || 'Shared (All)';
+                  const usedClasses = getClassesUsingSubject(props.dataset.classes, sub.id);
+                  const isEditing = editingSubId === sub.id;
+                  const isSelected = selectedSubjectIds.includes(sub.id);
+
+                  return (
+                    <tr key={sub.id} className={isSelected ? 'bg-[#0F2A44]/5' : 'hover:bg-slate-50/70'}>
+                      {props.canManage && (
+                        <td className="py-2.5 px-3">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${sub.name}`}
+                            checked={isSelected}
+                            onChange={() =>
+                              setSelectedSubjectIds((prev) =>
+                                prev.includes(sub.id) ? prev.filter((id) => id !== sub.id) : [...prev, sub.id]
+                              )
+                            }
+                          />
+                        </td>
+                      )}
+                      <td className="py-2.5 px-3 font-mono font-semibold text-[#0F2A44]">
+                        {isEditing ? (
+                          <input
+                            value={editSubCode}
+                            onChange={(e) => setEditSubCode(e.target.value)}
+                            className="w-20 rounded border border-slate-300 px-2 py-1 text-xs uppercase"
+                          />
+                        ) : (
+                          sub.code
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium text-slate-900">
+                        {isEditing ? (
+                          <input
+                            value={editSubName}
+                            onChange={(e) => setEditSubName(e.target.value)}
+                            className="w-48 rounded border border-slate-300 px-2 py-1 text-xs"
+                          />
+                        ) : (
+                          formatSubjectDisplay(sub.code, sub.name)
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-xs text-slate-700">{deptLabel}</td>
+                      <td className="py-2.5 px-3 text-xs font-semibold">
+                        <span className={active ? 'text-emerald-700' : 'text-amber-700'}>
+                          {active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-xs text-slate-600">
+                        {usedClasses.length
+                          ? `${usedClasses.length}: ${usedClasses.map((c) => c.code || c.name).join(', ')}`
+                          : 'None configured'}
+                      </td>
+                      {props.canManage && (
+                        <td className="py-2.5 px-3 text-right space-x-2 text-xs">
+                          {isEditing ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveSubjectEdit(sub)}
+                                className="font-semibold text-[#0F2A44] hover:underline"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingSubId(null)}
+                                className="text-slate-500 hover:underline"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingSubId(sub.id);
+                                  setEditSubName(sub.name);
+                                  setEditSubCode(sub.code);
+                                }}
+                                className="font-semibold text-[#0F2A44] hover:underline"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleSubjectActive(sub)}
+                                className="font-semibold text-slate-600 hover:underline"
+                              >
+                                {active ? 'Deactivate' : 'Activate'}
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+                {filteredSubjects.length === 0 && (
+                  <tr>
+                    <td colSpan={props.canManage ? 7 : 5} className="py-8 text-center text-slate-500">
+                      No subjects match your current filter.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* SECTION D: CLASS SUBJECT CONFIGURATION */}
+      {tab === 'class_subjects' && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
+          <div>
+            <h2 className="text-lg font-semibold text-[#0F2A44]">D. Class Subject Configuration</h2>
+            <p className="text-xs text-slate-500">
+              Choose which active subjects from the central catalogue each class is authorized to study. Subject Teacher assignment is handled separately by each class&apos;s Class Master.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <select
+              aria-label="Filter by Department"
+              value={cfgDeptId}
+              onChange={(e) => {
+                setCfgDeptId(e.target.value);
+                setCfgDraftSubjectIds(null);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="all">All Departments</option>
+              {sortedDepartments.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.code} — {d.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by Arm / Level"
+              value={cfgArmId}
+              onChange={(e) => {
+                setCfgArmId(e.target.value);
+                setCfgDraftSubjectIds(null);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="all">All Arms / Levels</option>
+              {sortedArms.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name} ({a.code})
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Select Class to Configure"
+              value={selectedCfgClass?.id ?? ''}
+              onChange={(e) => {
+                setCfgClassId(e.target.value);
+                setCfgDraftSubjectIds(null);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-[#0F2A44]"
+            >
+              {filteredCfgClasses.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {!selectedCfgClass ? (
+            <p className="text-sm text-slate-500 py-6 text-center">
+              No matching classes found. Create classes under <strong>Classes &amp; Assignments</strong> first.
+            </p>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs">
+                <span>
+                  Configuring:{' '}
+                  <strong className="text-[#0F2A44]">
+                    {formatClassFullLabel(selectedCfgClass.name, selectedCfgClass.arm, selectedCfgClass.departmentCode)}
+                  </strong>{' '}
+                  — <strong>{currentCfgSubjectIds.length}</strong> subject(s) selected
+                </span>
+                {props.canManage && (
+                  <button
+                    type="button"
+                    disabled={cfgDraftSubjectIds === null}
+                    onClick={() => void handleSaveClassSubjects()}
+                    className="rounded-lg bg-[#0F2A44] text-white px-4 py-1.5 text-xs font-semibold hover:bg-[#163A5F] disabled:opacity-40"
+                  >
+                    Save Class-Subject Configuration
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {activeCatalogueSubjects.map((sub) => {
+                  const checked = currentCfgSubjectIds.includes(sub.id);
+                  return (
+                    <label
+                      key={sub.id}
+                      className={`flex items-center gap-2.5 p-3 rounded-lg border text-sm cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
+                          : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={!props.canManage}
+                        checked={checked}
+                        onChange={() => toggleDraftSubject(sub.id)}
+                      />
+                      <div className="min-w-0">
+                        <p className="font-semibold text-xs truncate">
+                          {formatSubjectDisplay(sub.code, sub.name)}
+                        </p>
+                        <p className={`text-[11px] ${checked ? 'text-blue-100' : 'text-slate-500'}`}>
+                          {sub.isShared ? 'Shared across departments' : 'Department-specific'}
+                        </p>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-slate-500">
+                Note: Unchecking a subject removes it from future score entry for this class without deleting historical scores or report-card snapshots.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -12,7 +12,7 @@
 SmartReport isolates environments in two independent layers:
 1. **Deployment separation** (Cloudflare Pages):
    - Branch `develop` -> `testing.smartreport.pages.dev` (`VITE_SMARTREPORT_ENV=testing`)
-   - Branch `main` -> `smartreport.pages.dev` (`VITE_SMARTREPORT_ENV=live`)
+   - Branch `main` -> `portal.smartreport.workers.dev` (`VITE_SMARTREPORT_ENV=live`)
 2. **Firestore structural path isolation**:
    - Testing data lives strictly under `/environments/testing/schools/{schoolId}/...`
    - Live data lives strictly under `/environments/live/schools/{schoolId}/...`

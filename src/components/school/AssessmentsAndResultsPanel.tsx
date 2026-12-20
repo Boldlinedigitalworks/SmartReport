@@ -25,6 +25,10 @@ import {
   resolveGrade,
   validateAssessmentScores,
 } from '../../utils/academicEngine';
+import {
+  canTeacherAccessClassSubject,
+  getEffectiveTeacherAssignments,
+} from '../../utils/academicStructure';
 import { downloadBatchReportCardsPdf } from '../../utils/pdfReportCard';
 import { makeUniqueId } from '../../utils/security';
 import { MaintenanceNotice, StatusText } from '../StatusText';
@@ -47,28 +51,59 @@ export function ScoreEntryPanel({
   maintenance?: { underMaintenance: boolean; reason: string };
   onSaveAssessments: (records: AssessmentRecord[], actionLabel: string) => void;
 }) {
-  const [classId, setClassId] = useState(dataset.classes[0]?.id ?? '');
-  const selectedClass = dataset.classes.find((c) => c.id === classId);
-  const availableSubjects = useMemo(
-    () => dataset.subjects.filter((s) => selectedClass?.subjectIds.includes(s.id)),
-    [dataset.subjects, selectedClass]
+  const isAdminOverride =
+    actor.roleTemplates.includes('principal') ||
+    actor.roleTemplates.includes('school_admin') ||
+    actor.roleTemplates.includes('platform_owner');
+
+  const assignedPairs = useMemo(
+    () => getEffectiveTeacherAssignments(dataset, actor),
+    [dataset, actor]
   );
-  const [subjectId, setSubjectId] = useState(availableSubjects[0]?.id ?? dataset.subjects[0]?.id ?? '');
+
+  const authorizedClasses = useMemo(() => {
+    if (isAdminOverride) return dataset.classes.filter((c) => c.isActive !== false);
+    const allowedIds = new Set(assignedPairs.map((a) => a.classId));
+    return dataset.classes.filter((c) => allowedIds.has(c.id) && c.isActive !== false);
+  }, [isAdminOverride, dataset.classes, assignedPairs]);
+
+  const [classId, setClassId] = useState(authorizedClasses[0]?.id ?? '');
+  const effectiveClassId = authorizedClasses.some((c) => c.id === classId)
+    ? classId
+    : authorizedClasses[0]?.id ?? '';
+  const selectedClass = authorizedClasses.find((c) => c.id === effectiveClassId);
+
+  const availableSubjects = useMemo(() => {
+    if (!selectedClass) return [];
+    const classApproved = dataset.subjects.filter(
+      (s) => s.isActive !== false && selectedClass.subjectIds.includes(s.id)
+    );
+    if (isAdminOverride) return classApproved;
+    const allowedSubIds = new Set(
+      assignedPairs.filter((a) => a.classId === selectedClass.id).map((a) => a.subjectId)
+    );
+    return classApproved.filter((s) => allowedSubIds.has(s.id));
+  }, [dataset.subjects, selectedClass, isAdminOverride, assignedPairs]);
+
+  const [subjectId, setSubjectId] = useState(availableSubjects[0]?.id ?? '');
+  const effectiveSubjectId = availableSubjects.some((s) => s.id === subjectId)
+    ? subjectId
+    : availableSubjects[0]?.id ?? '';
   const [drafts, setDrafts] = useState<Record<string, { ca1: string; ca2: string; exam: string }>>({});
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
 
   const gradeBands = dataset.gradingConfigs[0]?.bands ?? [];
-  const cfg = resolveAssessmentConfig(dataset.assessmentConfigs, classId, subjectId);
+  const cfg = resolveAssessmentConfig(dataset.assessmentConfigs, effectiveClassId, effectiveSubjectId);
   const students = useMemo(
     () =>
       dataset.students
-        .filter((s) => s.classId === classId && s.status === 'Active')
+        .filter((s) => s.classId === effectiveClassId && s.status === 'Active')
         .sort((a, b) => {
           const cmp = a.fullName.localeCompare(b.fullName, undefined, { sensitivity: 'base' });
           return cmp !== 0 ? cmp : a.studentNumber.localeCompare(b.studentNumber);
         }),
-    [dataset.students, classId]
+    [dataset.students, effectiveClassId]
   );
 
   const getExisting = (studentId: string) =>
@@ -76,8 +111,8 @@ export function ScoreEntryPanel({
       (a) =>
         a.sessionId === dataset.school.activeSessionId &&
         a.termId === dataset.school.activeTermId &&
-        a.classId === classId &&
-        a.subjectId === subjectId &&
+        a.classId === effectiveClassId &&
+        a.subjectId === effectiveSubjectId &&
         a.studentId === studentId
     );
 
@@ -108,6 +143,14 @@ export function ScoreEntryPanel({
   const commit = (targetStatus: AssessmentStatus) => {
     setError('');
     setFeedback('');
+    if (!effectiveClassId || !effectiveSubjectId) {
+      setError('Select an authorized class and subject before saving scores.');
+      return;
+    }
+    if (!isAdminOverride && !canTeacherAccessClassSubject(dataset, actor, effectiveClassId, effectiveSubjectId)) {
+      setError('Access denied: you are no longer assigned to enter scores for this class and subject.');
+      return;
+    }
     const now = new Date().toISOString();
     const toSave: AssessmentRecord[] = [];
 
@@ -146,12 +189,12 @@ export function ScoreEntryPanel({
           : 'Draft';
 
       toSave.push({
-        id: existing?.id ?? `as_${dataset.school.activeTermId}_${subjectId}_${stu.id}`,
+        id: existing?.id ?? `as_${dataset.school.activeTermId}_${effectiveSubjectId}_${stu.id}`,
         schoolId: dataset.school.id,
         sessionId: dataset.school.activeSessionId,
         termId: dataset.school.activeTermId,
-        classId,
-        subjectId,
+        classId: effectiveClassId,
+        subjectId: effectiveSubjectId,
         studentId: stu.id,
         teacherUid: existing?.teacherUid ?? actor.uid,
         ca1,
@@ -215,21 +258,27 @@ export function ScoreEntryPanel({
         </div>
       )}
 
+      {authorizedClasses.length === 0 ? (
+        <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-600">
+          No classes or subjects are currently assigned to your account. Ask your Class Master to assign you to approved class subjects before entering scores.
+        </div>
+      ) : (
+      <>
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-end justify-between gap-4">
         <div className="flex flex-wrap gap-3">
           <div>
             <label htmlFor="se-class" className="block text-xs font-medium text-slate-600 mb-1">Class</label>
             <select
               id="se-class"
-              value={classId}
+              value={effectiveClassId}
               onChange={(e) => {
                 setClassId(e.target.value);
                 setDrafts({});
               }}
               className="px-3 py-1.5 border border-slate-300 rounded text-sm bg-white"
             >
-              {dataset.classes.map((c) => (
-                <option key={c.id} value={c.id}>{c.name}</option>
+              {authorizedClasses.map((c) => (
+                <option key={c.id} value={c.id}>{c.name}{c.arm ? ` — ${c.arm}` : ''}</option>
               ))}
             </select>
           </div>
@@ -237,7 +286,7 @@ export function ScoreEntryPanel({
             <label htmlFor="se-subj" className="block text-xs font-medium text-slate-600 mb-1">Subject</label>
             <select
               id="se-subj"
-              value={subjectId}
+              value={effectiveSubjectId}
               onChange={(e) => {
                 setSubjectId(e.target.value);
                 setDrafts({});
@@ -375,6 +424,8 @@ export function ScoreEntryPanel({
             </button>
           )}
         </div>
+      )}
+      </>
       )}
     </div>
   );

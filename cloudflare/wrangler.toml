@@ -8,7 +8,7 @@ vars = { ENVIRONMENT = "testing", ALLOWED_ORIGIN = "https://testing.smartreport.
 
 [env.production]
 name = "smartreport-worker-live"
-vars = { ENVIRONMENT = "live", ALLOWED_ORIGIN = "https://smartreport.pages.dev" }
+vars = { ENVIRONMENT = "live", ALLOWED_ORIGIN = "https://portal.smartreport.workers.dev" }
 
 # Optional Cloudflare R2 binding (enable only after verifying zero-cost R2 free tier in your account):
 # [[r2_buckets]]

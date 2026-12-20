@@ -99,6 +99,38 @@
       },
       "required": ["id", "schoolId"]
     },
+    "AcademicArm": {
+      "title": "Academic Arm or Level",
+      "description": "Reusable school-wide level/arm (e.g., SS 1 / SS1) shared across departments without duplication.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 60 },
+        "code": { "type": "string", "maxLength": 20 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "schoolId", "name", "code", "isActive", "createdAt"]
+    },
+    "SubjectTeacherAssignment": {
+      "title": "Subject Teacher Assignment",
+      "description": "Class-specific assignment of an eligible Subject Teacher to a Principal-approved class subject using deterministic ID classId__subjectId__teacherUid.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "teacherUid": { "type": "string", "maxLength": 128 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "isActive": { "type": "boolean" },
+        "assignedByUid": { "type": "string", "maxLength": 128 },
+        "assignedByName": { "type": "string", "maxLength": 120 },
+        "assignedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "schoolId", "classId", "subjectId", "teacherUid", "isActive", "assignedByUid", "assignedAt"]
+    },
     "AuditLog": {
       "title": "Immutable Audit Log Entry",
       "description": "Append-only record of privileged actions across platform and school scopes.",
@@ -172,6 +204,14 @@
     "/environments/{env}/schools/{schoolId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },
       "description": "Role-scoped in-app notifications for academic workflow events and announcements."
+    },
+    "/environments/{env}/schools/{schoolId}/arms/{armId}": {
+      "schema": { "$ref": "#/entities/AcademicArm" },
+      "description": "School-wide reusable academic arms/levels shared across departments."
+    },
+    "/environments/{env}/schools/{schoolId}/subject_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/SubjectTeacherAssignment" },
+      "description": "Class-scoped Subject Teacher assignments managed by Class Masters for their assigned classes and overseen by the Principal."
     },
     "/environments/{env}/schools/{schoolId}/assessment_configs/{configId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },
