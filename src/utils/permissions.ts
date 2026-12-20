@@ -1,0 +1,548 @@
+import type {
+  MaintenanceModuleKey,
+  RoleTemplate,
+  SchoolMember,
+  SchoolPermission,
+} from '../types/smartreport';
+
+export type SelectableSchoolRole = Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>;
+
+export const ALL_PERMISSIONS: { key: SchoolPermission; label: string; group: string }[] = [
+  { key: 'manage_school_profile', label: 'Edit school profile, arms & branding', group: 'Administration' },
+  { key: 'manage_sessions_terms', label: 'Manage academic sessions & terms', group: 'Administration' },
+  { key: 'manage_departments', label: 'Manage departments (e.g. SCI, ART, COM)', group: 'Administration' },
+  { key: 'manage_classes_subjects', label: 'Manage classes, subjects & assignments', group: 'Administration' },
+  { key: 'manage_students', label: 'Add, import, edit & transfer students', group: 'Administration' },
+  { key: 'manage_teachers', label: 'Invite & manage staff accounts', group: 'Administration' },
+  { key: 'manage_permissions', label: 'Configure staff roles & responsibilities', group: 'Administration' },
+  { key: 'configure_academics', label: 'Configure CA & EXAM settings, grades & remarks', group: 'Administration' },
+  { key: 'upload_signature', label: 'Upload Principal signature', group: 'Administration' },
+  { key: 'enter_ca', label: 'Enter CA 1 & CA 2 scores', group: 'Assessments' },
+  { key: 'enter_exam', label: 'Enter Examination scores', group: 'Assessments' },
+  { key: 'submit_assessments', label: 'Submit & resubmit assessments', group: 'Assessments' },
+  { key: 'review_class_results', label: 'Review class completeness & remarks', group: 'Workflow' },
+  { key: 'submit_class_for_approval', label: 'Submit completed class for verification', group: 'Workflow' },
+  { key: 'verify_results', label: 'Verify submitted class results (Exam Officer)', group: 'Workflow' },
+  { key: 'approve_results', label: 'Approve verified class results (Principal)', group: 'Workflow' },
+  { key: 'return_results', label: 'Return results for correction', group: 'Workflow' },
+  { key: 'generate_report_cards', label: 'Generate approved report cards (Exam Officer)', group: 'Report Cards' },
+  { key: 'publish_report_cards', label: 'Publish generated report cards (Exam Officer)', group: 'Report Cards' },
+  { key: 'print_download_report_cards', label: 'Print & download report cards (single & bulk)', group: 'Report Cards' },
+  { key: 'handle_corrections', label: 'Review & correct score requests (Exam Officer)', group: 'Workflow' },
+  { key: 'authorize_corrections', label: 'Accept or reject Exam Officer corrections (Principal)', group: 'Workflow' },
+  { key: 'manage_exam_schedule', label: 'Manage examination schedule', group: 'Workflow' },
+  { key: 'view_reports_analytics', label: 'View reports & analytics', group: 'Oversight' },
+  { key: 'override_remarks', label: 'Override auto-generated remarks (audited)', group: 'Workflow' },
+  { key: 'view_teacher_activity', label: 'View CA & exam monitoring', group: 'Oversight' },
+  { key: 'view_audit_logs', label: 'View school audit logs', group: 'Oversight' },
+];
+
+export const SCHOOL_SELECTABLE_ROLES: Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>[] = [
+  'principal',
+  'exam_officer',
+  'class_master',
+  'subject_teacher',
+];
+
+// Principal: approves verified results and manages school governance.
+// STRICT SEPARATION OF DUTIES: Principal CANNOT verify results, generate report cards, publish report cards,
+// print/download report cards, or edit scores in place of Exam Officer.
+const PRINCIPAL_PERMISSIONS: SchoolPermission[] = [
+  'manage_school_profile',
+  'manage_sessions_terms',
+  'manage_departments',
+  'manage_classes_subjects',
+  'manage_teachers',
+  'manage_permissions',
+  'configure_academics',
+  'upload_signature',
+  'review_class_results',
+  'approve_results',
+  'return_results',
+  'authorize_corrections',
+  'override_remarks',
+  'view_teacher_activity',
+  'view_audit_logs',
+];
+
+// Exam Officer: verifies submitted class results, handles corrections, manages exam schedule,
+// generates report cards AFTER Principal approval, publishes AFTER generation, and prints/downloads.
+// STRICT SEPARATION OF DUTIES: Exam Officer CANNOT approve final results.
+const EXAM_OFFICER_PERMISSIONS: SchoolPermission[] = [
+  'review_class_results',
+  'verify_results',
+  'return_results',
+  'generate_report_cards',
+  'publish_report_cards',
+  'print_download_report_cards',
+  'handle_corrections',
+  'manage_exam_schedule',
+  'view_reports_analytics',
+  'view_teacher_activity',
+  'view_audit_logs',
+];
+
+export const ROLE_TEMPLATE_PERMISSIONS: Record<Exclude<RoleTemplate, 'platform_owner'>, SchoolPermission[]> = {
+  // Legacy key kept only for safe fallback mapping to Principal permissions.
+  school_admin: PRINCIPAL_PERMISSIONS,
+  // Subject Teacher: enters CA/Exam for assigned subjects & requests corrections.
+  subject_teacher: ['enter_ca', 'enter_exam', 'submit_assessments'],
+  // Class Master: registers students in assigned classes, monitors completeness, reviews & submits class for verification.
+  class_master: ['manage_students', 'review_class_results', 'submit_class_for_approval', 'view_teacher_activity'],
+  exam_officer: EXAM_OFFICER_PERMISSIONS,
+  principal: PRINCIPAL_PERMISSIONS,
+};
+
+export const ROLE_TEMPLATE_LABELS: Record<RoleTemplate, string> = {
+  platform_owner: 'System Administrator (System Owner)',
+  school_admin: 'Principal',
+  principal: 'Principal',
+  exam_officer: 'Exam Officer',
+  class_master: 'Class Master',
+  subject_teacher: 'Subject Teacher',
+};
+
+export const OFFICIAL_FIVE_ROLES: { key: Exclude<RoleTemplate, 'school_admin'>; title: string; summary: string }[] = [
+  {
+    key: 'platform_owner',
+    title: 'System Administrator (System Owner)',
+    summary: 'Approves school registrations, manages platform maintenance, test environment, releases, rollbacks, and platform audit logs.',
+  },
+  {
+    key: 'principal',
+    title: 'Principal',
+    summary: 'Views school-wide students by class, governs configuration, staff, departments, subjects, CA/Exam settings, final approval, and correction authorization.',
+  },
+  {
+    key: 'exam_officer',
+    title: 'Exam Officer',
+    summary: 'Manages examination schedules, monitors submissions, verifies results, handles corrections, and generates & publishes approved report cards.',
+  },
+  {
+    key: 'class_master',
+    title: 'Class Master',
+    summary: 'Registers students in assigned classes, supervises completeness, submits classes for verification, and tracks student academic history.',
+  },
+  {
+    key: 'subject_teacher',
+    title: 'Subject Teacher',
+    summary: 'Enters CA 1, CA 2, and Examination scores for assigned subjects, submits results, requests post-approval corrections, and views history.',
+  },
+];
+
+export const ROLE_DASHBOARD_META: Record<
+  Exclude<RoleTemplate, 'platform_owner'>,
+  { title: string; subtitle: string }
+> = {
+  school_admin: {
+    title: 'Principal Dashboard',
+    subtitle: 'School configuration, staff & student governance, departments, classes, and final approval of verified results.',
+  },
+  principal: {
+    title: 'Principal Dashboard',
+    subtitle: 'School configuration, staff & student governance, departments, classes, and final approval of verified results.',
+  },
+  exam_officer: {
+    title: 'Exam Officer Dashboard',
+    subtitle: 'Result verification, examination schedules, score corrections, and report card generation & publication.',
+  },
+  class_master: {
+    title: 'Class Master Dashboard',
+    subtitle: 'Supervise assigned class completeness, review class results, and submit classes for Exam Officer verification.',
+  },
+  subject_teacher: {
+    title: 'Subject Teacher Dashboard',
+    subtitle: 'Enter and submit CA 1, CA 2, and Examination scores for assigned subjects and classes.',
+  },
+};
+
+export const MAINTENANCE_MODULES: { key: MaintenanceModuleKey; label: string; description: string }[] = [
+  {
+    key: 'school_login',
+    label: 'School User Login',
+    description: 'Central sign-in access for principals, exam officers, class masters, and subject teachers.',
+  },
+  {
+    key: 'school_registration',
+    label: 'School Registration',
+    description: 'Public registration requests for new schools.',
+  },
+  {
+    key: 'staff_activation',
+    label: 'Staff Account Activation',
+    description: 'QR invitation and activation-code onboarding for newly invited staff and principals.',
+  },
+  {
+    key: 'teacher_activities',
+    label: 'Teacher Activities',
+    description: 'Staff activity tracking, invitations, and subject assignments.',
+  },
+  {
+    key: 'student_management',
+    label: 'Student Management',
+    description: 'Student registration, bulk import, edits, sorting, and transfers.',
+  },
+  {
+    key: 'assessment_entry',
+    label: 'CA and Examination Entry',
+    description: 'Entering and saving CA 1, CA 2, and Examination scores.',
+  },
+  {
+    key: 'result_processing',
+    label: 'Result Processing',
+    description: 'Calculating aggregates, averages, rankings, and class submissions.',
+  },
+  {
+    key: 'result_verification',
+    label: 'Result Verification',
+    description: 'Exam Officer verification of submitted class results prior to Principal approval.',
+  },
+  {
+    key: 'report_card_generation',
+    label: 'Report-Card Generation',
+    description: 'Generating previews, bulk prints, and PDF downloads of approved student report cards.',
+  },
+  {
+    key: 'report_card_publication',
+    label: 'Report-Card Publication',
+    description: 'Publishing generated report cards to permanent academic history.',
+  },
+];
+
+export type SchoolNavSectionId =
+  | 'overview'
+  | 'school_profile'
+  | 'sessions'
+  | 'departments'
+  | 'classes'
+  | 'teachers'
+  | 'students'
+  | 'academics'
+  | 'exam_schedule'
+  | 'monitoring'
+  | 'assessments'
+  | 'my_submissions'
+  | 'approvals'
+  | 'verification'
+  | 'report_cards'
+  | 'student_history'
+  | 'corrections'
+  | 'reports_analytics'
+  | 'signature'
+  | 'audit'
+  | 'notifications'
+  | 'profile';
+
+export interface RoleMenuItem {
+  id: SchoolNavSectionId;
+  label: string;
+  badgeCount?: number;
+}
+
+export function buildRoleOrderedMenu(
+  roleTemplates: RoleTemplate[] | undefined,
+  permissions: SchoolPermission[] | undefined,
+  isPlatformOwner: boolean
+): RoleMenuItem[] {
+  const templates = new Set<RoleTemplate>(roleTemplates ?? []);
+  if (templates.has('school_admin')) {
+    templates.delete('school_admin');
+    templates.add('principal');
+  }
+  const hasPrincipal =
+    isPlatformOwner || templates.has('principal') || hasPermission(permissions, 'approve_results');
+  const hasExamOfficer =
+    isPlatformOwner || templates.has('exam_officer') || hasPermission(permissions, 'verify_results');
+  const hasClassMaster =
+    templates.has('class_master') || hasPermission(permissions, 'submit_class_for_approval');
+  const hasSubjectTeacher =
+    templates.has('subject_teacher') || hasPermission(permissions, 'enter_ca') || hasPermission(permissions, 'enter_exam');
+
+  const items: RoleMenuItem[] = [];
+  const added = new Set<SchoolNavSectionId>();
+  const push = (id: SchoolNavSectionId, label: string) => {
+    if (added.has(id)) return;
+    added.add(id);
+    items.push({ id, label });
+  };
+
+  push('overview', 'Dashboard');
+
+  if (hasPrincipal) {
+    push('school_profile', 'School Configuration');
+    push('sessions', 'Academic Sessions');
+    push('teachers', 'Staffs');
+    push('students', 'Students');
+    push('departments', 'Departments & Subjects');
+    push('academics', 'CA & EXAM Settings');
+    push('classes', 'Classes & Assignments');
+    push('exam_schedule', 'Examination Schedule');
+    if (hasExamOfficer) {
+      push('monitoring', 'CA & Exam Monitoring');
+      push('verification', 'Result Verification');
+    }
+    push('approvals', 'Results & Approvals');
+    push('report_cards', 'Report Cards');
+    push('corrections', 'Corrections');
+    if (hasExamOfficer) {
+      push('reports_analytics', 'Reports & Analytics');
+    }
+    if (hasSubjectTeacher) {
+      push('assessments', 'CA & Exam Entry');
+      push('my_submissions', 'My Result Submissions');
+    }
+    push('audit', 'Audit & History');
+    push('notifications', 'Notifications');
+    push('profile', 'My Profile');
+    return items;
+  }
+
+  if (hasExamOfficer) {
+    push('students', 'Students');
+    push('classes', 'Classes & Subjects');
+    push('exam_schedule', 'Examination Schedule');
+    push('monitoring', 'CA & Exam Monitoring');
+    push('verification', 'Result Verification');
+    if (hasClassMaster) {
+      push('approvals', 'Class Result Review');
+    }
+    if (hasSubjectTeacher) {
+      push('assessments', 'CA & Exam Entry');
+      push('my_submissions', 'My Result Submissions');
+    }
+    push('corrections', 'Corrections');
+    push('report_cards', 'Report Cards');
+    push('reports_analytics', 'Reports & Analytics');
+    push('audit', 'Audit & History');
+    push('notifications', 'Notifications');
+    push('profile', 'My Profile');
+    return items;
+  }
+
+  if (hasClassMaster) {
+    push('classes', 'My Assigned Class');
+    push('students', 'Students');
+    push('departments', 'Subjects & Subject Teachers');
+    push('monitoring', 'CA & Exam Monitoring');
+    push('approvals', 'Class Result Review');
+    if (hasSubjectTeacher) {
+      push('assessments', 'CA & Exam Entry');
+      push('my_submissions', 'My Result Submissions');
+      push('corrections', 'Corrections');
+    }
+    push('report_cards', 'Report Cards');
+    push('student_history', 'Student Academic History');
+    push('notifications', 'Notifications');
+    push('profile', 'My Profile');
+    return items;
+  }
+
+  // Subject Teacher (default school role)
+  push('classes', 'My Subjects & Classes');
+  push('students', 'Students');
+  push('assessments', 'CA & Exam Entry');
+  push('my_submissions', 'My Result Submissions');
+  push('corrections', 'Corrections');
+  push('student_history', 'Student Academic History');
+  push('notifications', 'Notifications');
+  push('profile', 'My Profile');
+  return items;
+}
+
+export function hasPermission(permissions: SchoolPermission[] | undefined, required: SchoolPermission): boolean {
+  return Boolean(permissions && permissions.includes(required));
+}
+
+export function hasAnyPermission(
+  permissions: SchoolPermission[] | undefined,
+  required: SchoolPermission[]
+): boolean {
+  if (!permissions) return false;
+  return required.some((perm) => permissions.includes(perm));
+}
+
+export function resolvePrimaryRoleTemplate(
+  roleTemplates: RoleTemplate[] | undefined,
+  permissions: SchoolPermission[] | undefined
+): Exclude<RoleTemplate, 'platform_owner' | 'school_admin'> {
+  if (roleTemplates?.includes('principal') || roleTemplates?.includes('school_admin')) return 'principal';
+  if (roleTemplates?.includes('exam_officer')) return 'exam_officer';
+  if (roleTemplates?.includes('class_master')) return 'class_master';
+  if (roleTemplates?.includes('subject_teacher')) return 'subject_teacher';
+
+  if (hasPermission(permissions, 'manage_school_profile') || hasPermission(permissions, 'approve_results')) {
+    return 'principal';
+  }
+  if (hasPermission(permissions, 'verify_results') || hasPermission(permissions, 'print_download_report_cards')) {
+    return 'exam_officer';
+  }
+  if (hasPermission(permissions, 'submit_class_for_approval')) return 'class_master';
+  return 'subject_teacher';
+}
+
+export type StaffRolePresetKey =
+  | 'principal'
+  | 'exam_officer'
+  | 'exam_officer_teacher'
+  | 'class_master'
+  | 'class_master_teacher'
+  | 'subject_teacher';
+
+export const STAFF_ROLE_PRESET_OPTIONS: { key: StaffRolePresetKey; label: string }[] = [
+  { key: 'principal', label: 'Principal' },
+  { key: 'exam_officer', label: 'Exam Officer' },
+  { key: 'exam_officer_teacher', label: 'Exam Officer & Subject Teacher' },
+  { key: 'class_master', label: 'Class Master' },
+  { key: 'class_master_teacher', label: 'Class Master & Subject Teacher' },
+  { key: 'subject_teacher', label: 'Subject Teacher' },
+];
+
+export function mergeRoleTemplatesPermissions(templates: RoleTemplate[]): SchoolPermission[] {
+  const merged = new Set<SchoolPermission>();
+  for (const tpl of templates) {
+    if (tpl === 'platform_owner') continue;
+    const key = tpl === 'school_admin' ? 'principal' : tpl;
+    for (const perm of ROLE_TEMPLATE_PERMISSIONS[key]) {
+      merged.add(perm);
+    }
+  }
+  return [...merged];
+}
+
+export function formatRoleTemplatesLabel(templates: RoleTemplate[]): string {
+  const cleaned = [...new Set(templates.map((t) => (t === 'school_admin' ? 'principal' : t)))];
+  if (cleaned.length === 0) return 'Subject Teacher';
+  return cleaned
+    .map((t) => ROLE_TEMPLATE_LABELS[t])
+    .join(' & ');
+}
+
+export function resolveStaffDisplayRole(
+  member: Pick<SchoolMember, 'roleLabel' | 'roleTemplates' | 'permissions'> | undefined
+): string {
+  const raw = member?.roleLabel?.trim() ?? '';
+  const cleaned = raw
+    .replace(/\s*\(Full Access\)/gi, '')
+    .replace(/Class Teacher/gi, 'Subject Teacher')
+    .trim();
+  if (cleaned && !/system owner/i.test(cleaned) && !/platform owner/i.test(cleaned)) {
+    return cleaned;
+  }
+  const primary = resolvePrimaryRoleTemplate(member?.roleTemplates, member?.permissions);
+  return ROLE_TEMPLATE_LABELS[primary];
+}
+
+export function resolveRolePresetKey(
+  member: Pick<SchoolMember, 'roleTemplates' | 'permissions'>
+): StaffRolePresetKey {
+  const tpls = member.roleTemplates ?? [];
+  if (tpls.includes('principal') || tpls.includes('school_admin')) return 'principal';
+  if (tpls.includes('exam_officer') && tpls.includes('subject_teacher')) {
+    return 'exam_officer_teacher';
+  }
+  if (tpls.includes('exam_officer')) return 'exam_officer';
+  if (tpls.includes('class_master') && tpls.includes('subject_teacher')) {
+    return 'class_master_teacher';
+  }
+  if (tpls.includes('class_master')) return 'class_master';
+  if (tpls.includes('subject_teacher')) return 'subject_teacher';
+  const fallback = resolvePrimaryRoleTemplate(tpls, member.permissions);
+  return fallback;
+}
+
+export function countApprovedPrincipals(
+  members: Pick<SchoolMember, 'isApprovedPrincipal' | 'roleTemplates' | 'isInitialRegistrant' | 'status'>[]
+): number {
+  return members.filter(
+    (m) =>
+      m.status !== 'Suspended' &&
+      (m.isApprovedPrincipal || (m.roleTemplates.includes('principal') && !m.isInitialRegistrant))
+  ).length;
+}
+
+export function canToggleMemberStatus(
+  actorUid: string,
+  target: SchoolMember,
+  allMembers: SchoolMember[],
+  canManage: boolean
+): { allowed: boolean; reason?: string } {
+  if (!canManage) {
+    return { allowed: false, reason: 'You do not have permission to manage staff status.' };
+  }
+  if (target.uid === actorUid) {
+    return { allowed: false, reason: 'You cannot deactivate your own account.' };
+  }
+  if (
+    target.status === 'Active' &&
+    target.isApprovedPrincipal &&
+    countApprovedPrincipals(allMembers) <= 1
+  ) {
+    return {
+      allowed: false,
+      reason: 'Assign another approved Principal before deactivating this account.',
+    };
+  }
+  return { allowed: true };
+}
+
+export function canRemoveSchoolMember(
+  actorUid: string,
+  target: SchoolMember,
+  allMembers: SchoolMember[],
+  canManage: boolean
+): { allowed: boolean; reason?: string } {
+  if (!canManage) {
+    return { allowed: false, reason: 'You do not have permission to remove staff members.' };
+  }
+  if (target.uid === actorUid) {
+    return { allowed: false, reason: 'You cannot remove your own account.' };
+  }
+  if (target.isApprovedPrincipal && countApprovedPrincipals(allMembers) <= 1) {
+    return {
+      allowed: false,
+      reason: 'Assign another approved Principal before removing this account.',
+    };
+  }
+  return { allowed: true };
+}
+
+export function applyRolePresetToMember(
+  member: SchoolMember,
+  preset: StaffRolePresetKey,
+  nowIso: string = new Date().toISOString()
+): SchoolMember {
+  if (preset === 'exam_officer_teacher') {
+    const tpls: RoleTemplate[] = ['exam_officer', 'subject_teacher'];
+    return {
+      ...member,
+      roleTemplates: tpls,
+      roleLabel: 'Exam Officer & Subject Teacher',
+      permissions: mergeRoleTemplatesPermissions(tpls),
+      isApprovedPrincipal: false,
+      updatedAt: nowIso,
+    };
+  }
+
+  if (preset === 'class_master_teacher') {
+    const tpls: RoleTemplate[] = ['class_master', 'subject_teacher'];
+    return {
+      ...member,
+      roleTemplates: tpls,
+      roleLabel: 'Class Master & Subject Teacher',
+      permissions: mergeRoleTemplatesPermissions(tpls),
+      isApprovedPrincipal: false,
+      updatedAt: nowIso,
+    };
+  }
+
+  return {
+    ...member,
+    roleTemplates: [preset],
+    roleLabel: ROLE_TEMPLATE_LABELS[preset],
+    permissions: [...ROLE_TEMPLATE_PERMISSIONS[preset]],
+    isApprovedPrincipal: preset === 'principal',
+    isInitialRegistrant: preset === 'principal' ? false : member.isInitialRegistrant,
+    updatedAt: nowIso,
+  };
+}
+

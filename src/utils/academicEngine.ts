@@ -1,0 +1,655 @@
+import type {
+  AssessmentConfig,
+  AssessmentRecord,
+  AssessmentStatus,
+  ClassResultSummaryRow,
+  GradeBand,
+  RemarkBand,
+  ReportCardSubjectLine,
+  SchoolClass,
+  Student,
+  Subject,
+} from '../types/smartreport';
+
+export interface ScoreValidationResult {
+  valid: boolean;
+  error?: string;
+  combinedCa: number | null;
+  totalScore: number | null;
+}
+
+export function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+export function formatOrdinal(rank: number): string {
+  const mod100 = rank % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${rank}th`;
+  switch (rank % 10) {
+    case 1:
+      return `${rank}st`;
+    case 2:
+      return `${rank}nd`;
+    case 3:
+      return `${rank}rd`;
+    default:
+      return `${rank}th`;
+  }
+}
+
+export function resolveAssessmentConfig(
+  configs: AssessmentConfig[],
+  classId: string,
+  subjectId: string
+): { maxCa1: number; maxCa2: number; maxExam: number; label: string } {
+  const subjectOverride = configs.find(
+    (c) =>
+      c.scope === 'subject_override' &&
+      c.subjectId === subjectId &&
+      (!c.classId || c.classId === classId)
+  );
+  if (subjectOverride) {
+    return {
+      maxCa1: subjectOverride.maxCa1,
+      maxCa2: subjectOverride.maxCa2,
+      maxExam: subjectOverride.maxExam,
+      label: subjectOverride.label,
+    };
+  }
+  const classOverride = configs.find(
+    (c) => c.scope === 'class_override' && c.classId === classId
+  );
+  if (classOverride) {
+    return {
+      maxCa1: classOverride.maxCa1,
+      maxCa2: classOverride.maxCa2,
+      maxExam: classOverride.maxExam,
+      label: classOverride.label,
+    };
+  }
+  const defaultCfg = configs.find((c) => c.scope === 'school_default');
+  if (defaultCfg) {
+    return {
+      maxCa1: defaultCfg.maxCa1,
+      maxCa2: defaultCfg.maxCa2,
+      maxExam: defaultCfg.maxExam,
+      label: defaultCfg.label,
+    };
+  }
+  return { maxCa1: 20, maxCa2: 20, maxExam: 60, label: 'Standard 20 / 20 / 60' };
+}
+
+export function validateAssessmentScores(
+  ca1: number | null,
+  ca2: number | null,
+  exam: number | null,
+  maxCa1: number,
+  maxCa2: number,
+  maxExam: number
+): ScoreValidationResult {
+  if (maxCa1 <= 0 || maxCa2 < 0 || maxExam <= 0) {
+    return {
+      valid: false,
+      error: 'Configured maximum marks must be valid positive numbers.',
+      combinedCa: null,
+      totalScore: null,
+    };
+  }
+
+  const checkScore = (val: number | null, max: number, label: string): string | null => {
+    if (val === null) return null;
+    if (typeof val !== 'number' || Number.isNaN(val) || !Number.isFinite(val)) {
+      return `${label} must be a valid number.`;
+    }
+    if (val < 0) {
+      return `${label} cannot be negative.`;
+    }
+    if (val > max) {
+      return `${label} (${val}) exceeds configured maximum (${max}).`;
+    }
+    return null;
+  };
+
+  const err1 = checkScore(ca1, maxCa1, 'CA 1');
+  if (err1) return { valid: false, error: err1, combinedCa: null, totalScore: null };
+  const err2 = checkScore(ca2, maxCa2, 'CA 2');
+  if (err2) return { valid: false, error: err2, combinedCa: null, totalScore: null };
+  const errExam = checkScore(exam, maxExam, 'Examination');
+  if (errExam) return { valid: false, error: errExam, combinedCa: null, totalScore: null };
+
+  const combinedCa = ca1 !== null && ca2 !== null ? round2(ca1 + ca2) : null;
+  const totalScore = combinedCa !== null && exam !== null ? round2(combinedCa + exam) : null;
+
+  return {
+    valid: true,
+    combinedCa,
+    totalScore,
+  };
+}
+
+export function validateGradeBands(bands: GradeBand[]): { valid: boolean; error?: string } {
+  if (!bands.length) {
+    return { valid: false, error: 'At least one grade boundary is required.' };
+  }
+  const sorted = [...bands].sort((a, b) => a.minScore - b.minScore);
+  for (const band of sorted) {
+    if (!band.label.trim()) {
+      return { valid: false, error: 'Every grade band must have a label.' };
+    }
+    if (!band.description.trim()) {
+      return { valid: false, error: `Grade ${band.label} requires a description.` };
+    }
+    if (
+      !Number.isFinite(band.minScore) ||
+      !Number.isFinite(band.maxScore) ||
+      band.minScore < 0 ||
+      band.maxScore > 100 ||
+      band.minScore > band.maxScore
+    ) {
+      return {
+        valid: false,
+        error: `Grade ${band.label} has an invalid range (${band.minScore}–${band.maxScore}).`,
+      };
+    }
+  }
+  if (sorted[0].minScore !== 0) {
+    return { valid: false, error: 'Grading ranges must start at 0.' };
+  }
+  if (sorted[sorted.length - 1].maxScore !== 100) {
+    return { valid: false, error: 'Grading ranges must cover up to 100.' };
+  }
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    if (curr.minScore <= prev.maxScore) {
+      return {
+        valid: false,
+        error: `Overlapping grade ranges detected between ${prev.label} (${prev.minScore}–${prev.maxScore}) and ${curr.label} (${curr.minScore}–${curr.maxScore}).`,
+      };
+    }
+    if (curr.minScore - prev.maxScore > 1.01) {
+      return {
+        valid: false,
+        error: `Gap detected between ${prev.label} (ends at ${prev.maxScore}) and ${curr.label} (starts at ${curr.minScore}).`,
+      };
+    }
+  }
+  return { valid: true };
+}
+
+export function validateRemarkBands(bands: RemarkBand[]): { valid: boolean; error?: string } {
+  if (!bands.length) {
+    return { valid: false, error: 'At least one remark range is required.' };
+  }
+  const sorted = [...bands].sort((a, b) => a.minAverage - b.minAverage);
+  for (const band of sorted) {
+    if (!band.teacherRemark.trim() || !band.principalRemark.trim()) {
+      return { valid: false, error: 'Both Teacher and Principal remarks are required for every range.' };
+    }
+    if (
+      !Number.isFinite(band.minAverage) ||
+      !Number.isFinite(band.maxAverage) ||
+      band.minAverage < 0 ||
+      band.maxAverage > 100 ||
+      band.minAverage > band.maxAverage
+    ) {
+      return { valid: false, error: `Invalid average range (${band.minAverage}–${band.maxAverage}).` };
+    }
+  }
+  if (sorted[0].minAverage !== 0) {
+    return { valid: false, error: 'Remark ranges must start at 0.' };
+  }
+  if (sorted[sorted.length - 1].maxAverage !== 100) {
+    return { valid: false, error: 'Remark ranges must cover up to 100.' };
+  }
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    if (curr.minAverage <= prev.maxAverage) {
+      return {
+        valid: false,
+        error: `Overlapping remark ranges around ${prev.maxAverage} and ${curr.minAverage}.`,
+      };
+    }
+    if (curr.minAverage - prev.maxAverage > 1.01) {
+      return {
+        valid: false,
+        error: `Gap in remark ranges between ${prev.maxAverage} and ${curr.minAverage}.`,
+      };
+    }
+  }
+  return { valid: true };
+}
+
+export function resolveGrade(
+  totalScore: number,
+  maxTotal: number,
+  bands: GradeBand[]
+): { grade: string; description: string } {
+  const percentage = maxTotal > 0 ? round2((totalScore / maxTotal) * 100) : 0;
+  const sorted = [...bands].sort((a, b) => b.minScore - a.minScore);
+  for (let i = 0; i < sorted.length; i++) {
+    const band = sorted[i];
+    if (percentage >= band.minScore) {
+      return { grade: band.label, description: band.description };
+    }
+  }
+  const lowest = sorted[sorted.length - 1];
+  return lowest ? { grade: lowest.label, description: lowest.description } : { grade: 'N/A', description: 'Unconfigured' };
+}
+
+export function resolveRemarks(
+  average: number,
+  bands: RemarkBand[]
+): { teacherRemark: string; principalRemark: string } {
+  const clamped = Math.max(0, Math.min(100, round2(average)));
+  const sorted = [...bands].sort((a, b) => b.minAverage - a.minAverage);
+  for (const band of sorted) {
+    if (clamped >= band.minAverage) {
+      return {
+        teacherRemark: band.teacherRemark,
+        principalRemark: band.principalRemark,
+      };
+    }
+  }
+  return {
+    teacherRemark: 'Needs improvement',
+    principalRemark: 'More focused academic effort is required.',
+  };
+}
+
+/**
+ * Standard competition ranking (1224):
+ * Equal aggregate scores share the same rank, and subsequent ranks skip accordingly.
+ * Only complete students are ranked to prevent misleading positions for incomplete records.
+ */
+export function assignCompetitionRanks<T extends { aggregate: number; isComplete: boolean }>(
+  items: T[]
+): Array<T & { position: number | null; positionDisplay: string }> {
+  const complete = items.filter((item) => item.isComplete);
+  const sortedScores = complete.map((c) => round2(c.aggregate)).sort((a, b) => b - a);
+
+  const scoreToRank = new Map<number, number>();
+  for (let i = 0; i < sortedScores.length; i++) {
+    const score = sortedScores[i];
+    if (!scoreToRank.has(score)) {
+      scoreToRank.set(score, i + 1);
+    }
+  }
+
+  return items.map((item) => {
+    if (!item.isComplete) {
+      return { ...item, position: null, positionDisplay: 'Pending' };
+    }
+    const rank = scoreToRank.get(round2(item.aggregate)) ?? null;
+    return {
+      ...item,
+      position: rank,
+      positionDisplay: rank !== null ? formatOrdinal(rank) : 'Pending',
+    };
+  });
+}
+
+export function deriveOverallStatus(statuses: AssessmentStatus[], isComplete: boolean): AssessmentStatus {
+  if (!isComplete || statuses.length === 0) return 'Draft';
+  if (statuses.every((s) => s === 'Published')) return 'Published';
+  if (statuses.every((s) => s === 'Report Card Generated' || s === 'Published')) return 'Report Card Generated';
+  if (statuses.every((s) => s === 'Approved' || s === 'Report Card Generated' || s === 'Published')) return 'Approved';
+  if (
+    statuses.every(
+      (s) => s === 'Verified' || s === 'Approved' || s === 'Report Card Generated' || s === 'Published'
+    )
+  ) {
+    return 'Verified';
+  }
+  if (statuses.some((s) => s === 'Returned for correction')) return 'Returned for correction';
+  if (
+    statuses.every(
+      (s) =>
+        s === 'Resubmitted' ||
+        s === 'Submitted' ||
+        s === 'Verified' ||
+        s === 'Approved' ||
+        s === 'Report Card Generated' ||
+        s === 'Published'
+    )
+  ) {
+    return statuses.some((s) => s === 'Resubmitted') ? 'Resubmitted' : 'Submitted';
+  }
+  return 'Draft';
+}
+
+export function buildClassResultSummaries(params: {
+  schoolClass: SchoolClass;
+  students: Student[];
+  subjects: Subject[];
+  assessments: AssessmentRecord[];
+  sessionId: string;
+  termId: string;
+  gradeBands: GradeBand[];
+  remarkBands: RemarkBand[];
+}): ClassResultSummaryRow[] {
+  const { schoolClass, students, subjects, assessments, sessionId, termId, gradeBands, remarkBands } = params;
+  const activeStudents = students.filter((s) => s.classId === schoolClass.id && s.status === 'Active');
+  const assignedSubjects = subjects.filter((subj) => schoolClass.subjectIds.includes(subj.id));
+  const expectedSubjectCount = assignedSubjects.length;
+
+  const baseRows = activeStudents.map((student) => {
+    const lines: ReportCardSubjectLine[] = [];
+    const statuses: AssessmentStatus[] = [];
+
+    for (const subject of assignedSubjects) {
+      const rec = assessments.find(
+        (a) =>
+          a.schoolId === student.schoolId &&
+          a.sessionId === sessionId &&
+          a.termId === termId &&
+          a.classId === schoolClass.id &&
+          a.subjectId === subject.id &&
+          a.studentId === student.id
+      );
+
+      if (rec && rec.ca1 !== null && rec.ca2 !== null && rec.exam !== null) {
+        const combinedCa = round2(rec.ca1 + rec.ca2);
+        const totalScore = round2(combinedCa + rec.exam);
+        const maxTotal = rec.maxCa1 + rec.maxCa2 + rec.maxExam;
+        const resolved = resolveGrade(totalScore, maxTotal, gradeBands);
+        lines.push({
+          subjectId: subject.id,
+          subjectName: subject.name,
+          subjectCode: subject.code,
+          maxCa1: rec.maxCa1,
+          maxCa2: rec.maxCa2,
+          maxExam: rec.maxExam,
+          ca1: rec.ca1,
+          ca2: rec.ca2,
+          combinedCa,
+          exam: rec.exam,
+          totalScore,
+          grade: resolved.grade,
+          gradeDescription: resolved.description,
+        });
+        statuses.push(rec.status);
+      } else if (rec) {
+        statuses.push(rec.status);
+      }
+    }
+
+    const isComplete = expectedSubjectCount > 0 && lines.length === expectedSubjectCount;
+    const aggregate = round2(lines.reduce((sum, l) => sum + l.totalScore, 0));
+    const maxAggregate = lines.reduce((sum, l) => sum + l.maxCa1 + l.maxCa2 + l.maxExam, 0);
+    const average = lines.length > 0 && maxAggregate > 0 ? round2((aggregate / maxAggregate) * 100) : 0;
+    const rawAverage = lines.length > 0 ? round2(aggregate / lines.length) : 0;
+    // If all subjects share a 100-point scale, rawAverage === average. Otherwise normalize to 0-100 for remarks.
+    const remarks = resolveRemarks(average, remarkBands);
+    const overallStatus = deriveOverallStatus(statuses, isComplete);
+
+    return {
+      studentId: student.id,
+      studentName: student.fullName,
+      studentNumber: student.studentNumber,
+      subjectCount: lines.length,
+      expectedSubjectCount,
+      isComplete,
+      aggregate,
+      average: lines.every((l) => l.maxCa1 + l.maxCa2 + l.maxExam === 100) ? rawAverage : average,
+      teacherRemark: remarks.teacherRemark,
+      principalRemark: remarks.principalRemark,
+      statuses,
+      overallStatus,
+      lines,
+    };
+  });
+
+  const ranked = assignCompetitionRanks(baseRows);
+  return ranked.sort((a, b) => {
+    if (a.position !== null && b.position !== null && a.position !== b.position) {
+      return a.position - b.position;
+    }
+    if (a.position !== null && b.position === null) return -1;
+    if (a.position === null && b.position !== null) return 1;
+    return a.studentName.localeCompare(b.studentName);
+  });
+}
+
+export function canTransitionStatus(
+  from: AssessmentStatus,
+  to: AssessmentStatus
+): boolean {
+  if (from === to) return true;
+  const allowed: Record<AssessmentStatus, AssessmentStatus[]> = {
+    Draft: ['Submitted'],
+    Submitted: ['Returned for correction', 'Verified'],
+    'Returned for correction': ['Resubmitted', 'Draft'],
+    Resubmitted: ['Returned for correction', 'Verified'],
+    Verified: ['Returned for correction', 'Approved'],
+    Approved: ['Report Card Generated'],
+    'Report Card Generated': ['Published'],
+    Published: [],
+  };
+  return allowed[from]?.includes(to) ?? false;
+}
+
+/**
+ * Generates continuous unique student IDs scoped to a school code and year,
+ * e.g., KMG-2026-006, KMG-2026-007, ensuring continuity past the highest existing number.
+ */
+export function generateNextStudentIds(
+  existingStudentNumbers: string[],
+  schoolCode: string,
+  count = 1,
+  year = new Date().getFullYear()
+): string[] {
+  const cleanCode = (schoolCode || 'SCH')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8) || 'SCH';
+  const prefix = `${cleanCode}-${year}-`;
+  let maxSeq = 0;
+
+  for (const raw of existingStudentNumbers) {
+    const normalized = raw.trim().toUpperCase();
+    const tailMatch = normalized.match(/(\d+)$/);
+    if (!tailMatch) continue;
+    const seq = Number.parseInt(tailMatch[1], 10);
+    if (Number.isFinite(seq) && (normalized.startsWith(prefix) || normalized.startsWith(`${cleanCode}-`))) {
+      if (seq > maxSeq) maxSeq = seq;
+    }
+  }
+
+  const results: string[] = [];
+  for (let i = 1; i <= Math.max(0, count); i++) {
+    const nextSeq = String(maxSeq + i).padStart(3, '0');
+    results.push(`${prefix}${nextSeq}`);
+  }
+  return results;
+}
+
+export interface ParsedBulkStudentRow {
+  fullName: string;
+  gender: Student['gender'];
+  className?: string;
+}
+
+/**
+ * Parses CSV or plain newline-separated student lists.
+ * Supported formats:
+ *   "Full Name"
+ *   "Full Name, Female"
+ *   "Full Name, Male, SS 2 Science"
+ * Automatically skips common header rows (e.g. "Name, Gender, Class").
+ */
+export function parseBulkStudentLines(rawText: string): ParsedBulkStudentRow[] {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const parsed: ParsedBulkStudentRow[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cols = lines[i].split(/[,\t;]/).map((c) => c.trim().replace(/^"|"$/g, ''));
+    const first = cols[0] ?? '';
+    if (!first) continue;
+    if (i === 0 && /^(full\s*name|student\s*name|name|s\/n)$/i.test(first)) {
+      continue;
+    }
+    let name = first;
+    let offset = 0;
+    // If first column is a serial number (e.g. "1, Ada Obi, Female"), shift by 1
+    if (/^\d+$/.test(first) && cols[1]) {
+      name = cols[1];
+      offset = 1;
+    }
+    if (name.length < 2) continue;
+
+    const rawGender = (cols[1 + offset] ?? '').toLowerCase();
+    let gender: Student['gender'] = 'Not specified';
+    if (rawGender === 'f' || rawGender === 'female') gender = 'Female';
+    else if (rawGender === 'm' || rawGender === 'male') gender = 'Male';
+    else if (rawGender === 'other') gender = 'Other';
+
+    const className = cols[2 + offset]?.trim() || undefined;
+    parsed.push({ fullName: name, gender, className });
+  }
+  return parsed;
+}
+
+export type CorrectionWorkflowStatus =
+  | 'Pending'
+  | 'Pending Exam Officer'
+  | 'Awaiting Principal Approval'
+  | 'Approved'
+  | 'Rejected';
+
+/**
+ * Normalizes legacy 'Pending' status to 'Pending Exam Officer' so existing records
+ * seamlessly follow the 3-step Teacher -> Exam Officer -> Principal workflow.
+ */
+export function normalizeCorrectionStatus(
+  status: CorrectionWorkflowStatus
+): Exclude<CorrectionWorkflowStatus, 'Pending'> {
+  return status === 'Pending' ? 'Pending Exam Officer' : status;
+}
+
+/**
+ * Enforces the 3-step post-approval correction workflow:
+ * 1. Exam Officer reviews 'Pending Exam Officer' requests, enters corrected score, and forwards to Principal ('Awaiting Principal Approval') or rejects.
+ * 2. Principal accepts ('Approved') or rejects ('Rejected') ONLY requests already corrected & forwarded by the Exam Officer ('Awaiting Principal Approval').
+ */
+export function canPerformCorrectionStep(
+  status: CorrectionWorkflowStatus,
+  step: 'exam_officer_correct' | 'exam_officer_reject' | 'principal_accept' | 'principal_reject'
+): boolean {
+  const normalized = normalizeCorrectionStatus(status);
+  if (step === 'exam_officer_correct' || step === 'exam_officer_reject') {
+    return normalized === 'Pending Exam Officer';
+  }
+  return normalized === 'Awaiting Principal Approval';
+}
+
+/**
+ * Formats report card approval status for display and PDF export.
+ * Published cards are presented simply as 'Approved' per school reporting convention.
+ */
+export function formatApprovalStatusDisplay(status: AssessmentStatus): string {
+  return status === 'Published' ? 'Approved' : status;
+}
+
+/**
+ * Formats a class name with its optional ARM code (e.g. "SS 2 (SCI)").
+ */
+export function formatClassWithArm(name: string, arm?: string): string {
+  const cleanArm = arm?.trim().toUpperCase();
+  if (!cleanArm) return name.trim();
+  return `${name.trim()} (${cleanArm})`;
+}
+
+/**
+ * Formats a subject label with its code and optional ARM tag (e.g. "PHY | Physics [SCI]").
+ */
+export function formatSubjectDisplay(code: string, name: string, arm?: string): string {
+  const base = `${code.trim().toUpperCase()} | ${name.trim()}`;
+  const cleanArm = arm?.trim().toUpperCase();
+  return cleanArm ? `${base} [${cleanArm}]` : base;
+}
+
+/**
+ * Generates continuous unique serial Staff IDs scoped to a school code and role prefix,
+ * e.g., KMG-STF-001, KMG-STF-002.
+ */
+export function generateNextStaffIds(
+  existingStaffIds: string[],
+  schoolCode: string,
+  count = 1,
+  prefixTag = 'STF'
+): string[] {
+  const cleanSchool = (schoolCode || 'SCH')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6) || 'SCH';
+  const cleanTag = prefixTag.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4) || 'STF';
+  const prefix = `${cleanSchool}-${cleanTag}-`;
+
+  let maxSeq = 0;
+  for (const raw of existingStaffIds) {
+    const normalized = raw.trim().toUpperCase();
+    const tailMatch = normalized.match(/(\d+)$/);
+    if (!tailMatch) continue;
+    const seq = Number.parseInt(tailMatch[1], 10);
+    if (Number.isFinite(seq) && (normalized.startsWith(`${cleanSchool}-`) || normalized.startsWith(prefix))) {
+      if (seq > maxSeq) maxSeq = seq;
+    }
+  }
+
+  const results: string[] = [];
+  for (let i = 1; i <= Math.max(0, count); i++) {
+    results.push(`${prefix}${String(maxSeq + i).padStart(3, '0')}`);
+  }
+  return results;
+}
+
+/**
+ * Generates a human-friendly single-use staff activation code (e.g., "KMG-8F3K-29PQ").
+ */
+export function generateActivationCode(schoolCode: string): string {
+  const cleanSchool = (schoolCode || 'SMR')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 4) || 'SMR';
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(8);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const chars = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+  return `${cleanSchool}-${chars.slice(0, 4)}-${chars.slice(4, 8)}`;
+}
+
+/**
+ * Formats a class name cleanly with its configured level/arm and department code,
+ * e.g. "Model Science — SS 2 [SCI]".
+ */
+export function formatClassFullLabel(name: string, arm?: string, departmentCode?: string): string {
+  const cleanName = name.trim();
+  const cleanArm = arm?.trim();
+  const cleanDept = departmentCode?.trim().toUpperCase();
+  const withArm = cleanArm && !cleanName.toLowerCase().includes(cleanArm.toLowerCase())
+    ? `${cleanName} — ${cleanArm}`
+    : cleanName;
+  return cleanDept ? `${withArm} [${cleanDept}]` : withArm;
+}
+
+/**
+ * Case-insensitive alphabetical comparator used across all student and staff lists.
+ */
+export function compareByName(a?: string, b?: string): number {
+  return (a ?? '').trim().localeCompare((b ?? '').trim(), undefined, { sensitivity: 'base' });
+}
+

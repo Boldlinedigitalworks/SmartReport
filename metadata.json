@@ -1,0 +1,6 @@
+{
+  "name": "SmartReport",
+  "description": "Multi-school academic management platform for assessments, automatic result processing, approvals, and printable student report cards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

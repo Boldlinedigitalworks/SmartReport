@@ -1,0 +1,291 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  assignCompetitionRanks,
+  buildClassResultSummaries,
+  canPerformCorrectionStep,
+  canTransitionStatus,
+  compareByName,
+  deriveOverallStatus,
+  formatApprovalStatusDisplay,
+  formatClassFullLabel,
+  formatClassWithArm,
+  formatOrdinal,
+  formatSubjectDisplay,
+  generateActivationCode,
+  generateNextStaffIds,
+  generateNextStudentIds,
+  normalizeCorrectionStatus,
+  parseBulkStudentLines,
+  resolveGrade,
+  resolveRemarks,
+  validateAssessmentScores,
+  validateGradeBands,
+  validateRemarkBands,
+} from './academicEngine';
+import type { AssessmentRecord, GradeBand, RemarkBand, SchoolClass, Student, Subject } from '../types/smartreport';
+
+const sampleGrades: GradeBand[] = [
+  { label: 'A', minScore: 70, maxScore: 100, description: 'Distinction' },
+  { label: 'B', minScore: 60, maxScore: 69, description: 'Very Good' },
+  { label: 'C', minScore: 50, maxScore: 59, description: 'Credit' },
+  { label: 'D', minScore: 45, maxScore: 49, description: 'Pass' },
+  { label: 'E', minScore: 40, maxScore: 44, description: 'Fair' },
+  { label: 'F', minScore: 0, maxScore: 39, description: 'Fail' },
+];
+
+const sampleRemarks: RemarkBand[] = [
+  { minAverage: 70, maxAverage: 100, teacherRemark: 'Excellent performance', principalRemark: 'Excellent. Keep it up.' },
+  { minAverage: 60, maxAverage: 69, teacherRemark: 'Very good performance', principalRemark: 'Very good progress.' },
+  { minAverage: 50, maxAverage: 59, teacherRemark: 'Good performance', principalRemark: 'Continue improving.' },
+  { minAverage: 40, maxAverage: 49, teacherRemark: 'Fair performance', principalRemark: 'More effort is required.' },
+  { minAverage: 0, maxAverage: 39, teacherRemark: 'Needs improvement', principalRemark: 'Serious improvement is needed.' },
+];
+
+test('validateAssessmentScores calculates combined CA and total correctly', () => {
+  const res = validateAssessmentScores(18, 17, 52, 20, 20, 60);
+  assert.equal(res.valid, true);
+  assert.equal(res.combinedCa, 35);
+  assert.equal(res.totalScore, 87);
+});
+
+test('validateAssessmentScores rejects negative, over-max, and NaN scores', () => {
+  assert.equal(validateAssessmentScores(-1, 10, 40, 20, 20, 60).valid, false);
+  assert.equal(validateAssessmentScores(21, 10, 40, 20, 20, 60).valid, false);
+  assert.equal(validateAssessmentScores(15, 25, 40, 20, 20, 60).valid, false);
+  assert.equal(validateAssessmentScores(15, 15, 65, 20, 20, 60).valid, false);
+  assert.equal(validateAssessmentScores(Number.NaN, 15, 40, 20, 20, 60).valid, false);
+});
+
+test('validateGradeBands accepts complete non-overlapping ranges and rejects overlaps or gaps', () => {
+  assert.equal(validateGradeBands(sampleGrades).valid, true);
+  const overlapping = [
+    { label: 'A', minScore: 65, maxScore: 100, description: 'High' },
+    { label: 'B', minScore: 0, maxScore: 69, description: 'Low' },
+  ];
+  assert.equal(validateGradeBands(overlapping).valid, false);
+  const gapped = [
+    { label: 'A', minScore: 70, maxScore: 100, description: 'High' },
+    { label: 'F', minScore: 0, maxScore: 50, description: 'Low' },
+  ];
+  assert.equal(validateGradeBands(gapped).valid, false);
+});
+
+test('validateRemarkBands validates remark coverage', () => {
+  assert.equal(validateRemarkBands(sampleRemarks).valid, true);
+  assert.equal(
+    validateRemarkBands([
+      { minAverage: 50, maxAverage: 100, teacherRemark: 'Good', principalRemark: 'Keep going' },
+    ]).valid,
+    false
+  );
+});
+
+test('resolveGrade maps boundary scores accurately', () => {
+  assert.equal(resolveGrade(70, 100, sampleGrades).grade, 'A');
+  assert.equal(resolveGrade(69.5, 100, sampleGrades).grade, 'B');
+  assert.equal(resolveGrade(40, 100, sampleGrades).grade, 'E');
+  assert.equal(resolveGrade(39, 100, sampleGrades).grade, 'F');
+});
+
+test('competition ranking assigns ties equally and skips ranks (1st, 2nd, 2nd, 4th)', () => {
+  const ranked = assignCompetitionRanks([
+    { name: 'A', aggregate: 850, isComplete: true },
+    { name: 'B', aggregate: 820, isComplete: true },
+    { name: 'C', aggregate: 820, isComplete: true },
+    { name: 'D', aggregate: 790, isComplete: true },
+    { name: 'E', aggregate: 900, isComplete: false },
+  ]);
+  const byName = new Map(ranked.map((r) => [r.name, r]));
+  assert.equal(byName.get('A')?.positionDisplay, '1st');
+  assert.equal(byName.get('B')?.positionDisplay, '2nd');
+  assert.equal(byName.get('C')?.positionDisplay, '2nd');
+  assert.equal(byName.get('D')?.positionDisplay, '4th');
+  assert.equal(byName.get('E')?.position, null);
+  assert.equal(byName.get('E')?.positionDisplay, 'Pending');
+});
+
+test('formatOrdinal formats teen exceptions properly', () => {
+  assert.equal(formatOrdinal(1), '1st');
+  assert.equal(formatOrdinal(2), '2nd');
+  assert.equal(formatOrdinal(3), '3rd');
+  assert.equal(formatOrdinal(11), '11th');
+  assert.equal(formatOrdinal(12), '12th');
+  assert.equal(formatOrdinal(13), '13th');
+  assert.equal(formatOrdinal(21), '21st');
+});
+
+test('resolveRemarks selects overall remark based on student average', () => {
+  assert.equal(resolveRemarks(78.4, sampleRemarks).teacherRemark, 'Excellent performance');
+  assert.equal(resolveRemarks(54.2, sampleRemarks).principalRemark, 'Continue improving.');
+  assert.equal(resolveRemarks(31.0, sampleRemarks).teacherRemark, 'Needs improvement');
+});
+
+test('buildClassResultSummaries aggregates complete subjects and omits incomplete from ranking', () => {
+  const schoolClass: SchoolClass = {
+    id: 'cls-1',
+    schoolId: 'sch-1',
+    name: 'SS 2 Science',
+    level: 'Senior Secondary',
+    subjectIds: ['sub-1', 'sub-2'],
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  const subjects: Subject[] = [
+    { id: 'sub-1', schoolId: 'sch-1', name: 'Mathematics', code: 'MTH', createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'sub-2', schoolId: 'sch-1', name: 'English', code: 'ENG', createdAt: '2026-01-01T00:00:00Z' },
+  ];
+  const students: Student[] = [
+    { id: 'stu-1', schoolId: 'sch-1', studentNumber: 'KMG-2026-001', fullName: 'Isyaku Ibrahim Tofa', gender: 'Male', classId: 'cls-1', status: 'Active', createdAt: '', updatedAt: '' },
+    { id: 'stu-2', schoolId: 'sch-1', studentNumber: 'KMG-2026-002', fullName: 'Amina Bello Kano', gender: 'Female', classId: 'cls-1', status: 'Active', createdAt: '', updatedAt: '' },
+  ];
+  const makeRec = (id: string, studentId: string, subjectId: string, ca1: number, ca2: number, exam: number): AssessmentRecord => ({
+    id,
+    schoolId: 'sch-1',
+    sessionId: 'ses-1',
+    termId: 'trm-1',
+    classId: 'cls-1',
+    subjectId,
+    studentId,
+    teacherUid: 't-1',
+    ca1,
+    ca2,
+    exam,
+    maxCa1: 20,
+    maxCa2: 20,
+    maxExam: 60,
+    combinedCa: ca1 + ca2,
+    totalScore: ca1 + ca2 + exam,
+    grade: 'A',
+    gradeDescription: 'Distinction',
+    status: 'Submitted',
+    updatedBy: 't-1',
+    updatedAt: '',
+  });
+  const assessments: AssessmentRecord[] = [
+    makeRec('a1', 'stu-1', 'sub-1', 18, 17, 50), // 85
+    makeRec('a2', 'stu-1', 'sub-2', 16, 15, 44), // 75 => agg 160, avg 80
+    makeRec('a3', 'stu-2', 'sub-1', 19, 19, 55), // incomplete (missing sub-2)
+  ];
+
+  const rows = buildClassResultSummaries({
+    schoolClass,
+    students,
+    subjects,
+    assessments,
+    sessionId: 'ses-1',
+    termId: 'trm-1',
+    gradeBands: sampleGrades,
+    remarkBands: sampleRemarks,
+  });
+
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].studentId, 'stu-1');
+  assert.equal(rows[0].aggregate, 160);
+  assert.equal(rows[0].average, 80);
+  assert.equal(rows[0].positionDisplay, '1st');
+  assert.equal(rows[1].studentId, 'stu-2');
+  assert.equal(rows[1].isComplete, false);
+  assert.equal(rows[1].position, null);
+});
+
+test('8-stage status transition state machine prevents illegal shortcuts', () => {
+  assert.equal(canTransitionStatus('Draft', 'Submitted'), true);
+  assert.equal(canTransitionStatus('Draft', 'Verified'), false);
+  assert.equal(canTransitionStatus('Draft', 'Approved'), false);
+  assert.equal(canTransitionStatus('Draft', 'Published'), false);
+  assert.equal(canTransitionStatus('Submitted', 'Returned for correction'), true);
+  assert.equal(canTransitionStatus('Returned for correction', 'Resubmitted'), true);
+  assert.equal(canTransitionStatus('Submitted', 'Verified'), true);
+  assert.equal(canTransitionStatus('Resubmitted', 'Verified'), true);
+  assert.equal(canTransitionStatus('Submitted', 'Approved'), false);
+  assert.equal(canTransitionStatus('Verified', 'Approved'), true);
+  assert.equal(canTransitionStatus('Approved', 'Published'), false);
+  assert.equal(canTransitionStatus('Approved', 'Report Card Generated'), true);
+  assert.equal(canTransitionStatus('Report Card Generated', 'Published'), true);
+  assert.equal(canTransitionStatus('Published', 'Draft'), false);
+});
+
+test('deriveOverallStatus reflects the lowest active stage in the 8-stage pipeline', () => {
+  assert.equal(deriveOverallStatus(['Approved', 'Verified'], true), 'Verified');
+  assert.equal(deriveOverallStatus(['Verified', 'Verified'], true), 'Verified');
+  assert.equal(deriveOverallStatus(['Approved', 'Approved'], true), 'Approved');
+  assert.equal(
+    deriveOverallStatus(['Report Card Generated', 'Report Card Generated'], true),
+    'Report Card Generated'
+  );
+  assert.equal(deriveOverallStatus(['Published', 'Published'], true), 'Published');
+  assert.equal(deriveOverallStatus(['Published', 'Published'], false), 'Draft');
+});
+
+test('generateNextStudentIds continues continuously past highest existing ID', () => {
+  const existing = ['KMG-2026-001', 'KMG-2026-005', 'KMG-2026-003'];
+  const next = generateNextStudentIds(existing, 'KMG', 3, 2026);
+  assert.deepEqual(next, ['KMG-2026-006', 'KMG-2026-007', 'KMG-2026-008']);
+});
+
+test('generateNextStaffIds generates continuous serial Staff IDs', () => {
+  const existing = ['KMG-STF-001', 'KMG-STF-004', 'KMG-REG-001'];
+  assert.deepEqual(generateNextStaffIds(existing, 'kmg', 2, 'STF'), [
+    'KMG-STF-005',
+    'KMG-STF-006',
+  ]);
+});
+
+test('generateActivationCode creates formatted school-prefixed single-use code', () => {
+  const code = generateActivationCode('kmg');
+  assert.match(code, /^KMG-[A-Z2-9]{4}-[A-Z2-9]{4}$/);
+});
+
+test('parseBulkStudentLines skips headers, handles serial numbers and gender', () => {
+  const raw = [
+    'Name, Gender, Class',
+    '1, Isyaku Ibrahim Tofa, Male, SS 2 Science',
+    'Amina Bello Kano, F',
+    'Sadiq Abdullahi',
+  ].join('\n');
+  const rows = parseBulkStudentLines(raw);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[0].fullName, 'Isyaku Ibrahim Tofa');
+  assert.equal(rows[0].gender, 'Male');
+  assert.equal(rows[1].fullName, 'Amina Bello Kano');
+  assert.equal(rows[1].gender, 'Female');
+  assert.equal(rows[2].fullName, 'Sadiq Abdullahi');
+  assert.equal(rows[2].gender, 'Not specified');
+});
+
+test('3-step correction workflow enforces Teacher -> Exam Officer -> Principal order', () => {
+  assert.equal(normalizeCorrectionStatus('Pending'), 'Pending Exam Officer');
+  assert.equal(canPerformCorrectionStep('Pending', 'exam_officer_correct'), true);
+  assert.equal(canPerformCorrectionStep('Pending Exam Officer', 'exam_officer_correct'), true);
+  assert.equal(canPerformCorrectionStep('Pending Exam Officer', 'principal_accept'), false);
+  assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'principal_accept'), true);
+  assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'principal_reject'), true);
+  assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'exam_officer_correct'), false);
+  assert.equal(canPerformCorrectionStep('Approved', 'principal_reject'), false);
+  assert.equal(canPerformCorrectionStep('Rejected', 'exam_officer_correct'), false);
+});
+
+test('formatApprovalStatusDisplay shows Approved instead of Published on report cards', () => {
+  assert.equal(formatApprovalStatusDisplay('Published'), 'Approved');
+  assert.equal(formatApprovalStatusDisplay('Approved'), 'Approved');
+  assert.equal(formatApprovalStatusDisplay('Submitted'), 'Submitted');
+});
+
+test('formatClassWithArm, formatClassFullLabel and formatSubjectDisplay format labels cleanly', () => {
+  assert.equal(formatClassWithArm('SS 2', 'sci'), 'SS 2 (SCI)');
+  assert.equal(formatClassWithArm('JSS 1', ''), 'JSS 1');
+  assert.equal(formatClassWithArm('JSS 1'), 'JSS 1');
+  assert.equal(formatClassFullLabel('Model Science', 'SS 2', 'sci'), 'Model Science — SS 2 [SCI]');
+  assert.equal(formatClassFullLabel('SS 2 Science', 'SS 2', 'SCI'), 'SS 2 Science [SCI]');
+  assert.equal(formatSubjectDisplay('phy', 'Physics', 'sci'), 'PHY | Physics [SCI]');
+  assert.equal(formatSubjectDisplay('mth', 'Mathematics'), 'MTH | Mathematics');
+});
+
+test('compareByName sorts student and staff names alphabetically ignoring case', () => {
+  const names = ['Zainab Umar', 'aminu Bello', 'Isyaku Ibrahim Tofa', 'Bala Musa'];
+  const sorted = [...names].sort(compareByName);
+  assert.deepEqual(sorted, ['aminu Bello', 'Bala Musa', 'Isyaku Ibrahim Tofa', 'Zainab Umar']);
+});
+
+
+

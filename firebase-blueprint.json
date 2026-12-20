@@ -1,0 +1,229 @@
+{
+  "entities": {
+    "PlatformSettings": {
+      "title": "Platform Settings",
+      "description": "Global platform configuration including school registration gate, selective maintenance toggles, and free-tier quota guardrails.",
+      "type": "object",
+      "properties": {
+        "registrationOpen": { "type": "boolean" },
+        "activeLiveReleaseId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "previousStableReleaseId": { "type": "string", "maxLength": 128 },
+        "quotaReadEstimate": { "type": "number" },
+        "quotaWriteEstimate": { "type": "number" },
+        "dailyReadLimit": { "type": "number" },
+        "dailyWriteLimit": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["registrationOpen", "activeLiveReleaseId", "updatedAt", "updatedBy"]
+    },
+    "SoftwareRelease": {
+      "title": "Software Release",
+      "description": "Controlled software release tracking version, testing verification, approval, and rollback metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "versionNumber": { "type": "string", "maxLength": 32 },
+        "releaseName": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "testingResults": { "type": "string", "maxLength": 1000 },
+        "testingPassed": { "type": "boolean" },
+        "approvalStatus": { "type": "string", "enum": ["Draft", "In Testing", "Approved", "Rejected"] },
+        "deploymentStatus": { "type": "string", "enum": ["Prepared", "Testing", "Live", "Rolled Back", "Archived"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["id", "versionNumber", "releaseName", "approvalStatus", "deploymentStatus", "createdAt", "createdBy"]
+    },
+    "School": {
+      "title": "School",
+      "description": "Tenant record for an isolated school inside either the testing or live environment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 160 },
+        "code": { "type": "string", "maxLength": 40 },
+        "address": { "type": "string", "maxLength": 300 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "contactPhone": { "type": "string", "maxLength": 40 },
+        "schoolGender": { "type": "string", "enum": ["Mixed", "Male", "Female"] },
+        "environment": { "type": "string", "enum": ["testing", "live"] },
+        "status": { "type": "string", "enum": ["Active", "Suspended"] },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "code", "environment", "status", "ownerUid", "createdAt", "updatedAt"]
+    },
+    "SchoolMember": {
+      "title": "School Member",
+      "description": "Authenticated school staff member with flexible multi-role permissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "staffId": { "type": "string", "maxLength": 40 },
+        "roleLabel": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Active", "Suspended", "Pending"] },
+        "activationMethod": { "type": "string", "enum": ["google", "email_password", "qr_invite"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "schoolId", "displayName", "staffId", "status", "activationMethod", "createdAt", "updatedAt"]
+    },
+    "TeacherInvitation": {
+      "title": "Teacher Invitation",
+      "description": "Single-use expiring QR invitation record storing only the SHA-256 token hash.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tokenHash": { "type": "string", "maxLength": 128 },
+        "teacherName": { "type": "string", "maxLength": 120 },
+        "staffId": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["Pending", "Used", "Expired", "Revoked"] },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "schoolId", "tokenHash", "teacherName", "staffId", "status", "expiresAt", "createdBy", "createdAt"]
+    },
+    "AcademicRecord": {
+      "title": "Generic School Academic Entity",
+      "description": "Academic sessions, terms, classes, subjects, students, configurations, assessments, signatures, corrections, and report-card snapshots scoped under an isolated school path.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["id", "schoolId"]
+    },
+    "AuditLog": {
+      "title": "Immutable Audit Log Entry",
+      "description": "Append-only record of privileged actions across platform and school scopes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["platform", "school"] },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "maxLength": 80 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "timestamp": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "scope", "actorUid", "actorName", "action", "targetType", "targetId", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/platform/settings": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "Platform registration gate, selective module maintenance flags, and quota metadata."
+    },
+    "/platform_releases/{releaseId}": {
+      "schema": { "$ref": "#/entities/SoftwareRelease" },
+      "description": "Software release pipeline records for Testing approval, Live deployment, and Rollback."
+    },
+    "/platform_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable platform-level audit history."
+    },
+    "/environments/{env}/schools/{schoolId}": {
+      "schema": { "$ref": "#/entities/School" },
+      "description": "Environment-isolated school tenant root document (env is strictly testing or live)."
+    },
+    "/environments/{env}/schools/{schoolId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/SchoolMember" },
+      "description": "Authorized school staff members and permission grants."
+    },
+    "/environments/{env}/schools/{schoolId}/invitations/{inviteId}": {
+      "schema": { "$ref": "#/entities/TeacherInvitation" },
+      "description": "Single-use expiring QR invitation records."
+    },
+    "/environments/{env}/schools/{schoolId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Academic sessions per school."
+    },
+    "/environments/{env}/schools/{schoolId}/terms/{termId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Academic terms and next-term resumption dates."
+    },
+    "/environments/{env}/schools/{schoolId}/departments/{departmentId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "School departments (e.g. GEN, SCI, ART, COM)."
+    },
+    "/environments/{env}/schools/{schoolId}/classes/{classId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Classes, configured arm/level, department link, assigned Class Master, and subject mappings."
+    },
+    "/environments/{env}/schools/{schoolId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "School subject catalog."
+    },
+    "/environments/{env}/schools/{schoolId}/students/{studentId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Student profiles and active class placement."
+    },
+    "/environments/{env}/schools/{schoolId}/exam_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Examination schedule entries managed by the Exam Officer."
+    },
+    "/environments/{env}/schools/{schoolId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Role-scoped in-app notifications for academic workflow events and announcements."
+    },
+    "/environments/{env}/schools/{schoolId}/assessment_configs/{configId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Configurable CA 1, CA 2, and Exam maximum mark definitions."
+    },
+    "/environments/{env}/schools/{schoolId}/grading_configs/{configId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "School-specific non-overlapping grade boundary sets."
+    },
+    "/environments/{env}/schools/{schoolId}/remark_configs/{configId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "School-specific overall average remark templates."
+    },
+    "/environments/{env}/schools/{schoolId}/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Teacher-entered CA 1, CA 2, Exam scores and 8-stage workflow status."
+    },
+    "/environments/{env}/schools/{schoolId}/report_cards/{reportCardId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Report-card snapshots generated and published by the Exam Officer after Principal approval."
+    },
+    "/environments/{env}/schools/{schoolId}/corrections/{correctionId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Controlled post-approval correction request and authorization trail."
+    },
+    "/environments/{env}/schools/{schoolId}/signatures/{signatureId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Versioned Principal signature metadata (inline compressed image or R2 key)."
+    },
+    "/environments/{env}/schools/{schoolId}/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable school-level audit logs."
+    },
+    "/user_school_links/{uid}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Private self-lookup document mapping an authenticated UID to its authorized school membership."
+    },
+    "/school_registrations/{requestId}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Public school registration requests reviewed and approved/rejected by the System Administrator."
+    },
+    "/staff_invitations/{tokenHash}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Get-only hashed QR invitation lookup records for end-to-end staff activation and Principal takeover."
+    },
+    "/activation_codes/{codeHash}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Get-only hashed activation-code pointers mapping short codes to staff_invitations."
+    },
+    "/staff_id_index/{staffIdHash}": {
+      "schema": { "$ref": "#/entities/AcademicRecord" },
+      "description": "Get-only hashed Staff ID lookup index enabling central Staff ID + Password login."
+    }
+  }
+}

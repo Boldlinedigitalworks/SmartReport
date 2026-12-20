@@ -1,0 +1,16 @@
+name = "smartreport-worker"
+main = "worker.ts"
+compatibility_date = "2025-01-01"
+
+[env.testing]
+name = "smartreport-worker-testing"
+vars = { ENVIRONMENT = "testing", ALLOWED_ORIGIN = "https://testing.smartreport.pages.dev" }
+
+[env.production]
+name = "smartreport-worker-live"
+vars = { ENVIRONMENT = "live", ALLOWED_ORIGIN = "https://smartreport.pages.dev" }
+
+# Optional Cloudflare R2 binding (enable only after verifying zero-cost R2 free tier in your account):
+# [[r2_buckets]]
+# binding = "SIGNATURES_BUCKET"
+# bucket_name = "smartreport-signatures"

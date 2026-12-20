@@ -1,0 +1,590 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Primitives ----------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidEnv(env) {
+      return env == 'testing' || env == 'live';
+    }
+
+    // Verified SmartReport Platform Owner (runtime owner email verified via Firebase Auth token).
+    // Never trusts unverified email strings or client-supplied role fields.
+    function isPlatformOwner() {
+      return isEmailVerified()
+        && request.auth.token.email == 'boldlinedigitalworks@gmail.com';
+    }
+
+    function memberPath(env, schoolId, uid) {
+      return /databases/$(database)/documents/environments/$(env)/schools/$(schoolId)/members/$(uid);
+    }
+
+    function isSchoolMember(env, schoolId) {
+      return isSignedIn()
+        && isValidEnv(env)
+        && exists(memberPath(env, schoolId, request.auth.uid))
+        && get(memberPath(env, schoolId, request.auth.uid)).data.status == 'Active';
+    }
+
+    function hasSchoolPermission(env, schoolId, perm) {
+      return isSchoolMember(env, schoolId)
+        && get(memberPath(env, schoolId, request.auth.uid)).data.permissions is list
+        && perm in get(memberPath(env, schoolId, request.auth.uid)).data.permissions;
+    }
+
+    function isSchoolAdmin(env, schoolId) {
+      return isPlatformOwner()
+        || hasSchoolPermission(env, schoolId, 'manage_school_profile')
+        || hasSchoolPermission(env, schoolId, 'manage_permissions');
+    }
+
+    function isRegistrationOpen() {
+      return exists(/databases/$(database)/documents/platform/settings)
+        && get(/databases/$(database)/documents/platform/settings).data.registrationOpen == true;
+    }
+
+    function isModuleUnderMaintenance(modKey) {
+      return exists(/databases/$(database)/documents/platform/settings)
+        && get(/databases/$(database)/documents/platform/settings).data.maintenanceModules[modKey].underMaintenance == true;
+    }
+
+    // ---------- Entity Validation Blueprints ----------
+    function isValidPlatformSettings(data) {
+      return data.keys().hasAll(['registrationOpen', 'activeLiveReleaseId', 'updatedAt', 'updatedBy', 'maintenanceModules'])
+        && data.registrationOpen is bool
+        && data.activeLiveReleaseId is string && data.activeLiveReleaseId.size() <= 128
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.updatedBy is string && data.updatedBy.size() <= 160
+        && data.maintenanceModules is map
+        && (!('systemLogoDataUrl' in data) || (data.systemLogoDataUrl is string && data.systemLogoDataUrl.size() <= 200000));
+    }
+
+    function isValidRelease(data) {
+      return data.keys().hasAll(['id', 'versionNumber', 'releaseName', 'approvalStatus', 'deploymentStatus', 'createdAt', 'createdBy'])
+        && isValidId(data.id)
+        && data.versionNumber is string && data.versionNumber.size() >= 1 && data.versionNumber.size() <= 32
+        && data.releaseName is string && data.releaseName.size() >= 1 && data.releaseName.size() <= 120
+        && data.approvalStatus in ['Draft', 'In Testing', 'Approved', 'Rejected']
+        && data.deploymentStatus in ['Prepared', 'Testing', 'Live', 'Rolled Back', 'Archived']
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.createdBy is string && data.createdBy.size() <= 160;
+    }
+
+    function isValidSchool(data, env, schoolId) {
+      return data.keys().hasAll(['id', 'name', 'code', 'environment', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'code', 'address', 'contactEmail', 'contactPhone',
+          'motto', 'logoDataUrl', 'schoolGender', 'configuredArms', 'environment', 'status', 'activeSessionId',
+          'activeTermId', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id == schoolId
+        && data.environment == env
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 40
+        && data.status in ['Active', 'Suspended']
+        && isValidId(data.ownerUid)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300))
+        && (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 160))
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 40))
+        && (!('motto' in data) || (data.motto is string && data.motto.size() <= 200))
+        && (!('schoolGender' in data) || data.schoolGender in ['Mixed', 'Male', 'Female'])
+        && (!('configuredArms' in data) || (data.configuredArms is list && data.configuredArms.size() <= 40))
+        && (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 180000));
+    }
+
+    function isValidMember(data, schoolId, memberUid) {
+      return data.keys().hasAll(['uid', 'schoolId', 'displayName', 'staffId', 'roleLabel', 'permissions', 'status', 'activationMethod', 'createdAt', 'updatedAt'])
+        && data.uid == memberUid
+        && data.schoolId == schoolId
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
+        && data.staffId is string && data.staffId.size() >= 2 && data.staffId.size() <= 40
+        && data.roleLabel is string && data.roleLabel.size() <= 120
+        && data.permissions is list && data.permissions.size() <= 30
+        && data.status in ['Active', 'Suspended', 'Pending']
+        && data.activationMethod in ['google', 'email_password', 'qr_invite']
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    function isValidInvitation(data, schoolId) {
+      return data.keys().hasAll(['id', 'schoolId', 'tokenHash', 'teacherName', 'staffId', 'status', 'expiresAt', 'createdBy', 'createdAt'])
+        && isValidId(data.id)
+        && data.schoolId == schoolId
+        && data.tokenHash is string && data.tokenHash.size() >= 16 && data.tokenHash.size() <= 128
+        && data.teacherName is string && data.teacherName.size() >= 2 && data.teacherName.size() <= 120
+        && data.staffId is string && data.staffId.size() >= 2 && data.staffId.size() <= 40
+        && data.status in ['Pending', 'Used', 'Expired', 'Revoked']
+        && data.expiresAt is string && data.expiresAt.size() <= 64
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.createdAt is string && data.createdAt.size() <= 64;
+    }
+
+    function isValidScopedDoc(data, schoolId) {
+      return data.keys().hasAll(['id', 'schoolId'])
+        && isValidId(data.id)
+        && data.schoolId == schoolId;
+    }
+
+    function isValidAssessmentDoc(data, schoolId) {
+      return isValidScopedDoc(data, schoolId)
+        && data.keys().hasAll(['sessionId', 'termId', 'classId', 'subjectId', 'studentId', 'maxCa1', 'maxCa2', 'maxExam', 'status'])
+        && data.maxCa1 is number && data.maxCa1 > 0 && data.maxCa1 <= 100
+        && data.maxCa2 is number && data.maxCa2 >= 0 && data.maxCa2 <= 100
+        && data.maxExam is number && data.maxExam > 0 && data.maxExam <= 200
+        && (!('ca1' in data) || data.ca1 == null || (data.ca1 is number && data.ca1 >= 0 && data.ca1 <= data.maxCa1))
+        && (!('ca2' in data) || data.ca2 == null || (data.ca2 is number && data.ca2 >= 0 && data.ca2 <= data.maxCa2))
+        && (!('exam' in data) || data.exam == null || (data.exam is number && data.exam >= 0 && data.exam <= data.maxExam))
+        && data.status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted', 'Verified', 'Approved', 'Report Card Generated', 'Published'];
+    }
+
+    function isValidAuditLog(data, expectedScope) {
+      return data.keys().hasAll(['id', 'scope', 'actorUid', 'actorName', 'action', 'targetType', 'targetId', 'timestamp'])
+        && isValidId(data.id)
+        && data.scope == expectedScope
+        && data.actorUid is string && data.actorUid.size() <= 128
+        && data.actorName is string && data.actorName.size() <= 160
+        && data.action is string && data.action.size() <= 120
+        && data.targetType is string && data.targetType.size() <= 80
+        && data.targetId is string && data.targetId.size() <= 128
+        && data.timestamp is string && data.timestamp.size() <= 64;
+    }
+
+    function isValidUserLink(data, uid) {
+      return data.keys().hasAll(['uid', 'schoolId', 'environment', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'schoolId', 'environment', 'schoolName', 'updatedAt'])
+        && data.uid == uid
+        && isValidId(data.schoolId)
+        && isValidEnv(data.environment)
+        && data.updatedAt is string && data.updatedAt.size() <= 64;
+    }
+
+    // ---------- Platform Level ----------
+    // Public read of non-sensitive settings (registrationOpen & maintenance banners)
+    match /platform/settings {
+      allow get: if true;
+      allow create, update: if isPlatformOwner() && isValidPlatformSettings(incoming());
+      allow delete: if false;
+    }
+
+    match /platform_releases/{releaseId} {
+      allow get: if isSignedIn() && isValidId(releaseId);
+      allow list: if isPlatformOwner();
+      allow create, update: if isPlatformOwner() && isValidId(releaseId) && isValidRelease(incoming());
+      allow delete: if false;
+    }
+
+    match /platform_audit_logs/{logId} {
+      allow get: if isPlatformOwner() && isValidId(logId);
+      allow list: if isPlatformOwner();
+      allow create: if isPlatformOwner() && isValidId(logId) && isValidAuditLog(incoming(), 'platform');
+      allow update, delete: if false;
+    }
+
+    // Connection check document (no sensitive data)
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+
+    // User -> School membership pointer (strictly private to owner UID or Platform Owner)
+    match /user_school_links/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isPlatformOwner());
+      allow list: if false;
+      allow create, update: if isSignedIn() && isValidId(uid) && request.auth.uid == uid && isValidUserLink(incoming(), uid);
+      allow delete: if isPlatformOwner() && isValidId(uid);
+    }
+
+    // Public school registration requests (reviewed exclusively by System Administrator)
+    match /school_registrations/{requestId} {
+      allow get: if isPlatformOwner() && isValidId(requestId);
+      allow list: if isPlatformOwner();
+      allow create: if isValidId(requestId)
+        && isRegistrationOpen()
+        && !isModuleUnderMaintenance('school_registration')
+        && incoming().id == requestId
+        && incoming().status == 'Pending'
+        && incoming().schoolName is string && incoming().schoolName.size() >= 3 && incoming().schoolName.size() <= 160
+        && incoming().schoolCode is string && incoming().schoolCode.size() >= 2 && incoming().schoolCode.size() <= 40
+        && incoming().principalName is string && incoming().principalName.size() >= 2 && incoming().principalName.size() <= 120
+        && incoming().createdAt is string && incoming().createdAt.size() <= 64;
+      allow update: if isPlatformOwner() && isValidId(requestId);
+      allow delete: if isPlatformOwner() && isValidId(requestId);
+    }
+
+    // Get-only hashed QR invitation lookup records (NO list to prevent enumeration)
+    match /staff_invitations/{tokenHash} {
+      allow get: if tokenHash is string && tokenHash.size() >= 32 && tokenHash.size() <= 128;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && tokenHash is string && tokenHash.size() >= 32 && tokenHash.size() <= 128
+        && incoming().tokenHash == tokenHash
+        && incoming().status == 'Pending'
+        && (isPlatformOwner() || isSchoolAdmin(incoming().environment, incoming().schoolId) || hasSchoolPermission(incoming().environment, incoming().schoolId, 'manage_teachers'));
+      allow update: if isSignedIn()
+        && tokenHash is string && tokenHash.size() >= 32 && tokenHash.size() <= 128
+        && (
+          isPlatformOwner()
+          || isSchoolAdmin(existing().environment, existing().schoolId)
+          || hasSchoolPermission(existing().environment, existing().schoolId, 'manage_teachers')
+          || (
+            !isModuleUnderMaintenance('staff_activation')
+            && existing().status == 'Pending'
+            && incoming().status == 'Used'
+            && incoming().usedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedAt', 'usedByUid'])
+          )
+        );
+      allow delete: if isPlatformOwner();
+    }
+
+    // Get-only hashed activation-code lookup pointers (NO list)
+    match /activation_codes/{codeHash} {
+      allow get: if codeHash is string && codeHash.size() >= 32 && codeHash.size() <= 128;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && codeHash is string && codeHash.size() >= 32 && codeHash.size() <= 128
+        && incoming().codeHash == codeHash
+        && incoming().status == 'Pending'
+        && (isPlatformOwner() || isSchoolAdmin(incoming().environment, incoming().schoolId) || hasSchoolPermission(incoming().environment, incoming().schoolId, 'manage_teachers'));
+      allow update: if isSignedIn()
+        && codeHash is string && codeHash.size() >= 32 && codeHash.size() <= 128
+        && (
+          isPlatformOwner()
+          || isSchoolAdmin(existing().environment, existing().schoolId)
+          || hasSchoolPermission(existing().environment, existing().schoolId, 'manage_teachers')
+          || (
+            !isModuleUnderMaintenance('staff_activation')
+            && existing().status == 'Pending'
+            && incoming().status == 'Used'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+          )
+        );
+      allow delete: if isPlatformOwner();
+    }
+
+    // Get-only hashed Staff ID lookup index for central Staff ID + Password login (NO list)
+    match /staff_id_index/{staffIdHash} {
+      allow get: if staffIdHash is string && staffIdHash.size() >= 32 && staffIdHash.size() <= 128;
+      allow list: if false;
+      allow create, update: if isSignedIn()
+        && staffIdHash is string && staffIdHash.size() >= 32 && staffIdHash.size() <= 128
+        && incoming().staffIdHash == staffIdHash
+        && (incoming().uid == request.auth.uid || isPlatformOwner());
+      allow delete: if isPlatformOwner();
+    }
+
+    // ---------- Environment-Isolated Multi-School Tenant Paths ----------
+    match /environments/{env}/schools/{schoolId} {
+      allow get: if isValidEnv(env) && isValidId(schoolId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+      allow list: if isValidEnv(env) && isPlatformOwner();
+      allow create: if isValidEnv(env)
+        && isValidId(schoolId)
+        && isEmailVerified()
+        && isValidSchool(incoming(), env, schoolId)
+        && incoming().ownerUid == request.auth.uid
+        && (
+          (env == 'testing' && isPlatformOwner())
+          || (env == 'live' && isRegistrationOpen() && !isModuleUnderMaintenance('school_registration'))
+        );
+      allow update: if isValidEnv(env)
+        && isValidId(schoolId)
+        && isValidSchool(incoming(), env, schoolId)
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().environment == existing().environment
+        && (isPlatformOwner() || hasSchoolPermission(env, schoolId, 'manage_school_profile'))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'code', 'address', 'contactEmail', 'contactPhone',
+          'motto', 'logoDataUrl', 'configuredArms', 'activeSessionId', 'activeTermId', 'status', 'updatedAt'
+        ]);
+      allow delete: if env == 'testing' && isPlatformOwner() && isValidId(schoolId);
+
+      // Members / RBAC
+      match /members/{memberUid} {
+        allow get: if isValidEnv(env) && isValidId(schoolId) && isValidId(memberUid)
+          && (request.auth.uid == memberUid || isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(schoolId) && isValidId(memberUid)
+          && isValidMember(incoming(), schoolId, memberUid)
+          && (
+            (request.auth.uid == memberUid && get(/databases/$(database)/documents/environments/$(env)/schools/$(schoolId)).data.ownerUid == request.auth.uid)
+            || (request.auth.uid == memberUid && incoming().activationMethod in ['qr_invite', 'email_password'])
+            || isSchoolAdmin(env, schoolId)
+            || hasSchoolPermission(env, schoolId, 'manage_teachers')
+          );
+        allow update: if isValidEnv(env) && isValidId(schoolId) && isValidId(memberUid)
+          && isValidMember(incoming(), schoolId, memberUid)
+          && incoming().uid == existing().uid
+          && incoming().schoolId == existing().schoolId
+          && (
+            // Only admins/permission-managers or owner can modify permissions & roles
+            (isSchoolAdmin(env, schoolId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'staffId', 'phone', 'email', 'emailVerified', 'roleLabel',
+                'roleTemplates', 'permissions', 'assignedClassIds',
+                'assignedSubjectAssignments', 'classMasterClassIds', 'status',
+                'isInitialRegistrant', 'isApprovedPrincipal', 'isCommonStaff',
+                'revokedAt', 'revokedReason', 'updatedAt'
+              ]))
+            // Approved Principal takeover automatically suspends temporary Common Staff accounts
+            || (hasSchoolPermission(env, schoolId, 'manage_school_profile')
+              && existing().isCommonStaff == true
+              && incoming().status == 'Suspended'
+              && incoming().permissions.size() == 0)
+            // Staff member can update own displayName/phone/email only (never permissions, role, status, or school!)
+            || (request.auth.uid == memberUid
+              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'email', 'emailVerified', 'updatedAt']))
+          );
+        allow delete: if (isPlatformOwner() && isValidId(memberUid))
+          || (isValidEnv(env) && isValidId(schoolId) && isValidId(memberUid)
+            && hasSchoolPermission(env, schoolId, 'manage_permissions')
+            && request.auth.uid != memberUid);
+      }
+
+      // Single-use expiring QR invitations (tokenHash only, never plaintext secret)
+      match /invitations/{inviteId} {
+        allow get: if isValidEnv(env) && isValidId(inviteId) && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_teachers') || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_teachers') || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(inviteId) && isValidInvitation(incoming(), schoolId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_teachers'))
+          && !isModuleUnderMaintenance('teacher_activities');
+        allow update: if isValidEnv(env) && isValidId(inviteId) && isValidInvitation(incoming(), schoolId)
+          && (
+            isSchoolAdmin(env, schoolId)
+            || hasSchoolPermission(env, schoolId, 'manage_teachers')
+            || (isSignedIn() && existing().status == 'Pending' && incoming().status == 'Used' && incoming().usedByUid == request.auth.uid)
+          )
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedAt', 'usedByUid']);
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(inviteId);
+      }
+
+      // Academic Sessions
+      match /sessions/{sessionId} {
+        allow get: if isValidEnv(env) && isValidId(sessionId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(sessionId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_sessions_terms'));
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(sessionId);
+      }
+
+      // Academic Terms
+      match /terms/{termId} {
+        allow get: if isValidEnv(env) && isValidId(termId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(termId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_sessions_terms'));
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(termId);
+      }
+
+      // Departments
+      match /departments/{departmentId} {
+        allow get: if isValidEnv(env) && isValidId(departmentId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(departmentId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments') || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
+        allow delete: if (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments')) && isValidId(departmentId);
+      }
+
+      // Classes
+      match /classes/{classId} {
+        allow get: if isValidEnv(env) && isValidId(classId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(classId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(classId);
+      }
+
+      // Subjects
+      match /subjects/{subjectId} {
+        allow get: if isValidEnv(env) && isValidId(subjectId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(subjectId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(subjectId);
+      }
+
+      // Students
+      match /students/{studentId} {
+        allow get: if isValidEnv(env) && isValidId(studentId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(studentId) && isValidScopedDoc(incoming(), schoolId)
+          && (hasSchoolPermission(env, schoolId, 'manage_students') || isPlatformOwner())
+          && (!isModuleUnderMaintenance('student_management') || isPlatformOwner());
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(studentId);
+      }
+
+      // Examination Schedules (Exam Officer manages)
+      match /exam_schedules/{scheduleId} {
+        allow get: if isValidEnv(env) && isValidId(scheduleId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(scheduleId) && isValidScopedDoc(incoming(), schoolId)
+          && (hasSchoolPermission(env, schoolId, 'manage_exam_schedule') || isPlatformOwner());
+        allow delete: if (hasSchoolPermission(env, schoolId, 'manage_exam_schedule') || isPlatformOwner()) && isValidId(scheduleId);
+      }
+
+      // Role-scoped In-App Notifications
+      match /notifications/{notificationId} {
+        allow get: if isValidEnv(env) && isValidId(notificationId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(notificationId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow update: if isValidEnv(env) && isValidId(notificationId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolMember(env, schoolId) || isPlatformOwner())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['readByUids']);
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(notificationId);
+      }
+
+      // Configurations (assessment max marks, grading bands, remark bands)
+      match /assessment_configs/{configId} {
+        allow get: if isValidEnv(env) && isValidId(configId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(configId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'configure_academics'));
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(configId);
+      }
+
+      match /grading_configs/{configId} {
+        allow get: if isValidEnv(env) && isValidId(configId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(configId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'configure_academics'));
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(configId);
+      }
+
+      match /remark_configs/{configId} {
+        allow get: if isValidEnv(env) && isValidId(configId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(configId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'configure_academics'));
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(configId);
+      }
+
+      // Assessments (CA 1, CA 2, Exam)
+      match /assessments/{assessmentId} {
+        allow get: if isValidEnv(env) && isValidId(assessmentId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(assessmentId) && isValidAssessmentDoc(incoming(), schoolId)
+          && (
+            hasSchoolPermission(env, schoolId, 'enter_ca')
+            || hasSchoolPermission(env, schoolId, 'enter_exam')
+            || isSchoolAdmin(env, schoolId)
+          )
+          && (!isModuleUnderMaintenance('assessment_entry') || isPlatformOwner());
+        allow update: if isValidEnv(env) && isValidId(assessmentId) && isValidAssessmentDoc(incoming(), schoolId)
+          && incoming().schoolId == existing().schoolId
+          && (
+            // Prevent silent modification of Verified, Approved, Generated or Published records
+            (existing().status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted']
+              && (!isModuleUnderMaintenance('assessment_entry') || isPlatformOwner())
+              && (hasSchoolPermission(env, schoolId, 'enter_ca') || hasSchoolPermission(env, schoolId, 'enter_exam') || hasSchoolPermission(env, schoolId, 'submit_assessments') || hasSchoolPermission(env, schoolId, 'submit_class_for_approval') || isSchoolAdmin(env, schoolId)))
+            // Exam Officer verifies Submitted/Resubmitted or returns
+            || (hasSchoolPermission(env, schoolId, 'verify_results')
+              && (!isModuleUnderMaintenance('result_verification') || isPlatformOwner())
+              && existing().status in ['Submitted', 'Resubmitted']
+              && incoming().status in ['Verified', 'Returned for correction'])
+            // Principal approves Verified or returns (cannot skip verification!)
+            || (hasSchoolPermission(env, schoolId, 'approve_results')
+              && existing().status == 'Verified'
+              && incoming().status in ['Approved', 'Returned for correction'])
+            // Exam Officer marks Approved -> Report Card Generated -> Published
+            || ((hasSchoolPermission(env, schoolId, 'generate_report_cards') || hasSchoolPermission(env, schoolId, 'publish_report_cards'))
+              && existing().status in ['Approved', 'Report Card Generated']
+              && incoming().status in ['Report Card Generated', 'Published'])
+            // Correction authorization or Platform Owner
+            || (hasSchoolPermission(env, schoolId, 'authorize_corrections') || isPlatformOwner())
+          );
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(assessmentId);
+      }
+
+      // Report Card Snapshots — STRICTLY generated & published by Exam Officer (or Platform Owner) AFTER Principal approval!
+      match /report_cards/{reportCardId} {
+        allow get: if isValidEnv(env) && isValidId(reportCardId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(reportCardId) && isValidScopedDoc(incoming(), schoolId)
+          && (hasSchoolPermission(env, schoolId, 'generate_report_cards') || isPlatformOwner())
+          && (!isModuleUnderMaintenance('report_card_generation') || isPlatformOwner());
+        allow update: if isValidEnv(env) && isValidId(reportCardId) && isValidScopedDoc(incoming(), schoolId)
+          && existing().status != 'Published'
+          && (hasSchoolPermission(env, schoolId, 'publish_report_cards') || isPlatformOwner())
+          && (!isModuleUnderMaintenance('report_card_publication') || isPlatformOwner())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'publishedAt', 'publishedByUid', 'publishedByName']);
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(reportCardId);
+      }
+
+      // Controlled Post-Approval Corrections (Teacher -> Exam Officer -> Principal)
+      match /corrections/{correctionId} {
+        allow get: if isValidEnv(env) && isValidId(correctionId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(correctionId) && isValidScopedDoc(incoming(), schoolId)
+          && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow update: if isValidEnv(env) && isValidId(correctionId) && isValidScopedDoc(incoming(), schoolId)
+          && (
+            (isPlatformOwner())
+            || (
+              (hasSchoolPermission(env, schoolId, 'handle_corrections') || hasSchoolPermission(env, schoolId, 'print_download_report_cards'))
+              && existing().status in ['Pending', 'Pending Exam Officer']
+              && incoming().status in ['Awaiting Principal Approval', 'Rejected']
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'proposedValue', 'teacherRequestedValue',
+                'correctedByUid', 'correctedByName', 'correctedAt', 'examOfficerNote'
+              ])
+            )
+            || (
+              hasSchoolPermission(env, schoolId, 'authorize_corrections')
+              && existing().status == 'Awaiting Principal Approval'
+              && incoming().status in ['Approved', 'Rejected']
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'authorizedByUid', 'authorizedByName', 'authorizedAt', 'decisionNote'
+              ])
+            )
+          );
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(correctionId);
+      }
+
+      // Principal Signature Versions
+      match /signatures/{signatureId} {
+        allow get: if isValidEnv(env) && isValidId(signatureId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(signatureId) && isValidScopedDoc(incoming(), schoolId)
+          && (hasSchoolPermission(env, schoolId, 'upload_signature') || isSchoolAdmin(env, schoolId));
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(signatureId);
+      }
+
+      // Immutable School Audit Logs
+      match /audit_logs/{logId} {
+        allow get: if isValidEnv(env) && isValidId(logId) && (hasSchoolPermission(env, schoolId, 'view_audit_logs') || isSchoolAdmin(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (hasSchoolPermission(env, schoolId, 'view_audit_logs') || isSchoolAdmin(env, schoolId) || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(logId) && isValidAuditLog(incoming(), 'school')
+          && incoming().schoolId == schoolId
+          && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow update, delete: if false;
+      }
+    }
+  }
+}
