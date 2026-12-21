@@ -25,6 +25,7 @@ export type SchoolPermission =
   | 'handle_corrections'
   | 'authorize_corrections'
   | 'manage_exam_schedule'
+  | 'manage_timetable'
   | 'view_reports_analytics'
   | 'override_remarks'
   | 'view_teacher_activity'
@@ -112,6 +113,7 @@ export interface School {
   logoDataUrl?: string;
   schoolGender?: 'Mixed' | 'Male' | 'Female';
   configuredArms?: string[];
+  allowClassMasterSubjectAssignment?: boolean;
   environment: PlatformEnvironment;
   status: 'Active' | 'Suspended';
   activeSessionId: string;
@@ -290,6 +292,8 @@ export interface Subject {
   departmentId?: string;
   departmentIds?: string[];
   isShared?: boolean;
+  isCore?: boolean;
+  sortOrder?: number;
   isActive?: boolean;
   createdAt: string;
   updatedAt?: string;
@@ -367,7 +371,11 @@ export interface AppNotification {
     | 'system';
   targetRoles: NotificationTargetRole[];
   targetUid?: string;
+  targetUids?: string[];
+  excludedUids?: string[];
   targetSection?: string;
+  recordType?: string;
+  recordId?: string;
   readByUids: string[];
   createdByUid: string;
   createdByName: string;
@@ -590,6 +598,150 @@ export interface AuditLogEntry {
   timestamp: string;
 }
 
+export type TimetableWeekday =
+  | 'Monday'
+  | 'Tuesday'
+  | 'Wednesday'
+  | 'Thursday'
+  | 'Friday'
+  | 'Saturday'
+  | 'Sunday';
+
+export interface TimetablePeriodSlot {
+  id: string;
+  periodNumber: number; // 0 for break slots
+  label: string;
+  startTime: string; // HH:MM (24h)
+  endTime: string;   // HH:MM (24h)
+  durationMinutes: number;
+  isBreak: boolean;
+  breakName?: string;
+}
+
+export interface TimetableBreakRule {
+  id: string;
+  name: string;
+  afterPeriod: number;
+  startTime: string;
+  endTime: string;
+  durationMinutes: number;
+}
+
+export interface TimetableDaySchedule {
+  day: TimetableWeekday;
+  teachingPeriods: number;
+  openingTime: string;
+  closingTime: string;
+  slots: TimetablePeriodSlot[];
+  useCustom?: boolean;
+}
+
+export interface TimetableConfig {
+  id: string;
+  schoolId: string;
+  sessionId: string;
+  termId: string;
+  name: string;
+  educationAuthorityHeading?: string;
+  schoolOpeningTime: string;
+  schoolClosingTime: string;
+  periodDurationMinutes: number;
+  teachingPeriodsPerDay: number;
+  workingDays: TimetableWeekday[];
+  breakRules: TimetableBreakRule[];
+  dailySchedules: TimetableDaySchedule[];
+  applicableDepartmentIds: string[];
+  applicableClassIds: string[];
+  maxPeriodsPerSubjectPerWeek?: number;
+  createdAt: string;
+  updatedAt: string;
+  updatedByUid: string;
+  updatedByName: string;
+}
+
+export interface TimetableEntry {
+  id: string;
+  classId: string;
+  subjectId: string;
+  teacherUid: string;
+  teacherName: string;
+  day: TimetableWeekday;
+  periodNumber: number;
+  startTime: string;
+  endTime: string;
+  isManualAdjustment?: boolean;
+}
+
+export type TimetableStatus =
+  | 'Draft'
+  | 'Generated'
+  | 'Conflict Review'
+  | 'Principal Review'
+  | 'Approved'
+  | 'Published'
+  | 'Superseded';
+
+export type TimetableConflictCode =
+  | 'TEACHER_DOUBLE_BOOKED'
+  | 'CLASS_DOUBLE_BOOKED'
+  | 'UNAUTHORIZED_TEACHER'
+  | 'UNAPPROVED_SUBJECT'
+  | 'LESSON_IN_BREAK'
+  | 'OUTSIDE_WORKING_HOURS'
+  | 'INVALID_PERIOD_TIME'
+  | 'MISSING_TEACHER_ALLOCATION'
+  | 'UNSCHEDULED_SUBJECT';
+
+export interface TimetableConflict {
+  id: string;
+  code: TimetableConflictCode;
+  severity: 'error' | 'warning';
+  message: string;
+  day?: TimetableWeekday;
+  periodNumber?: number;
+  classId?: string;
+  subjectId?: string;
+  teacherUid?: string;
+}
+
+export interface TimetableRecord {
+  id: string;
+  schoolId: string;
+  sessionId: string;
+  termId: string;
+  configId: string;
+  versionNumber: number;
+  title: string;
+  status: TimetableStatus;
+  isActivePublished: boolean;
+  replacesVersionId?: string;
+  supersededByVersionId?: string;
+  supersededAt?: string;
+  configSnapshot: TimetableConfig;
+  entries: TimetableEntry[];
+  conflicts: TimetableConflict[];
+  errorCount: number;
+  warningCount: number;
+  needsRevalidation?: boolean;
+  revalidationSummary?: string;
+  generatedByUid?: string;
+  generatedByName?: string;
+  generatedAt?: string;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  approvedByUid?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  publishedByUid?: string;
+  publishedByName?: string;
+  publishedAt?: string;
+  createdByUid: string;
+  createdByName: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface SchoolDataset {
   school: School;
   members: SchoolMember[];
@@ -603,6 +755,8 @@ export interface SchoolDataset {
   subjectAssignments: SubjectTeacherAssignment[];
   students: Student[];
   examSchedules: ExamScheduleItem[];
+  timetableConfigs: TimetableConfig[];
+  timetables: TimetableRecord[];
   notifications: AppNotification[];
   assessmentConfigs: AssessmentConfig[];
   gradingConfigs: GradingConfig[];

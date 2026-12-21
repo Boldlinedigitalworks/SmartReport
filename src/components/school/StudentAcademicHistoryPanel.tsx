@@ -1,7 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Download, GraduationCap, Printer, TrendingUp } from 'lucide-react';
 import type { SchoolDataset } from '../../types/smartreport';
-import { formatClassFullLabel, formatSubjectDisplay } from '../../utils/academicEngine';
+import {
+  formatClassFullLabel,
+  formatSubjectDisplay,
+  sortReportCardLines,
+  sortSubjectsByPriority,
+} from '../../utils/academicEngine';
 import { escapeCsvCell } from '../../utils/security';
 
 export function StudentAcademicHistoryPanel({
@@ -115,7 +120,7 @@ export function StudentAcademicHistoryPanel({
         status: rc.status,
         teacherRemark: rc.teacherRemark,
         principalRemark: rc.principalRemark,
-        subjectLines: rc.subjects.map((line) => ({
+        subjectLines: sortReportCardLines(rc.subjects, dataset.subjects).map((line) => ({
           code: line.subjectCode,
           name: line.subjectName,
           ca1: line.ca1,
@@ -162,12 +167,14 @@ export function StudentAcademicHistoryPanel({
         status: first.status,
         teacherRemark: '',
         principalRemark: '',
-        subjectLines: list
-          .map((item) => {
+        subjectLines: sortSubjectsByPriority(
+          list.map((item) => {
             const sub = subjectMap.get(item.subjectId);
             return {
               code: sub?.code ?? 'SUB',
               name: sub?.name ?? 'Subject',
+              isCore: sub?.isCore,
+              sortOrder: sub?.sortOrder,
               ca1: item.ca1,
               ca2: item.ca2,
               exam: item.exam,
@@ -175,14 +182,14 @@ export function StudentAcademicHistoryPanel({
               grade: item.grade ?? '—',
             };
           })
-          .sort((a, b) => a.name.localeCompare(b.name)),
+        ),
       });
     }
 
     return [...byKey.values()].sort((a, b) =>
       `${b.sessionName} ${b.termName}`.localeCompare(`${a.sessionName} ${a.termName}`)
     );
-  }, [activeStudent, dataset.reportCards, dataset.assessments, sessionMap, termMap, classMap, subjectMap]);
+  }, [activeStudent, dataset.reportCards, dataset.assessments, dataset.subjects, sessionMap, termMap, classMap, subjectMap]);
 
   const cumulativeMetrics = useMemo(() => {
     const withAvg = termRecords.filter((t) => t.average !== null) as Array<
@@ -423,17 +430,19 @@ export function StudentAcademicHistoryPanel({
                   <table className="w-full text-sm border-collapse">
                     <thead>
                       <tr className="bg-white border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-500">
-                        <th className="py-2.5 px-4">Subject</th>
+                        <th className="py-2.5 px-3 w-12">S/N</th>
+                        <th className="py-2.5 px-4">SUBJECT</th>
                         <th className="py-2.5 px-3 text-right">CA 1</th>
                         <th className="py-2.5 px-3 text-right">CA 2</th>
-                        <th className="py-2.5 px-3 text-right">Exam</th>
-                        <th className="py-2.5 px-3 text-right">Total</th>
-                        <th className="py-2.5 px-4 text-center">Grade</th>
+                        <th className="py-2.5 px-3 text-right">EXAM</th>
+                        <th className="py-2.5 px-3 text-right">TOTAL</th>
+                        <th className="py-2.5 px-4 text-center">GRADE</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {term.subjectLines.map((line) => (
+                      {term.subjectLines.map((line, idx) => (
                         <tr key={`${term.key}-${line.code}-${line.name}`} className="hover:bg-slate-50/70">
+                          <td className="py-2 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
                           <td className="py-2 px-4 font-medium text-slate-800">
                             {formatSubjectDisplay(line.code, line.name)}
                           </td>

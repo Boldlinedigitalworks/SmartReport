@@ -15,6 +15,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { PasswordInput } from '../PasswordInput';
+import { ActionNotice } from '../ActionNotice';
 import {
   EmailAuthProvider,
   reauthenticateWithCredential,
@@ -41,6 +42,7 @@ import { DEFAULT_GRADE_BANDS, DEFAULT_REMARK_BANDS } from '../../utils/defaults'
 import { downloadExamTimetablePdf } from '../../utils/pdfReportCard';
 import { resolveStaffDisplayRole } from '../../utils/permissions';
 import { escapeCsvCell, makeUniqueId } from '../../utils/security';
+import { formatPersonName } from '../../utils/formatting';
 
 /* ========================= MY PROFILE PANEL ========================= */
 export function MyProfilePanel(props: {
@@ -84,7 +86,7 @@ export function MyProfilePanel(props: {
     setSaving(true);
     try {
       await props.onSaveProfile({
-        displayName: name.trim(),
+        displayName: formatPersonName(name),
         phone: phone.trim(),
         email: email.trim(),
       });
@@ -194,8 +196,8 @@ export function MyProfilePanel(props: {
               </div>
             </div>
 
-            {err && <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{err}</p>}
-            {msg && <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{msg}</p>}
+            <ActionNotice message={err} kind="error" duration="6s" onDismiss={() => setErr('')} className="text-xs" />
+            <ActionNotice message={msg} kind="success" duration="4s" onDismiss={() => setMsg('')} className="text-xs" />
 
             <button
               type="submit"
@@ -293,8 +295,8 @@ export function MyProfilePanel(props: {
                 />
               </div>
             </div>
-            {pwErr && <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">{pwErr}</p>}
-            {pwMsg && <p className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{pwMsg}</p>}
+            <ActionNotice message={pwErr} kind="error" duration="6s" onDismiss={() => setPwErr('')} className="text-xs" />
+            <ActionNotice message={pwMsg} kind="success" duration="4s" onDismiss={() => setPwMsg('')} className="text-xs" />
             <button
               type="submit"
               disabled={pwSaving}
@@ -735,18 +737,13 @@ export function DepartmentsAndSubjectsPanel(props: {
 
   return (
     <div className="space-y-6">
-      {panelFeedback && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-900 flex items-center justify-between gap-2">
-          <span>{panelFeedback}</span>
-          <button
-            type="button"
-            onClick={() => setPanelFeedback('')}
-            className="text-emerald-700 font-semibold hover:underline"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
+      <ActionNotice
+        message={panelFeedback}
+        kind="success"
+        duration="4s"
+        onDismiss={() => setPanelFeedback('')}
+        className="text-xs"
+      />
 
       {/* DEPARTMENTS & DEPARTMENT-LINKED CLASSES */}
       <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm">
@@ -1424,6 +1421,7 @@ export function ExamSchedulePanel(props: {
         <table className="w-full text-sm border-collapse">
           <thead>
             <tr className="bg-slate-50 border-y border-slate-200 text-left text-xs uppercase tracking-wide text-slate-600">
+              <th className="py-2.5 px-3 w-12">S/N</th>
               <th className="py-2.5 px-3">Date</th>
               <th className="py-2.5 px-3">Time</th>
               <th className="py-2.5 px-3">Class</th>
@@ -1434,11 +1432,12 @@ export function ExamSchedulePanel(props: {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {sortedSchedules.map((item) => {
+            {sortedSchedules.map((item, idx) => {
               const cls = classMap.get(item.classId);
               const sub = subjectMap.get(item.subjectId);
               return (
                 <tr key={item.id} className="hover:bg-slate-50/70">
+                  <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
                   <td className="py-2.5 px-3 font-medium text-slate-800">{item.examDate}</td>
                   <td className="py-2.5 px-3 font-mono text-xs text-slate-600">
                     {item.startTime} – {item.endTime}
@@ -1469,7 +1468,7 @@ export function ExamSchedulePanel(props: {
             })}
             {sortedSchedules.length === 0 && (
               <tr>
-                <td colSpan={props.canManage ? 7 : 6} className="py-8 text-center text-slate-500">
+                <td colSpan={props.canManage ? 8 : 7} className="py-8 text-center text-slate-500">
                   No examination schedule entries recorded for this term.
                 </td>
               </tr>
@@ -1572,6 +1571,7 @@ export function ReportsAnalyticsPanel(props: { dataset: SchoolDataset }) {
           <table className="w-full text-sm border-collapse">
             <thead>
               <tr className="bg-slate-50 border-y border-slate-200 text-left text-xs uppercase tracking-wide text-slate-600">
+                <th className="py-2.5 px-3 w-12">S/N</th>
                 <th className="py-2.5 px-3">Class</th>
                 <th className="py-2.5 px-3">Students</th>
                 <th className="py-2.5 px-3">Complete</th>
@@ -1583,8 +1583,9 @@ export function ReportsAnalyticsPanel(props: { dataset: SchoolDataset }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {classStats.map((row) => (
+              {classStats.map((row, idx) => (
                 <tr key={row.cls.id} className="hover:bg-slate-50/70">
+                  <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
                   <td className="py-2.5 px-3 font-medium text-[#0F2A44]">
                     {formatClassFullLabel(row.cls.name, row.cls.arm, row.cls.departmentCode)}
                   </td>
@@ -1599,7 +1600,7 @@ export function ReportsAnalyticsPanel(props: { dataset: SchoolDataset }) {
               ))}
               {classStats.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-500">
+                  <td colSpan={9} className="py-8 text-center text-slate-500">
                     No classes available for analytics yet.
                   </td>
                 </tr>

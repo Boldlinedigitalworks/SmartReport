@@ -139,4 +139,61 @@
     break-before: page !important;
     page-break-before: always !important;
   }
+
+  @page timetable-landscape {
+    size: A4 landscape;
+    margin: 7mm;
+  }
+
+  .timetable-landscape-sheet {
+    page: timetable-landscape;
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 2mm !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    overflow: visible !important;
+  }
+
+  .timetable-landscape-sheet table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .timetable-landscape-sheet th,
+  .timetable-landscape-sheet td {
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+  }
 }
+
+@keyframes sr-dismiss-shrink {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.sr-dismiss-bar {
+  transform-origin: left center;
+  animation-name: sr-dismiss-shrink;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+.sr-dismiss-bar-4s {
+  animation-duration: 4000ms;
+}
+
+.sr-dismiss-bar-6s {
+  animation-duration: 6000ms;
+}
+

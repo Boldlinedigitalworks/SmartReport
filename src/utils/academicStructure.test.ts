@@ -13,6 +13,7 @@ import {
   isDuplicateSubject,
   makeSubjectAssignmentId,
   syncClassMasterMembership,
+  validateClassMasterAssignment,
   validateSubjectTeacherAssignment,
 } from './academicStructure';
 import type {
@@ -243,6 +244,36 @@ test('Class Master can assign eligible active Subject Teachers ONLY within assig
     getClassMasterClasses(classes, cmSci).map((c) => c.id),
     ['cls-sci-m1']
   );
+
+  // When Principal restricts delegation (allowClassMasterSubjectAssignment: false), Class Master is blocked
+  const restrictedDataset = {
+    school: { ...school, allowClassMasterSubjectAssignment: false },
+    classes,
+    subjects,
+  };
+  assert.equal(
+    validateSubjectTeacherAssignment({
+      dataset: restrictedDataset,
+      actor: cmSci,
+      isPrincipalOrOwner: false,
+      classId: 'cls-sci-m1',
+      subjectId: 'sub-bio',
+      targetTeacher: teacherA,
+    }).allowed,
+    false
+  );
+  // Principal retains full assignment authority even when delegation is disabled
+  assert.equal(
+    validateSubjectTeacherAssignment({
+      dataset: restrictedDataset,
+      actor: principal,
+      isPrincipalOrOwner: true,
+      classId: 'cls-sci-m1',
+      subjectId: 'sub-bio',
+      targetTeacher: teacherA,
+    }).allowed,
+    true
+  );
 });
 
 test('Subject Teacher access strictly follows active assignments and revokes immediately', () => {
@@ -309,3 +340,92 @@ test('getHistoricalDependencies protects departments, arms, classes, and subject
   assert.equal(getHistoricalDependencies(ds, 'subject', 'sub-eng').hasDependencies, true);
   assert.equal(getHistoricalDependencies(ds, 'subject', 'sub-unused').hasDependencies, false);
 });
+
+test('validateClassMasterAssignment blocks duplicate Class Master per teacher and per class', () => {
+  const clsSciM1 = classes[0];
+  const clsArtS1 = classes[1];
+
+  // cmSci is already Class Master of cls-sci-m1; clsArtS1 has cmArt as Class Master.
+  // Rule 1: One teacher cannot hold Class Master role for two different classes.
+  const teacherTwice = validateClassMasterAssignment({
+    classes: [{ ...clsArtS1, classMasterUid: undefined }],
+    members: [{ ...cmSci, classMasterClassIds: ['cls-sci-m1'] }],
+    classId: clsArtS1.id,
+    teacherUid: cmSci.uid,
+  });
+  assert.equal(teacherTwice.allowed, false);
+  assert.equal(teacherTwice.conflictType, 'teacher_already_assigned');
+
+  // Rule 2: Two different teachers cannot share Class Master role on the same class.
+  const sharedClass = validateClassMasterAssignment({
+    classes,
+    members: [cmSci, teacherA],
+    classId: clsSciM1.id,
+    teacherUid: teacherA.uid,
+  });
+  assert.equal(sharedClass.allowed, false);
+  assert.equal(sharedClass.conflictType, 'class_already_assigned');
+
+  // Re-assigning the same teacher to the same class is idempotent (allowed).
+  const samePair = validateClassMasterAssignment({
+    classes,
+    members: [cmSci],
+    classId: clsSciM1.id,
+    teacherUid: cmSci.uid,
+  });
+  assert.equal(samePair.allowed, true);
+
+  // Unassigning frees both the class and the teacher.
+  const freed = validateClassMasterAssignment({
+    classes: [{ ...clsSciM1, classMasterUid: undefined }],
+    members: [teacherA],
+    classId: clsSciM1.id,
+    teacherUid: teacherA.uid,
+  });
+  assert.equal(freed.allowed, true);
+
+  // syncClassMasterMembership strips stale duplicate classId from any third member too.
+  const staleThird = { ...teacherA, uid: 'tch-stale', classMasterClassIds: ['cls-sci-m1'] };
+  const synced = syncClassMasterMembership([cmSci, staleThird, teacherA], 'cls-sci-m1', 'cm-sci', 'tch-a', now);
+  assert.deepEqual(synced.nextMembers.find((m) => m.uid === 'cm-sci')?.classMasterClassIds, []);
+  assert.deepEqual(synced.nextMembers.find((m) => m.uid === 'tch-stale')?.classMasterClassIds, []);
+  assert.deepEqual(synced.nextMembers.find((m) => m.uid === 'tch-a')?.classMasterClassIds, ['cls-sci-m1']);
+});
+
+test('one Subject Teacher can be assigned multiple subjects in the same class and across classes', () => {
+  const clsSciM1 = classes[0];
+  const multiAssignments = [
+    {
+      id: 'cls-sci-m1__sub-eng__tch-a',
+      schoolId: 'sch-1',
+      classId: clsSciM1.id,
+      subjectId: 'sub-eng',
+      teacherUid: teacherA.uid,
+      teacherName: teacherA.displayName,
+      assignedByUid: cmSci.uid,
+      assignedByName: cmSci.displayName,
+      isActive: true,
+      assignedAt: now,
+      updatedAt: now,
+    },
+    {
+      id: 'cls-sci-m1__sub-bio__tch-a',
+      schoolId: 'sch-1',
+      classId: clsSciM1.id,
+      subjectId: 'sub-bio',
+      teacherUid: teacherA.uid,
+      teacherName: teacherA.displayName,
+      assignedByUid: cmSci.uid,
+      assignedByName: cmSci.displayName,
+      isActive: true,
+      assignedAt: now,
+      updatedAt: now,
+    },
+  ];
+  const ds = { classes, subjects, subjectAssignments: multiAssignments };
+  const effective = getEffectiveTeacherAssignments(ds, teacherA);
+  assert.equal(effective.length, 2);
+  assert.equal(canTeacherAccessClassSubject(ds, teacherA, clsSciM1.id, 'sub-eng'), true);
+  assert.equal(canTeacherAccessClassSubject(ds, teacherA, clsSciM1.id, 'sub-bio'), true);
+});
+

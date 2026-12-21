@@ -20,6 +20,7 @@ import {
   compareByName,
   formatClassFullLabel,
   formatSubjectDisplay,
+  sortSubjectsByPriority,
 } from '../../utils/academicEngine';
 import {
   getClassesUsingSubject,
@@ -31,6 +32,10 @@ import {
   normalizeCode,
 } from '../../utils/academicStructure';
 import { makeUniqueId } from '../../utils/security';
+import { formatCodeUppercase } from '../../utils/formatting';
+import { ConfirmDiscardModal } from '../ConfirmDiscardModal';
+import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
+import { ActionNotice } from '../ActionNotice';
 
 type StructureTab = 'departments' | 'arms' | 'subjects' | 'class_subjects';
 
@@ -50,6 +55,7 @@ function resolveSubjectDeptIds(sub: Subject): string[] {
 export function AcademicStructurePanel(props: {
   dataset: SchoolDataset;
   canManage: boolean;
+  mode?: 'all' | 'subjects' | 'class_subjects' | 'departments_arms';
   onSaveDepartment: (dept: Department, previous?: Department) => Promise<void> | void;
   onDeleteDepartment: (dept: Department) => Promise<void> | void;
   onSaveArm: (arm: AcademicArm, previous?: AcademicArm) => Promise<void> | void;
@@ -57,9 +63,24 @@ export function AcademicStructurePanel(props: {
   onSaveSubjectsBulk: (subjects: Subject[]) => Promise<void> | void;
   onSaveClassSubjects: (cls: SchoolClass, previousSubjectIds: string[]) => Promise<void> | void;
 }) {
-  const [tab, setTab] = useState<StructureTab>('departments');
+  const mode = props.mode ?? 'all';
+  const [tab, setTab] = useState<StructureTab>(() => {
+    if (mode === 'subjects') return 'subjects';
+    if (mode === 'class_subjects') return 'class_subjects';
+    return 'departments';
+  });
+  const activeTab: StructureTab =
+    mode === 'subjects'
+      ? 'subjects'
+      : mode === 'class_subjects'
+      ? 'class_subjects'
+      : mode === 'departments_arms' && (tab === 'subjects' || tab === 'class_subjects')
+      ? 'departments'
+      : tab;
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [showBulkAddSubjects, setShowBulkAddSubjects] = useState(false);
+  const [bulkSubjectsText, setBulkSubjectsText] = useState('');
 
   // A. Departments
   const [deptCode, setDeptCode] = useState('');
@@ -81,6 +102,8 @@ export function AcademicStructurePanel(props: {
   const [subCode, setSubCode] = useState('');
   const [subName, setSubName] = useState('');
   const [subIsShared, setSubIsShared] = useState(true);
+  const [subIsCore, setSubIsCore] = useState(false);
+  const [subSortOrder, setSubSortOrder] = useState('');
   const [subDeptIds, setSubDeptIds] = useState<string[]>([]);
   const [subSearch, setSubSearch] = useState('');
   const [subDeptFilter, setSubDeptFilter] = useState('all');
@@ -88,6 +111,8 @@ export function AcademicStructurePanel(props: {
   const [editingSubId, setEditingSubId] = useState<string | null>(null);
   const [editSubName, setEditSubName] = useState('');
   const [editSubCode, setEditSubCode] = useState('');
+  const [editSubIsCore, setEditSubIsCore] = useState(false);
+  const [editSubSortOrder, setEditSubSortOrder] = useState('');
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
   const [bulkIsShared, setBulkIsShared] = useState(false);
   const [bulkDeptIds, setBulkDeptIds] = useState<string[]>([]);
@@ -97,6 +122,7 @@ export function AcademicStructurePanel(props: {
   const [cfgArmId, setCfgArmId] = useState('all');
   const [cfgClassId, setCfgClassId] = useState(props.dataset.classes[0]?.id ?? '');
   const [cfgDraftSubjectIds, setCfgDraftSubjectIds] = useState<string[] | null>(null);
+  const cfgGuard = useUnsavedGuard(cfgDraftSubjectIds !== null);
 
   const deptMap = useMemo(
     () => new Map(props.dataset.departments.map((d) => [d.id, d])),
@@ -114,24 +140,23 @@ export function AcademicStructurePanel(props: {
   );
 
   const filteredSubjects = useMemo(() => {
-    return [...props.dataset.subjects]
-      .filter((s) => {
-        if (subStatusFilter === 'active' && !isEntityActive(s)) return false;
-        if (subStatusFilter === 'inactive' && isEntityActive(s)) return false;
-        if (subDeptFilter === 'shared') {
-          const isShared =
-            s.isShared || (!s.departmentId && (!s.departmentIds || s.departmentIds.length === 0));
-          if (!isShared) return false;
-        } else if (subDeptFilter !== 'all' && !subjectBelongsToDept(s, subDeptFilter)) {
-          return false;
-        }
-        if (subSearch.trim()) {
-          const q = subSearch.trim().toLowerCase();
-          return s.name.toLowerCase().includes(q) || s.code.toLowerCase().includes(q);
-        }
-        return true;
-      })
-      .sort((a, b) => compareByName(a.name, b.name));
+    const filtered = props.dataset.subjects.filter((s) => {
+      if (subStatusFilter === 'active' && !isEntityActive(s)) return false;
+      if (subStatusFilter === 'inactive' && isEntityActive(s)) return false;
+      if (subDeptFilter === 'shared') {
+        const isShared =
+          s.isShared || (!s.departmentId && (!s.departmentIds || s.departmentIds.length === 0));
+        if (!isShared) return false;
+      } else if (subDeptFilter !== 'all' && !subjectBelongsToDept(s, subDeptFilter)) {
+        return false;
+      }
+      if (subSearch.trim()) {
+        const q = subSearch.trim().toLowerCase();
+        return s.name.toLowerCase().includes(q) || s.code.toLowerCase().includes(q);
+      }
+      return true;
+    });
+    return sortSubjectsByPriority(filtered);
   }, [props.dataset.subjects, subDeptFilter, subStatusFilter, subSearch]);
 
   const visibleSubjectIds = useMemo(() => filteredSubjects.map((s) => s.id), [filteredSubjects]);
@@ -152,12 +177,10 @@ export function AcademicStructurePanel(props: {
   const currentCfgSubjectIds = cfgDraftSubjectIds ?? selectedCfgClass?.subjectIds ?? [];
 
   const activeCatalogueSubjects = useMemo(
-    () =>
-      [...props.dataset.subjects]
-        .filter((s) => isEntityActive(s))
-        .sort((a, b) => compareByName(a.name, b.name)),
+    () => sortSubjectsByPriority(props.dataset.subjects.filter((s) => isEntityActive(s))),
     [props.dataset.subjects]
   );
+
 
   const flash = (msg: string) => {
     setError('');
@@ -290,12 +313,15 @@ export function AcademicStructurePanel(props: {
     const now = new Date().toISOString();
     const targetDeptIds = subIsShared ? [] : subDeptIds;
     const firstDept = targetDeptIds[0] ? deptMap.get(targetDeptIds[0]) : undefined;
+    const parsedOrder = subSortOrder.trim() !== '' ? Number(subSortOrder) : undefined;
     await props.onSaveSubject({
       id: makeUniqueId('sub'),
       schoolId: props.dataset.school.id,
       code,
       name,
       isShared: subIsShared || targetDeptIds.length === 0,
+      isCore: subIsCore,
+      ...(typeof parsedOrder === 'number' && Number.isFinite(parsedOrder) ? { sortOrder: parsedOrder } : {}),
       departmentIds: targetDeptIds,
       departmentId: targetDeptIds[0],
       arm: subIsShared || targetDeptIds.length === 0 ? 'ALL' : firstDept?.code ?? '',
@@ -305,8 +331,80 @@ export function AcademicStructurePanel(props: {
     });
     setSubCode('');
     setSubName('');
+    setSubIsCore(false);
+    setSubSortOrder('');
     setSubDeptIds([]);
     flash(`Added "${code} | ${name}" to the central subject catalogue.`);
+  };
+
+  const handleBulkAddSubjects = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    const lines = bulkSubjectsText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      setError('Enter at least one subject line (e.g. "ENG, English Language").');
+      return;
+    }
+    const existingList = [...props.dataset.subjects];
+    const toCreate: Subject[] = [];
+    const skipped: string[] = [];
+    const now = new Date().toISOString();
+
+    for (const line of lines) {
+      const parts = line.split(/[|,;\t]/).map((p) => p.trim()).filter(Boolean);
+      const rawCode = parts.length >= 2 ? parts[0] : '';
+      const rawName = parts.length >= 2 ? parts.slice(1).join(' ') : parts[0];
+      const name = rawName.trim();
+      const autoCode = rawCode
+        ? formatCodeUppercase(rawCode)
+        : formatCodeUppercase(
+            name
+              .replace(/[^a-zA-Z0-9\s]/g, '')
+              .split(/\s+/)
+              .map((w) => w.slice(0, 3))
+              .join('')
+              .slice(0, 6)
+          );
+      if (!name || !autoCode) {
+        skipped.push(line);
+        continue;
+      }
+      const dup = isDuplicateSubject([...existingList, ...toCreate], name, autoCode);
+      if (dup.duplicate) {
+        skipped.push(`${autoCode} (${name})`);
+        continue;
+      }
+      toCreate.push({
+        id: makeUniqueId('sub'),
+        schoolId: props.dataset.school.id,
+        code: autoCode,
+        name,
+        isShared: true,
+        departmentIds: [],
+        arm: 'ALL',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    if (toCreate.length === 0) {
+      setError(
+        `No new subjects were added.${skipped.length ? ` Skipped duplicates/invalid: ${skipped.join(', ')}.` : ''}`
+      );
+      return;
+    }
+    await props.onSaveSubjectsBulk(toCreate);
+    setBulkSubjectsText('');
+    setShowBulkAddSubjects(false);
+    flash(
+      `Registered ${toCreate.length} subject(s) in All Subject.${
+        skipped.length ? ` Skipped ${skipped.length} duplicate/invalid line(s).` : ''
+      }`
+    );
   };
 
   const handleSaveSubjectEdit = async (sub: Subject) => {
@@ -318,7 +416,19 @@ export function AcademicStructurePanel(props: {
       setError(dup.message ?? 'Duplicate subject.');
       return;
     }
-    await props.onSaveSubject({ ...sub, code, name, updatedAt: new Date().toISOString() }, sub);
+    const parsedOrder = editSubSortOrder.trim() !== '' ? Number(editSubSortOrder) : undefined;
+    await props.onSaveSubject(
+      {
+        ...sub,
+        code,
+        name,
+        isCore: editSubIsCore,
+        sortOrder:
+          typeof parsedOrder === 'number' && Number.isFinite(parsedOrder) ? parsedOrder : undefined,
+        updatedAt: new Date().toISOString(),
+      },
+      sub
+    );
     setEditingSubId(null);
     flash(`Updated subject "${code} | ${name}". Historical results stay linked by stable ID.`);
   };
@@ -377,60 +487,103 @@ export function AcademicStructurePanel(props: {
     );
   };
 
-  const tabs: { id: StructureTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'departments', label: 'A. Departments / Sections', icon: <Layers className="w-4 h-4" /> },
-    { id: 'arms', label: 'B. Arms / Levels', icon: <Sliders className="w-4 h-4" /> },
-    { id: 'subjects', label: 'C. All Subjects Catalogue', icon: <BookOpen className="w-4 h-4" /> },
-    { id: 'class_subjects', label: 'D. Class Subject Config', icon: <CheckSquare className="w-4 h-4" /> },
+  const allTabs: { id: StructureTab; label: string; icon: React.ReactNode }[] = [
+    { id: 'departments', label: 'Departments / Sections', icon: <Layers className="w-4 h-4" /> },
+    { id: 'arms', label: 'Arms / Levels', icon: <Sliders className="w-4 h-4" /> },
+    { id: 'subjects', label: 'All Subject', icon: <BookOpen className="w-4 h-4" /> },
+    { id: 'class_subjects', label: 'Class Subject Setup', icon: <CheckSquare className="w-4 h-4" /> },
   ];
+  const visibleTabs =
+    mode === 'departments_arms'
+      ? allTabs.filter((t) => t.id === 'departments' || t.id === 'arms')
+      : mode === 'all'
+      ? allTabs
+      : [];
+
+  const headingTitle =
+    mode === 'subjects'
+      ? 'All Subject'
+      : mode === 'class_subjects'
+      ? 'Class Subject Setup'
+      : mode === 'departments_arms'
+      ? 'Departments & Arms'
+      : 'Departments & Subjects';
+
+  const headingDesc =
+    mode === 'subjects'
+      ? 'Central school subject register. Register each subject once with a unique code and reuse it across classes.'
+      : mode === 'class_subjects'
+      ? 'Link approved active subjects from All Subject to each registered class in All Classes. Historical scores are always preserved.'
+      : mode === 'departments_arms'
+      ? 'Manage school departments/sections and reusable arms/levels separately from individual classes.'
+      : "Configure your school's departments, reusable arms/levels, single central subject catalogue, and per-class approved subjects without duplicating records.";
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-[#0F2A44]">Departments &amp; Subjects</h1>
-        <p className="text-sm text-slate-600 mt-1">
-          Configure your school&apos;s departments, reusable arms/levels, single central subject catalogue, and per-class approved subjects without duplicating records.
-        </p>
-      </div>
-
-      {/* Section Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3" role="tablist">
-        {tabs.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.id}
-            onClick={() => {
-              setTab(t.id);
-              setError('');
-              setFeedback('');
-            }}
-            className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
-              tab === t.id
-                ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
-                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            {t.icon}
-            {t.label}
-          </button>
-        ))}
-      </div>
-
-      {error && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
-          {error}
+      {mode !== 'departments_arms' ? (
+        <div>
+          <h1 className="text-2xl font-bold text-[#0F2A44]">{headingTitle}</h1>
+          <p className="text-sm text-slate-600 mt-1">{headingDesc}</p>
+        </div>
+      ) : (
+        <div>
+          <h2 className="text-lg font-bold text-[#0F2A44]">{headingTitle}</h2>
+          <p className="text-xs text-slate-600 mt-0.5">{headingDesc}</p>
         </div>
       )}
-      {feedback && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-900">
-          {feedback}
+
+      {/* Section Tabs (hidden on single-purpose standalone menus) */}
+      {visibleTabs.length > 0 && (
+        <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3" role="tablist">
+          {visibleTabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === t.id}
+              onClick={() => {
+                const switchTab = () => {
+                  setTab(t.id);
+                  setError('');
+                  setFeedback('');
+                };
+                if (activeTab === 'class_subjects' && cfgDraftSubjectIds !== null) {
+                  cfgGuard.requestClose(() => {
+                    setCfgDraftSubjectIds(null);
+                    switchTab();
+                  });
+                } else {
+                  switchTab();
+                }
+              }}
+              className={`inline-flex items-center gap-2 px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors ${
+                activeTab === t.id
+                  ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {t.icon}
+              {t.label}
+            </button>
+          ))}
         </div>
       )}
+
+      <ActionNotice
+        message={error}
+        kind="error"
+        duration="6s"
+        onDismiss={() => setError('')}
+      />
+      <ActionNotice
+        message={feedback}
+        kind="success"
+        duration="4s"
+        onDismiss={() => setFeedback('')}
+      />
 
       {/* SECTION A: DEPARTMENTS / SECTIONS */}
-      {tab === 'departments' && (
+      {activeTab === 'departments' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
           <div>
             <h2 className="text-lg font-semibold text-[#0F2A44]">A. Departments / Sections</h2>
@@ -444,10 +597,10 @@ export function AcademicStructurePanel(props: {
               <input
                 required
                 value={deptCode}
-                onChange={(e) => setDeptCode(e.target.value)}
+                onChange={(e) => setDeptCode(formatCodeUppercase(e.target.value))}
                 placeholder="Abbreviation (e.g. SCI)"
                 maxLength={12}
-                className="rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase"
+                className="rounded-lg border border-slate-300 px-3 py-2 text-sm uppercase font-mono"
               />
               <input
                 required
@@ -586,7 +739,7 @@ export function AcademicStructurePanel(props: {
       )}
 
       {/* SECTION B: ARMS / LEVELS */}
-      {tab === 'arms' && (
+      {activeTab === 'arms' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
           <div>
             <h2 className="text-lg font-semibold text-[#0F2A44]">B. Arms / Levels (Reusable School-Wide)</h2>
@@ -626,6 +779,7 @@ export function AcademicStructurePanel(props: {
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="bg-slate-50 border-y border-slate-200 text-left text-xs uppercase tracking-wide text-slate-600">
+                  <th className="py-2.5 px-3 w-12 text-center">S/N</th>
                   <th className="py-2.5 px-3">Abbreviation</th>
                   <th className="py-2.5 px-3">Arm / Level Name</th>
                   <th className="py-2.5 px-3">Status</th>
@@ -634,7 +788,7 @@ export function AcademicStructurePanel(props: {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {sortedArms.map((arm) => {
+                {sortedArms.map((arm, idx) => {
                   const active = isEntityActive(arm);
                   const usingClasses = props.dataset.classes.filter(
                     (c) => c.armId === arm.id || (!c.armId && c.arm === arm.name)
@@ -642,6 +796,9 @@ export function AcademicStructurePanel(props: {
                   const isEditing = editingArmId === arm.id;
                   return (
                     <tr key={arm.id}>
+                      <td className="py-2.5 px-3 text-center font-mono text-xs text-slate-500">
+                        {idx + 1}
+                      </td>
                       <td className="py-2.5 px-3 font-mono font-semibold text-[#0F2A44]">
                         {isEditing ? (
                           <input
@@ -724,7 +881,7 @@ export function AcademicStructurePanel(props: {
                 })}
                 {sortedArms.length === 0 && (
                   <tr>
-                    <td colSpan={5} className="py-8 text-center text-slate-500">
+                    <td colSpan={props.canManage ? 6 : 5} className="py-8 text-center text-slate-500">
                       No arms/levels configured yet.
                     </td>
                   </tr>
@@ -736,11 +893,11 @@ export function AcademicStructurePanel(props: {
       )}
 
       {/* SECTION C: ALL SUBJECTS — CENTRAL SUBJECT CATALOGUE */}
-      {tab === 'subjects' && (
+      {activeTab === 'subjects' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-semibold text-[#0F2A44]">C. All Subjects — Central Subject Catalogue</h2>
+              <h2 className="text-lg font-semibold text-[#0F2A44]">Central Subject Register</h2>
               <p className="text-xs text-slate-500">
                 Register each school subject ONCE with a stable unique ID (e.g. English Language / ENG). Reuse the same subject across Science, Art, and Arabic classes.
               </p>
@@ -808,7 +965,19 @@ export function AcademicStructurePanel(props: {
                   Add Subject
                 </button>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-500">
+                  Register subjects one-by-one above or add multiple subjects at once.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkAddSubjects((v) => !v)}
+                  className="text-xs font-semibold text-[#0F2A44] hover:underline"
+                >
+                  {showBulkAddSubjects ? 'Hide Bulk Add' : '+ Register Multiple Subjects'}
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-4 text-xs">
                 <label className="inline-flex items-center gap-1.5 font-semibold text-slate-800 cursor-pointer">
                   <input
                     type="checkbox"
@@ -816,6 +985,26 @@ export function AcademicStructurePanel(props: {
                     onChange={(e) => setSubIsShared(e.target.checked)}
                   />
                   Shared across ALL departments
+                </label>
+                <label className="inline-flex items-center gap-1.5 font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={subIsCore}
+                    onChange={(e) => setSubIsCore(e.target.checked)}
+                  />
+                  Core Subject (Report Card top 4 after English &amp; Maths)
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-slate-700">
+                  <span>Order:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={subSortOrder}
+                    onChange={(e) => setSubSortOrder(e.target.value)}
+                    placeholder="Auto"
+                    className="w-16 rounded border border-slate-300 bg-white px-2 py-0.5 text-xs tabular-nums"
+                  />
                 </label>
                 {!subIsShared &&
                   sortedDepartments.map((d) => {
@@ -841,6 +1030,45 @@ export function AcademicStructurePanel(props: {
                       </label>
                     );
                   })}
+              </div>
+            </form>
+          )}
+
+          {props.canManage && showBulkAddSubjects && (
+            <form
+              onSubmit={handleBulkAddSubjects}
+              className="p-4 rounded-xl bg-blue-50/60 border border-blue-200 space-y-3"
+            >
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F2A44]">Register Multiple Subjects</h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Enter one subject per line as <code>CODE, Subject Name</code> (e.g. <code>ENG, English Language</code>). Duplicates are automatically skipped.
+                </p>
+              </div>
+              <textarea
+                rows={4}
+                value={bulkSubjectsText}
+                onChange={(e) => setBulkSubjectsText(e.target.value)}
+                placeholder={'ENG, English Language\nMTH, Mathematics\nBIO, Biology\nCHE, Chemistry'}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+              />
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[#0F2A44] text-white px-4 py-1.5 text-xs font-semibold hover:bg-[#163A5F]"
+                >
+                  Save All Subjects
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkSubjectsText('');
+                    setShowBulkAddSubjects(false);
+                  }}
+                  className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
               </div>
             </form>
           )}
@@ -932,6 +1160,7 @@ export function AcademicStructurePanel(props: {
                       />
                     </th>
                   )}
+                  <th className="py-2.5 px-3 w-12 text-center">S/N</th>
                   <th className="py-2.5 px-3">Code</th>
                   <th className="py-2.5 px-3">Subject</th>
                   <th className="py-2.5 px-3">Category</th>
@@ -941,7 +1170,7 @@ export function AcademicStructurePanel(props: {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredSubjects.map((sub) => {
+                {filteredSubjects.map((sub, idx) => {
                   const active = isEntityActive(sub);
                   const isShared = Boolean(
                     sub.isShared || (!sub.departmentId && (!sub.departmentIds || sub.departmentIds.length === 0))
@@ -972,6 +1201,9 @@ export function AcademicStructurePanel(props: {
                           />
                         </td>
                       )}
+                      <td className="py-2.5 px-3 text-center font-mono text-xs text-slate-500">
+                        {idx + 1}
+                      </td>
                       <td className="py-2.5 px-3 font-mono font-semibold text-[#0F2A44]">
                         {isEditing ? (
                           <input
@@ -985,13 +1217,39 @@ export function AcademicStructurePanel(props: {
                       </td>
                       <td className="py-2.5 px-3 font-medium text-slate-900">
                         {isEditing ? (
-                          <input
-                            value={editSubName}
-                            onChange={(e) => setEditSubName(e.target.value)}
-                            className="w-48 rounded border border-slate-300 px-2 py-1 text-xs"
-                          />
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              value={editSubName}
+                              onChange={(e) => setEditSubName(e.target.value)}
+                              className="w-44 rounded border border-slate-300 px-2 py-1 text-xs"
+                            />
+                            <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={editSubIsCore}
+                                onChange={(e) => setEditSubIsCore(e.target.checked)}
+                              />
+                              Core
+                            </label>
+                            <input
+                              type="number"
+                              min={1}
+                              max={99}
+                              value={editSubSortOrder}
+                              onChange={(e) => setEditSubSortOrder(e.target.value)}
+                              placeholder="Order"
+                              className="w-16 rounded border border-slate-300 px-2 py-1 text-[11px] tabular-nums"
+                            />
+                          </div>
                         ) : (
-                          formatSubjectDisplay(sub.code, sub.name)
+                          <span>
+                            {formatSubjectDisplay(sub.code, sub.name)}
+                            {sub.isCore && (
+                              <span className="ml-2 text-[10px] font-bold uppercase text-blue-900 border border-blue-200 bg-blue-50 px-1.5 py-0.5 rounded">
+                                CORE
+                              </span>
+                            )}
+                          </span>
                         )}
                       </td>
                       <td className="py-2.5 px-3 text-xs text-slate-700">{deptLabel}</td>
@@ -1032,6 +1290,10 @@ export function AcademicStructurePanel(props: {
                                   setEditingSubId(sub.id);
                                   setEditSubName(sub.name);
                                   setEditSubCode(sub.code);
+                                  setEditSubIsCore(Boolean(sub.isCore));
+                                  setEditSubSortOrder(
+                                    typeof sub.sortOrder === 'number' ? String(sub.sortOrder) : ''
+                                  );
                                 }}
                                 className="font-semibold text-[#0F2A44] hover:underline"
                               >
@@ -1053,7 +1315,7 @@ export function AcademicStructurePanel(props: {
                 })}
                 {filteredSubjects.length === 0 && (
                   <tr>
-                    <td colSpan={props.canManage ? 7 : 5} className="py-8 text-center text-slate-500">
+                    <td colSpan={props.canManage ? 8 : 6} className="py-8 text-center text-slate-500">
                       No subjects match your current filter.
                     </td>
                   </tr>
@@ -1065,10 +1327,10 @@ export function AcademicStructurePanel(props: {
       )}
 
       {/* SECTION D: CLASS SUBJECT CONFIGURATION */}
-      {tab === 'class_subjects' && (
+      {activeTab === 'class_subjects' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
           <div>
-            <h2 className="text-lg font-semibold text-[#0F2A44]">D. Class Subject Configuration</h2>
+            <h2 className="text-lg font-semibold text-[#0F2A44]">Class Subject Configuration</h2>
             <p className="text-xs text-slate-500">
               Choose which active subjects from the central catalogue each class is authorized to study. Subject Teacher assignment is handled separately by each class&apos;s Class Master.
             </p>
@@ -1139,14 +1401,25 @@ export function AcademicStructurePanel(props: {
                   — <strong>{currentCfgSubjectIds.length}</strong> subject(s) selected
                 </span>
                 {props.canManage && (
-                  <button
-                    type="button"
-                    disabled={cfgDraftSubjectIds === null}
-                    onClick={() => void handleSaveClassSubjects()}
-                    className="rounded-lg bg-[#0F2A44] text-white px-4 py-1.5 text-xs font-semibold hover:bg-[#163A5F] disabled:opacity-40"
-                  >
-                    Save Class-Subject Configuration
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {cfgDraftSubjectIds !== null && (
+                      <button
+                        type="button"
+                        onClick={() => cfgGuard.requestClose(() => setCfgDraftSubjectIds(null))}
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={cfgDraftSubjectIds === null}
+                      onClick={() => void handleSaveClassSubjects()}
+                      className="rounded-lg bg-[#0F2A44] text-white px-4 py-1.5 text-xs font-semibold hover:bg-[#163A5F] disabled:opacity-40"
+                    >
+                      Save Class-Subject Configuration
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -1187,6 +1460,14 @@ export function AcademicStructurePanel(props: {
           )}
         </div>
       )}
+
+      <ConfirmDiscardModal
+        open={cfgGuard.confirmOpen}
+        title="Discard unsaved subject setup changes?"
+        message="You have unsaved changes to this class's approved subjects. Discard them without saving?"
+        onConfirmDiscard={cfgGuard.handleConfirmDiscard}
+        onContinueEditing={cfgGuard.handleContinueEditing}
+      />
     </div>
   );
 }

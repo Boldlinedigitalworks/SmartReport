@@ -13,6 +13,7 @@ import {
   isEntityActive,
   validateSubjectTeacherAssignment,
 } from '../../utils/academicStructure';
+import { ActionNotice } from '../ActionNotice';
 
 export function ClassMasterSubjectsPanel({
   dataset,
@@ -145,20 +146,24 @@ export function ClassMasterSubjectsPanel({
         )}
       </div>
 
-      <div className="p-3.5 rounded-lg border border-blue-200 bg-blue-50 text-xs text-blue-950">
-        <strong>Class Master Scope:</strong> You can assign, replace, or remove eligible Subject Teachers only within your assigned class and only for subjects approved by the Principal. Adding subjects, editing departments/arms/classes, or modifying staff roles remains Principal authority.
+      <div className={`p-3.5 rounded-lg border text-xs ${
+        !isPrincipalOrOwner && dataset.school.allowClassMasterSubjectAssignment === false
+          ? 'border-amber-300 bg-amber-50 text-amber-950'
+          : 'border-blue-200 bg-blue-50 text-blue-950'
+      }`}>
+        {!isPrincipalOrOwner && dataset.school.allowClassMasterSubjectAssignment === false ? (
+          <>
+            <strong>Delegation Disabled by Principal:</strong> The Principal has currently restricted Subject Teacher assignment to the Principal office via <strong>Staffs</strong>. You can still view approved subjects and assigned teachers for your class.
+          </>
+        ) : (
+          <>
+            <strong>Class Master Scope:</strong> You can assign, replace, or remove eligible Subject Teachers only within your assigned class and only for subjects approved by the Principal. Adding subjects, editing departments/arms/classes, or modifying staff roles remains Principal authority.
+          </>
+        )}
       </div>
 
-      {error && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
-          {error}
-        </div>
-      )}
-      {feedback && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-sm text-emerald-900">
-          {feedback}
-        </div>
-      )}
+      <ActionNotice message={error} kind="error" duration="6s" onDismiss={() => setError('')} />
+      <ActionNotice message={feedback} kind="success" duration="4s" onDismiss={() => setFeedback('')} />
 
       {!activeClass ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-600">
@@ -209,6 +214,7 @@ export function ClassMasterSubjectsPanel({
               <table className="w-full text-sm border-collapse">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-left text-xs uppercase tracking-wide text-slate-600">
+                    <th className="py-2.5 px-3 w-12 text-center">S/N</th>
                     <th className="py-2.5 px-4">Approved Subject</th>
                     <th className="py-2.5 px-4">Status</th>
                     <th className="py-2.5 px-4">Assigned Subject Teacher(s)</th>
@@ -218,12 +224,12 @@ export function ClassMasterSubjectsPanel({
                 <tbody className="divide-y divide-slate-100">
                   {approvedSubjects.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="py-8 text-center text-slate-500">
+                      <td colSpan={5} className="py-8 text-center text-slate-500">
                         No Principal-approved subjects have been configured for this class yet.
                       </td>
                     </tr>
                   ) : (
-                    approvedSubjects.map((sub) => {
+                    approvedSubjects.map((sub, idx) => {
                       const activeAssignments = getActiveAssignmentsForClassSubject(
                         dataset.subjectAssignments,
                         activeClass.id,
@@ -231,9 +237,15 @@ export function ClassMasterSubjectsPanel({
                       );
                       const assignedUids = new Set(activeAssignments.map((a) => a.teacherUid));
                       const availableToAdd = eligibleTeachers.filter((t) => !assignedUids.has(t.uid));
+                      const delegationBlocked =
+                        !isPrincipalOrOwner &&
+                        dataset.school.allowClassMasterSubjectAssignment === false;
 
                       return (
                         <tr key={sub.id} className="align-top hover:bg-slate-50/60">
+                          <td className="py-3 px-3 text-center font-mono text-xs text-slate-500">
+                            {idx + 1}
+                          </td>
                           <td className="py-3 px-4">
                             <p className="font-semibold text-[#0F2A44]">
                               {formatSubjectDisplay(sub.code, sub.name)}
@@ -268,16 +280,18 @@ export function ClassMasterSubjectsPanel({
                                         By {a.assignedByName} · {new Date(a.assignedAt).toLocaleDateString()}
                                       </p>
                                     </div>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setRevokingId(revokingId === a.id ? null : a.id)
-                                      }
-                                      className="inline-flex items-center gap-1 text-red-700 hover:underline font-medium shrink-0"
-                                    >
-                                      <UserX className="w-3.5 h-3.5" aria-hidden="true" />
-                                      Remove
-                                    </button>
+                                    {!delegationBlocked && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setRevokingId(revokingId === a.id ? null : a.id)
+                                        }
+                                        className="inline-flex items-center gap-1 text-red-700 hover:underline font-medium shrink-0"
+                                      >
+                                        <UserX className="w-3.5 h-3.5" aria-hidden="true" />
+                                        Remove
+                                      </button>
+                                    )}
                                   </div>
                                   {revokingId === a.id && (
                                     <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200">
@@ -309,6 +323,7 @@ export function ClassMasterSubjectsPanel({
                             <div className="flex flex-wrap items-center gap-2">
                               <select
                                 aria-label={`Select teacher for ${sub.name}`}
+                                disabled={delegationBlocked}
                                 value={teacherPickBySub[sub.id] ?? ''}
                                 onChange={(e) =>
                                   setTeacherPickBySub((prev) => ({
@@ -316,9 +331,9 @@ export function ClassMasterSubjectsPanel({
                                     [sub.id]: e.target.value,
                                   }))
                                 }
-                                className="flex-1 min-w-[170px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                                className="flex-1 min-w-[170px] rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-100 disabled:text-slate-400"
                               >
-                                <option value="">Select eligible teacher...</option>
+                                <option value="">{delegationBlocked ? 'Delegation disabled' : 'Select eligible teacher...'}</option>
                                 {availableToAdd.map((t) => (
                                   <option key={t.uid} value={t.uid}>
                                     {t.displayName} ({t.staffId})
@@ -327,7 +342,7 @@ export function ClassMasterSubjectsPanel({
                               </select>
                               <button
                                 type="button"
-                                disabled={!teacherPickBySub[sub.id]}
+                                disabled={delegationBlocked || !teacherPickBySub[sub.id]}
                                 onClick={() => void handleAssign(sub.id)}
                                 className="inline-flex items-center gap-1 rounded-md bg-[#0F2A44] text-white px-3 py-1.5 text-xs font-semibold hover:bg-[#163A5F] disabled:opacity-40"
                               >

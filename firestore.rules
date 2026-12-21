@@ -71,6 +71,11 @@ service cloud.firestore {
       return /databases/$(database)/documents/environments/$(env)/schools/$(schoolId)/subject_assignments/$(classId + '__' + subjectId + '__' + teacherUid);
     }
 
+    function isClassMasterDelegationAllowed(env, schoolId) {
+      return !('allowClassMasterSubjectAssignment' in get(/databases/$(database)/documents/environments/$(env)/schools/$(schoolId)).data)
+        || get(/databases/$(database)/documents/environments/$(env)/schools/$(schoolId)).data.allowClassMasterSubjectAssignment != false;
+    }
+
     function isClassMasterForClass(env, schoolId, classId) {
       return hasSchoolPermission(env, schoolId, 'assign_subject_teachers')
         && exists(classPath(env, schoolId, classId))
@@ -162,7 +167,8 @@ service cloud.firestore {
       return data.keys().hasAll(['id', 'name', 'code', 'environment', 'status', 'ownerUid', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly([
           'id', 'name', 'code', 'address', 'contactEmail', 'contactPhone',
-          'motto', 'logoDataUrl', 'schoolGender', 'configuredArms', 'environment', 'status', 'activeSessionId',
+          'motto', 'logoDataUrl', 'schoolGender', 'configuredArms',
+          'allowClassMasterSubjectAssignment', 'environment', 'status', 'activeSessionId',
           'activeTermId', 'ownerUid', 'createdAt', 'updatedAt'
         ])
         && data.id == schoolId
@@ -179,6 +185,7 @@ service cloud.firestore {
         && (!('motto' in data) || (data.motto is string && data.motto.size() <= 200))
         && (!('schoolGender' in data) || data.schoolGender in ['Mixed', 'Male', 'Female'])
         && (!('configuredArms' in data) || (data.configuredArms is list && data.configuredArms.size() <= 40))
+        && (!('allowClassMasterSubjectAssignment' in data) || data.allowClassMasterSubjectAssignment is bool)
         && (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 180000));
     }
 
@@ -384,7 +391,8 @@ service cloud.firestore {
         && (isPlatformOwner() || hasSchoolPermission(env, schoolId, 'manage_school_profile'))
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'code', 'address', 'contactEmail', 'contactPhone',
-          'motto', 'logoDataUrl', 'configuredArms', 'activeSessionId', 'activeTermId', 'status', 'updatedAt'
+          'motto', 'logoDataUrl', 'schoolGender', 'configuredArms', 'allowClassMasterSubjectAssignment',
+          'activeSessionId', 'activeTermId', 'status', 'updatedAt'
         ]);
       allow delete: if env == 'testing' && isPlatformOwner() && isValidId(schoolId);
 
@@ -513,7 +521,7 @@ service cloud.firestore {
           && (
             isSchoolAdmin(env, schoolId)
             || hasSchoolPermission(env, schoolId, 'manage_classes_subjects')
-            || isClassMasterForClass(env, schoolId, incoming().classId)
+            || (isClassMasterForClass(env, schoolId, incoming().classId) && isClassMasterDelegationAllowed(env, schoolId))
           );
         allow update: if isValidEnv(env) && isValidId(assignmentId)
           && isValidSubjectAssignment(incoming(), schoolId, assignmentId)
@@ -526,6 +534,7 @@ service cloud.firestore {
             || hasSchoolPermission(env, schoolId, 'manage_classes_subjects')
             || (
               isClassMasterForClass(env, schoolId, existing().classId)
+              && isClassMasterDelegationAllowed(env, schoolId)
               && (
                 incoming().isActive == false
                 || (
@@ -557,12 +566,61 @@ service cloud.firestore {
         allow delete: if (hasSchoolPermission(env, schoolId, 'manage_exam_schedule') || isPlatformOwner()) && isValidId(scheduleId);
       }
 
+      // Timetable Configuration (Principal only writes; school members read)
+      match /timetable_configs/{configId} {
+        allow get: if isValidEnv(env) && isValidId(configId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create, update: if isValidEnv(env) && isValidId(configId) && isValidScopedDoc(incoming(), schoolId)
+          && (hasSchoolPermission(env, schoolId, 'manage_timetable') || hasSchoolPermission(env, schoolId, 'manage_school_profile'));
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(configId);
+      }
+
+      // Timetables & Version History (Principal only writes; non-Principals read Published only)
+      match /timetables/{timetableId} {
+        allow get, list: if isValidEnv(env) && (
+          isPlatformOwner()
+          || hasSchoolPermission(env, schoolId, 'manage_timetable')
+          || hasSchoolPermission(env, schoolId, 'manage_school_profile')
+          || (isSchoolMember(env, schoolId) && resource.data.status == 'Published')
+        );
+        allow create: if isValidEnv(env) && isValidId(timetableId) && isValidScopedDoc(incoming(), schoolId)
+          && (hasSchoolPermission(env, schoolId, 'manage_timetable') || hasSchoolPermission(env, schoolId, 'manage_school_profile'))
+          && incoming().status in ['Draft', 'Generated', 'Conflict Review', 'Principal Review', 'Approved', 'Published']
+          && incoming().errorCount is number
+          && (!(incoming().status in ['Approved', 'Published']) || incoming().errorCount == 0);
+        allow update: if isValidEnv(env) && isValidId(timetableId) && isValidScopedDoc(incoming(), schoolId)
+          && (hasSchoolPermission(env, schoolId, 'manage_timetable') || hasSchoolPermission(env, schoolId, 'manage_school_profile'))
+          && existing().status != 'Superseded'
+          && incoming().schoolId == existing().schoolId
+          && incoming().status in ['Draft', 'Generated', 'Conflict Review', 'Principal Review', 'Approved', 'Published', 'Superseded']
+          && incoming().errorCount is number
+          && (
+            (
+              existing().status != 'Published'
+              && (!(incoming().status in ['Approved', 'Published']) || incoming().errorCount == 0)
+            )
+            || (
+              existing().status == 'Published'
+              && incoming().status == 'Superseded'
+              && incoming().isActivePublished == false
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isActivePublished', 'supersededByVersionId', 'supersededAt', 'updatedAt'])
+            )
+            || (
+              existing().status == 'Published'
+              && incoming().status == 'Published'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['conflicts', 'errorCount', 'warningCount', 'needsRevalidation', 'revalidationSummary', 'updatedAt'])
+            )
+          );
+        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(timetableId);
+      }
+
       // Role-scoped In-App Notifications
       match /notifications/{notificationId} {
         allow get: if isValidEnv(env) && isValidId(notificationId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create: if isValidEnv(env) && isValidId(notificationId) && isValidScopedDoc(incoming(), schoolId)
-          && (isSchoolMember(env, schoolId) || isPlatformOwner());
+          && (isSchoolMember(env, schoolId) || isPlatformOwner())
+          && (incoming().createdByUid == request.auth.uid || isPlatformOwner());
         allow update: if isValidEnv(env) && isValidId(notificationId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolMember(env, schoolId) || isPlatformOwner())
           && incoming().diff(existing()).affectedKeys().hasOnly(['readByUids']);

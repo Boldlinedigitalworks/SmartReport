@@ -8,7 +8,6 @@ import {
   History,
   ImagePlus,
   LogOut,
-  Menu,
   RotateCcw,
   School,
   Shield,
@@ -28,19 +27,14 @@ import type {
 } from '../types/smartreport';
 import { MAINTENANCE_MODULES } from '../utils/permissions';
 import { StatusText } from './StatusText';
+import { ActionNotice } from './ActionNotice';
 import { MyProfilePanel } from './school/OperationsAndProfilePanels';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AppHeader } from './AppHeader';
 import { isSafeDataImageUrl, makeUniqueId } from '../utils/security';
+import type { OwnerNavSectionId } from '../utils/routing';
 
-type OwnerSection =
-  | 'overview'
-  | 'approvals'
-  | 'schools'
-  | 'testing'
-  | 'maintenance'
-  | 'releases'
-  | 'audit'
-  | 'profile';
+type OwnerSection = OwnerNavSectionId;
 
 export function PlatformOwnerView({
   ownerName,
@@ -53,6 +47,8 @@ export function PlatformOwnerView({
   linkedSchool,
   openingSchoolId,
   auditLogs,
+  activeSection,
+  onNavigateSection,
   onToggleRegistration,
   onToggleMaintenance,
   onUpdateSystemLogo,
@@ -61,6 +57,7 @@ export function PlatformOwnerView({
   onApproveRegistration,
   onRejectRegistration,
   onCreateDemoTestSchool,
+  onPopulateTestingRoster,
   onResetTestingSchool,
   onCreateRelease,
   onUpdateRelease,
@@ -78,6 +75,8 @@ export function PlatformOwnerView({
   linkedSchool?: SchoolType | null;
   openingSchoolId?: string | null;
   auditLogs: AuditLogEntry[];
+  activeSection?: OwnerNavSectionId;
+  onNavigateSection?: (sec: OwnerNavSectionId) => void;
   onToggleRegistration: (open: boolean, reason: string) => void;
   onToggleMaintenance: (
     key: MaintenanceModuleKey,
@@ -99,6 +98,12 @@ export function PlatformOwnerView({
     reviewNote: string
   ) => Promise<void>;
   onCreateDemoTestSchool: () => Promise<void>;
+  onPopulateTestingRoster?: (schoolId: string) => Promise<{
+    addedStaff: number;
+    addedStudents: number;
+    totalUnassignedStaff: number;
+    classCount: number;
+  }>;
   onResetTestingSchool: (schoolId: string) => Promise<void>;
   onCreateRelease: (release: SoftwareRelease) => void;
   onUpdateRelease: (release: SoftwareRelease, auditAction: string) => void;
@@ -110,7 +115,12 @@ export function PlatformOwnerView({
   }) => Promise<void>;
   onSignOut: () => void;
 }) {
-  const [section, setSection] = useState<OwnerSection>('overview');
+  const [localSection, setLocalSection] = useState<OwnerSection>('overview');
+  const section = activeSection ?? localSection;
+  const setSection = (next: OwnerSection) => {
+    setLocalSection(next);
+    onNavigateSection?.(next);
+  };
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [regReason, setRegReason] = useState('');
   const [maintReasons, setMaintReasons] = useState<Record<string, string>>({});
@@ -126,6 +136,8 @@ export function PlatformOwnerView({
 
   // Test environment state
   const [seedingTest, setSeedingTest] = useState(false);
+  const [populatingSchoolId, setPopulatingSchoolId] = useState<string | null>(null);
+  const [testError, setTestError] = useState('');
   const [resetTargetId, setResetTargetId] = useState<string | null>(null);
   const [resetConfirmText, setResetConfirmText] = useState('');
   const [resetting, setResetting] = useState(false);
@@ -200,7 +212,6 @@ export function PlatformOwnerView({
 
   const notify = (msg: string) => {
     setFeedback(msg);
-    setTimeout(() => setFeedback(''), 4500);
   };
 
   const handleSystemLogoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -377,43 +388,28 @@ export function PlatformOwnerView({
 
       {/* Main content */}
       <div className="flex-1 min-w-0 flex flex-col">
-        <header className="sticky top-0 z-30 bg-gradient-to-r from-slate-950 via-blue-950 to-indigo-950 text-white shadow-md border-b border-blue-900/60 px-4 sm:px-6 lg:px-8 py-3 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen(true)}
-              aria-label="Open navigation menu"
-              className="lg:hidden p-1.5 text-blue-100 hover:bg-white/10 rounded"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="min-w-0">
-              <p className="text-xs text-blue-200">
-                System Administrator (System Owner){' '}
-                <span className="mx-1.5 text-blue-400">/</span>{' '}
-                <span className="text-amber-300 font-medium">
-                  {navItems.find((n) => n.key === section)?.label}
-                </span>
-              </p>
-              <h1 className="text-base sm:text-lg font-bold text-white truncate">
-                {ownerName}
-              </h1>
-            </div>
-          </div>
+        <AppHeader
+          brandLogoUrl={settings.systemLogoDataUrl}
+          brandTitle="SmartReport"
+          brandSubtitle="Production Platform"
+          currentModuleTitle={navItems.find((n) => n.key === section)?.label ?? 'Platform Overview'}
+          displayName={ownerName}
+          roleLabel="System Owner"
+          showNotifications={false}
+          badgeText={`Release v${activeLiveRelease?.versionNumber ?? '1.0.0'}`}
+          badgeTone="emerald"
+          onOpenMobileMenu={() => setMobileNavOpen(true)}
+          onProfileClick={() => setSection('profile')}
+          onSignOut={onSignOut}
+        />
 
-          <div className="hidden sm:flex flex-col items-end text-xs shrink-0">
-            <span className="text-blue-200">Production Platform</span>
-            <span className="font-mono text-amber-200">
-              Release v{activeLiveRelease?.versionNumber ?? '1.0.0'}
-            </span>
-          </div>
-        </header>
-
-        {feedback && (
-          <div className="mx-6 mt-4 p-3 bg-emerald-50 border border-emerald-200 rounded-md text-sm text-emerald-900">
-            {feedback}
-          </div>
-        )}
+        <ActionNotice
+          message={feedback}
+          kind="success"
+          duration="4s"
+          onDismiss={() => setFeedback('')}
+          className="mx-6 mt-4 rounded-md"
+        />
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full space-y-6">
           {section === 'overview' && (
@@ -548,14 +544,13 @@ export function PlatformOwnerView({
                   </p>
                 </div>
 
-                {logoError && (
-                  <div
-                    role="alert"
-                    className="p-3 bg-red-50 border border-red-200 rounded text-sm text-red-800"
-                  >
-                    {logoError}
-                  </div>
-                )}
+                <ActionNotice
+                  message={logoError}
+                  kind="error"
+                  duration="6s"
+                  onDismiss={() => setLogoError('')}
+                  className="rounded"
+                />
 
                 <div className="flex flex-wrap items-center gap-5">
                   <div className="w-20 h-20 border border-slate-300 bg-slate-50 rounded-lg flex items-center justify-center p-2 shrink-0">
@@ -677,14 +672,13 @@ export function PlatformOwnerView({
                 </p>
               </div>
 
-              {reqError && (
-                <div
-                  role="alert"
-                  className="p-3 bg-red-50 border border-red-200 rounded-md text-sm text-red-800"
-                >
-                  {reqError}
-                </div>
-              )}
+              <ActionNotice
+                message={reqError}
+                kind="error"
+                duration="6s"
+                onDismiss={() => setReqError('')}
+                className="rounded-md"
+              />
 
               {registrationRequests.length === 0 ? (
                 <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-600">
@@ -862,6 +856,7 @@ export function PlatformOwnerView({
                   <table className="w-full text-sm">
                     <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
                       <tr>
+                        <th className="py-3 px-4 w-12">S/N</th>
                         <th className="py-3 px-4">School</th>
                         <th className="py-3 px-4">Code</th>
                         <th className="py-3 px-4">Contact</th>
@@ -871,8 +866,9 @@ export function PlatformOwnerView({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200">
-                      {filteredSchools.map((sch) => (
+                      {filteredSchools.map((sch, idx) => (
                         <tr key={sch.id} className="hover:bg-slate-50">
+                          <td className="py-3 px-4 font-mono text-xs text-slate-500">{idx + 1}</td>
                           <td className="py-3 px-4">
                             <p className="font-semibold text-slate-900">
                               {sch.name}
@@ -977,6 +973,14 @@ export function PlatformOwnerView({
                 </button>
               </div>
 
+              <ActionNotice
+                message={testError}
+                kind="error"
+                duration="6s"
+                onDismiss={() => setTestError('')}
+                className="rounded-md"
+              />
+
               <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
                 <h2 className="text-sm font-bold text-slate-950">
                   Test Role Scenarios (Seeded Sandbox)
@@ -985,6 +989,7 @@ export function PlatformOwnerView({
                   <table className="w-full text-xs">
                     <thead className="bg-slate-50 border-b border-slate-200 text-left font-semibold text-slate-600">
                       <tr>
+                        <th className="py-2 px-3 w-10">S/N</th>
                         <th className="py-2 px-3">Role</th>
                         <th className="py-2 px-3">Sample Staff</th>
                         <th className="py-2 px-3">Staff ID</th>
@@ -993,6 +998,7 @@ export function PlatformOwnerView({
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       <tr>
+                        <td className="py-2 px-3 font-mono text-slate-500">1</td>
                         <td className="py-2 px-3 font-medium">Principal</td>
                         <td className="py-2 px-3">Alh. Isyaku Ibrahim Tofa</td>
                         <td className="py-2 px-3 font-mono">KMG-001</td>
@@ -1001,6 +1007,7 @@ export function PlatformOwnerView({
                         </td>
                       </tr>
                       <tr>
+                        <td className="py-2 px-3 font-mono text-slate-500">2</td>
                         <td className="py-2 px-3 font-medium">Exam Officer</td>
                         <td className="py-2 px-3">Mal. Sadiq Abdullahi</td>
                         <td className="py-2 px-3 font-mono">KMG-002</td>
@@ -1009,6 +1016,7 @@ export function PlatformOwnerView({
                         </td>
                       </tr>
                       <tr>
+                        <td className="py-2 px-3 font-mono text-slate-500">3</td>
                         <td className="py-2 px-3 font-medium">Class Master</td>
                         <td className="py-2 px-3">Mal. Musa Garba</td>
                         <td className="py-2 px-3 font-mono">KMG-003</td>
@@ -1017,11 +1025,12 @@ export function PlatformOwnerView({
                         </td>
                       </tr>
                       <tr>
-                        <td className="py-2 px-3 font-medium">Subject Teacher</td>
-                        <td className="py-2 px-3">Mal. Bello Danjuma</td>
-                        <td className="py-2 px-3 font-mono">KMG-004</td>
+                        <td className="py-2 px-3 font-mono text-slate-500">4</td>
+                        <td className="py-2 px-3 font-medium">Unassigned (No Role)</td>
+                        <td className="py-2 px-3">10 Staff Members (no role or job assigned yet)</td>
+                        <td className="py-2 px-3 font-mono">KMGC-STF-001–010</td>
                         <td className="py-2 px-3 text-slate-600">
-                          Enters CA1, CA2 &amp; Exam scores and requests post-approval corrections only.
+                          Ready for the Principal to assign roles, classes, and subjects manually (5+ students per class).
                         </td>
                       </tr>
                     </tbody>
@@ -1071,6 +1080,34 @@ export function PlatformOwnerView({
                               : 'Open as System Owner'}
                             <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
+                          {onPopulateTestingRoster && (
+                            <button
+                              type="button"
+                              disabled={populatingSchoolId === sch.id}
+                              onClick={async () => {
+                                setPopulatingSchoolId(sch.id);
+                                try {
+                                  const res = await onPopulateTestingRoster(sch.id);
+                                  notify(
+                                    `Testing roster ready: added ${res.addedStaff} unassigned staff member(s) (${res.totalUnassignedStaff} total with no roles) and ${res.addedStudents} student(s) across ${res.classCount} class(es).`
+                                  );
+                                } catch (err) {
+                                  setTestError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Could not populate testing roster.'
+                                  );
+                                } finally {
+                                  setPopulatingSchoolId(null);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-900 rounded hover:bg-emerald-100 disabled:opacity-50"
+                            >
+                              {populatingSchoolId === sch.id
+                                ? 'Populating...'
+                                : 'Add 10 Unassigned Staff & 5+ Students'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -1303,6 +1340,7 @@ export function PlatformOwnerView({
                 <table className="w-full text-sm">
                   <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
                     <tr>
+                      <th className="py-3 px-4 w-12">S/N</th>
                       <th className="py-3 px-4">Version</th>
                       <th className="py-3 px-4">Release Name</th>
                       <th className="py-3 px-4">Approval</th>
@@ -1312,8 +1350,9 @@ export function PlatformOwnerView({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200">
-                    {releases.map((rel) => (
+                    {releases.map((rel, idx) => (
                       <tr key={rel.id} className="align-top hover:bg-slate-50">
+                        <td className="py-3 px-4 font-mono text-xs text-slate-500">{idx + 1}</td>
                         <td className="py-3 px-4 font-mono font-semibold text-slate-900">
                           {rel.versionNumber}
                         </td>
@@ -1534,6 +1573,7 @@ export function PlatformOwnerView({
                 <table className="w-full text-sm">
                   <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
                     <tr>
+                      <th className="py-3 px-4 w-12">S/N</th>
                       <th className="py-3 px-4">Timestamp</th>
                       <th className="py-3 px-4">Actor</th>
                       <th className="py-3 px-4">Action</th>
@@ -1545,15 +1585,16 @@ export function PlatformOwnerView({
                     {filteredLogs.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={5}
+                          colSpan={6}
                           className="py-8 text-center text-slate-500"
                         >
                           No audit log entries match your filter.
                         </td>
                       </tr>
                     ) : (
-                      filteredLogs.map((log) => (
+                      filteredLogs.map((log, idx) => (
                         <tr key={log.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 px-4 font-mono text-xs text-slate-500">{idx + 1}</td>
                           <td className="py-2.5 px-4 font-mono text-xs text-slate-500 whitespace-nowrap">
                             {new Date(log.timestamp).toLocaleString()}
                           </td>

@@ -17,7 +17,6 @@ import {
   Layers,
   LayoutDashboard,
   LogOut,
-  Menu,
   School,
   SlidersHorizontal,
   UserCheck,
@@ -50,6 +49,8 @@ import type {
   Subject,
   SubjectTeacherAssignment,
   TeacherInvitation,
+  TimetableConfig,
+  TimetableRecord,
 } from '../types/smartreport';
 import {
   buildRoleOrderedMenu,
@@ -69,7 +70,9 @@ import {
   getEffectiveTeacherAssignments,
   makeSubjectAssignmentId,
   syncClassMasterMembership,
+  validateClassMasterAssignment,
 } from '../utils/academicStructure';
+import { revalidateTimetablesAfterAcademicChange } from '../utils/timetableEngine';
 import { isSafeDataImageUrl, makeUniqueId } from '../utils/security';
 import {
   AcademicConfigPanel,
@@ -95,7 +98,14 @@ import {
   ReportsAnalyticsPanel,
 } from './school/OperationsAndProfilePanels';
 import { StudentAcademicHistoryPanel } from './school/StudentAcademicHistoryPanel';
+import { TimetableManagementPanel, type TimetableAccessMode } from './school/TimetableManagementPanel';
 import { PWAInstallButton } from './PWAInstallButton';
+import { AppHeader } from './AppHeader';
+import {
+  buildTargetedNotification,
+  countUnreadNotificationsForMember,
+  isNotificationVisibleToMember,
+} from '../utils/notifications';
 import { auth } from '../lib/firebase';
 import { publishPublicInvitation, revokePublicInvitation } from '../lib/dataService';
 
@@ -104,10 +114,13 @@ const SECTION_ICONS: Record<SchoolNavSectionId, React.ReactNode> = {
   school_profile: <School className="w-4 h-4" />,
   sessions: <Calendar className="w-4 h-4" />,
   departments: <Layers className="w-4 h-4" />,
+  subjects: <BookOpen className="w-4 h-4" />,
   classes: <BookOpen className="w-4 h-4" />,
+  class_subjects: <ClipboardCheck className="w-4 h-4" />,
   teachers: <Users className="w-4 h-4" />,
   students: <GraduationCap className="w-4 h-4" />,
   academics: <SlidersHorizontal className="w-4 h-4" />,
+  timetable: <CalendarClock className="w-4 h-4" />,
   exam_schedule: <CalendarClock className="w-4 h-4" />,
   monitoring: <Activity className="w-4 h-4" />,
   assessments: <FileSpreadsheet className="w-4 h-4" />,
@@ -130,6 +143,8 @@ export function SchoolWorkspace({
   platformSettings,
   canReturnToOwner,
   activeTestRole,
+  activeSection,
+  onNavigateSection,
   onSwitchTestRole,
   onMutateDataset,
   onBackToOwner,
@@ -140,6 +155,8 @@ export function SchoolWorkspace({
   platformSettings: PlatformSettings;
   canReturnToOwner: boolean;
   activeTestRole?: 'platform_owner' | 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher';
+  activeSection?: SchoolNavSectionId;
+  onNavigateSection?: (sec: SchoolNavSectionId) => void;
   onSwitchTestRole?: (role: 'platform_owner' | 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher') => void;
   onMutateDataset: (
     next: SchoolDataset,
@@ -150,7 +167,12 @@ export function SchoolWorkspace({
   onBackToOwner?: () => void;
   onSignOut: () => void;
 }) {
-  const [section, setSection] = useState<SchoolNavSectionId>('overview');
+  const [localSection, setLocalSection] = useState<SchoolNavSectionId>('overview');
+  const section = activeSection ?? localSection;
+  const setSection = (next: SchoolNavSectionId) => {
+    setLocalSection(next);
+    onNavigateSection?.(next);
+  };
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [historyStudentId, setHistoryStudentId] = useState<string>('all');
 
@@ -178,21 +200,23 @@ export function SchoolWorkspace({
   const principalDisplayName =
     activeSignature?.principalName || principalMember?.displayName || 'School Principal';
 
-  // Role-scoped notifications visible to current member
-  const visibleNotifications = useMemo(() => {
-    const memberRoles = new Set<string>(currentMember.roleTemplates);
-    if (memberRoles.has('school_admin')) memberRoles.add('principal');
-    return dataset.notifications.filter((n) => {
-      if (canReturnToOwner) return true;
-      if (n.targetUid && n.targetUid === currentMember.uid) return true;
-      if (n.targetRoles.includes('all')) return true;
-      return n.targetRoles.some((r) => memberRoles.has(r));
-    });
-  }, [dataset.notifications, currentMember, canReturnToOwner]);
+  // Role-scoped & sender-excluded notifications visible to current member
+  const visibleNotifications = useMemo(
+    () =>
+      dataset.notifications.filter((n) =>
+        isNotificationVisibleToMember(n, currentMember, {
+          allowOwnerAudit: canReturnToOwner && !activeTestRole,
+        })
+      ),
+    [dataset.notifications, currentMember, canReturnToOwner, activeTestRole]
+  );
 
   const unreadNotifications = useMemo(
-    () => visibleNotifications.filter((n) => !n.readByUids.includes(currentMember.uid)).length,
-    [visibleNotifications, currentMember.uid]
+    () =>
+      countUnreadNotificationsForMember(dataset.notifications, currentMember, {
+        allowOwnerAudit: canReturnToOwner && !activeTestRole,
+      }),
+    [dataset.notifications, currentMember, canReturnToOwner, activeTestRole]
   );
 
   // Exact role-ordered navigation menu (supports multi-responsibility accounts)
@@ -231,7 +255,7 @@ export function SchoolWorkspace({
     targetId,
     ...(previousValue !== undefined ? { previousValue } : {}),
     ...(newValue !== undefined ? { newValue } : {}),
-    reason,
+    ...(reason !== undefined ? { reason } : {}),
     timestamp: new Date().toISOString(),
   });
 
@@ -241,21 +265,26 @@ export function SchoolWorkspace({
     category: AppNotification['category'],
     targetRoles: NotificationTargetRole[],
     targetSection?: SchoolNavSectionId,
-    targetUid?: string
-  ): AppNotification => ({
-    id: makeUniqueId('ntf'),
-    schoolId: dataset.school.id,
-    title,
-    message,
-    category,
-    targetRoles,
-    targetUid,
-    targetSection,
-    readByUids: [],
-    createdByUid: currentMember.uid,
-    createdByName: currentMember.displayName,
-    createdAt: new Date().toISOString(),
-  });
+    targetUid?: string,
+    targetUids?: string[],
+    recordType?: string,
+    recordId?: string
+  ): AppNotification =>
+    buildTargetedNotification({
+      id: makeUniqueId('ntf'),
+      schoolId: dataset.school.id,
+      title,
+      message,
+      category,
+      targetRoles,
+      targetUid,
+      targetUids,
+      targetSection,
+      recordType,
+      recordId,
+      actorUid: currentMember.uid,
+      actorName: currentMember.displayName,
+    });
 
   const upsertById = <T extends { id: string }>(list: T[], item: T): T[] => {
     const idx = list.findIndex((x) => x.id === item.id);
@@ -516,12 +545,22 @@ export function SchoolWorkspace({
       classId,
       `${rows.length} student results approved${ovrCount ? ` (${ovrCount} remark overrides)` : ''}`
     );
+    const examOfficerUids = dataset.members
+      .filter((m) => m.status === 'Active' && m.roleTemplates.includes('exam_officer'))
+      .map((m) => m.uid);
+    const approveTargets = Array.from(
+      new Set([...examOfficerUids, ...(cls?.classMasterUid ? [cls.classMasterUid] : [])])
+    );
     const ntf = makeNotification(
       'Class Results Approved — Generate Report Cards',
       `Principal ${principalDisplayName} approved ${rows.length} verified result(s) for ${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class'}. Exam Officer may now generate and publish report cards.`,
       'result_approval',
       ['exam_officer', 'class_master'],
-      'report_cards'
+      'report_cards',
+      undefined,
+      approveTargets.length > 0 ? approveTargets : undefined,
+      'class',
+      classId
     );
     onMutateDataset(
       {
@@ -909,6 +948,18 @@ export function SchoolWorkspace({
 
   const handleSaveClass = (cls: SchoolClass, previous?: SchoolClass) => {
     const prevRecord = previous ?? dataset.classes.find((c) => c.id === cls.id);
+    if (cls.classMasterUid && cls.classMasterUid !== prevRecord?.classMasterUid) {
+      const check = validateClassMasterAssignment({
+        classes: dataset.classes,
+        members: dataset.members,
+        classId: cls.id,
+        teacherUid: cls.classMasterUid,
+      });
+      if (!check.allowed) {
+        console.warn('[SmartReport] Blocked duplicate Class Master assignment:', check.reason);
+        return;
+      }
+    }
     const now = new Date().toISOString();
     const { nextMembers, changedMembers } = syncClassMasterMembership(
       dataset.members,
@@ -961,19 +1012,176 @@ export function SchoolWorkspace({
     );
   };
 
+  const applyRevalidation = (
+    nextDatasetBase: SchoolDataset,
+    reason: string,
+    extraOps: Array<{ sub: string; doc: { id?: string; uid?: string } }>
+  ) => {
+    const canWriteTimetable =
+      activeTestRole === 'principal' ||
+      hasPermission(perms, 'manage_timetable') ||
+      hasPermission(perms, 'manage_school_profile') ||
+      currentMember.roleTemplates.includes('principal');
+    if (!canWriteTimetable) {
+      return { nextDataset: nextDatasetBase, ops: extraOps };
+    }
+    const { changedTimetables, impactedCount, totalNewErrors } =
+      revalidateTimetablesAfterAcademicChange(nextDatasetBase, reason);
+    let nextTimetables = nextDatasetBase.timetables;
+    let nextNotifications = nextDatasetBase.notifications;
+    const ops = [...extraOps];
+    if (impactedCount > 0) {
+      for (const tt of changedTimetables) {
+        nextTimetables = upsertById(nextTimetables, tt);
+        ops.push({ sub: 'timetables', doc: tt });
+      }
+      if (totalNewErrors > 0) {
+        const ntf = makeNotification(
+          'Timetable Needs Revalidation',
+          `${reason}. ${impactedCount} timetable(s) flagged with ${totalNewErrors} conflict(s). Published versions remain live until replaced.`,
+          'system',
+          ['principal'],
+          'timetable'
+        );
+        nextNotifications = [ntf, ...nextNotifications];
+        ops.push({ sub: 'notifications', doc: ntf });
+      }
+    }
+    return {
+      nextDataset: {
+        ...nextDatasetBase,
+        timetables: nextTimetables,
+        notifications: nextNotifications,
+      },
+      ops,
+    };
+  };
+
+  const handleSaveTimetableConfig = (config: TimetableConfig, isNew: boolean) => {
+    const aud = makeAudit(
+      isNew ? 'Created Timetable Configuration' : 'Updated Timetable Configuration',
+      'timetable_config',
+      config.id,
+      `${config.name} (${config.workingDays.length} day(s), ${config.teachingPeriodsPerDay} periods/day)`
+    );
+    const nextDatasetBase: SchoolDataset = {
+      ...dataset,
+      timetableConfigs: upsertById(dataset.timetableConfigs, config),
+      auditLogs: [aud, ...dataset.auditLogs],
+    };
+    const { nextDataset, ops } = applyRevalidation(
+      nextDatasetBase,
+      'Timetable configuration updated',
+      [{ sub: 'timetable_configs', doc: config }, { sub: 'audit_logs', doc: aud }]
+    );
+    onMutateDataset(nextDataset, ops);
+  };
+
+  const handleSaveTimetableRecord = (
+    record: TimetableRecord,
+    actionLabel: string,
+    detail?: string,
+    notifyRoles?: NotificationTargetRole[]
+  ) => {
+    const aud = makeAudit(actionLabel, 'timetable', record.id, detail ?? record.title);
+    const ops: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [
+      { sub: 'timetables', doc: record },
+      { sub: 'audit_logs', doc: aud },
+    ];
+    let nextNotifications = dataset.notifications;
+    if (notifyRoles && notifyRoles.length > 0) {
+      const ntf = makeNotification(
+        actionLabel,
+        detail ?? record.title,
+        'system',
+        notifyRoles,
+        'timetable',
+        undefined,
+        undefined,
+        'timetable',
+        record.id
+      );
+      nextNotifications = [ntf, ...nextNotifications];
+      ops.push({ sub: 'notifications', doc: ntf });
+    }
+    onMutateDataset(
+      {
+        ...dataset,
+        timetables: upsertById(dataset.timetables, record),
+        notifications: nextNotifications,
+        auditLogs: [aud, ...dataset.auditLogs],
+      },
+      ops
+    );
+  };
+
+  const handlePublishTimetable = (
+    published: TimetableRecord,
+    supersededPrev?: TimetableRecord
+  ) => {
+    const aud = makeAudit(
+      supersededPrev ? 'Replaced Published Timetable' : 'Published Timetable',
+      'timetable',
+      published.id,
+      supersededPrev
+        ? `${published.title} replaced v${supersededPrev.versionNumber}`
+        : published.title,
+      supersededPrev ? `v${supersededPrev.versionNumber} (Published)` : undefined,
+      `v${published.versionNumber} (Published)`
+    );
+    const ntf = makeNotification(
+      'New Timetable Published',
+      `${published.title} is now live. Open Timetable to view your updated schedule.`,
+      'announcement',
+      ['exam_officer', 'class_master', 'subject_teacher'],
+      'timetable',
+      undefined,
+      undefined,
+      'timetable',
+      published.id
+    );
+    let nextTimetables = upsertById(dataset.timetables, published);
+    const ops: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [
+      { sub: 'timetables', doc: published },
+      { sub: 'notifications', doc: ntf },
+      { sub: 'audit_logs', doc: aud },
+    ];
+    if (supersededPrev) {
+      nextTimetables = upsertById(nextTimetables, supersededPrev);
+      ops.push({ sub: 'timetables', doc: supersededPrev });
+    }
+    onMutateDataset(
+      {
+        ...dataset,
+        timetables: nextTimetables,
+        notifications: [ntf, ...dataset.notifications],
+        auditLogs: [aud, ...dataset.auditLogs],
+      },
+      ops
+    );
+  };
+
   const handleSaveClassSubjects = (cls: SchoolClass, previousSubjectIds: string[]) => {
+    const classLabel = formatClassFullLabel(cls.name, cls.arm, cls.departmentCode);
     const aud = makeAudit(
       'Updated Class Subject Configuration',
       'class_subjects',
       cls.id,
-      formatClassFullLabel(cls.name, cls.arm, cls.departmentCode),
+      classLabel,
       `${previousSubjectIds.length} subject(s)`,
       `${cls.subjectIds.length} subject(s)`
     );
-    onMutateDataset(
-      { ...dataset, classes: upsertById(dataset.classes, cls), auditLogs: [aud, ...dataset.auditLogs] },
+    const nextDatasetBase: SchoolDataset = {
+      ...dataset,
+      classes: upsertById(dataset.classes, cls),
+      auditLogs: [aud, ...dataset.auditLogs],
+    };
+    const { nextDataset, ops } = applyRevalidation(
+      nextDatasetBase,
+      `Class Subject Setup changed for ${classLabel}`,
       [{ sub: 'classes', doc: cls }, { sub: 'audit_logs', doc: aud }]
     );
+    onMutateDataset(nextDataset, ops);
   };
 
   const handleAssignSubjectTeacher = ({
@@ -1017,23 +1225,29 @@ export function SchoolWorkspace({
       'New Subject Assignment',
       `${currentMember.displayName} assigned you to teach ${subLabel} for ${classLabel}.`,
       'staff',
-      ['subject_teacher', 'principal'],
-      'classes',
-      teacher.uid
+      [],
+      'assessments',
+      teacher.uid,
+      undefined,
+      'subject_assignment',
+      id
     );
-    onMutateDataset(
-      {
-        ...dataset,
-        subjectAssignments: upsertById(dataset.subjectAssignments, record),
-        notifications: [ntf, ...dataset.notifications],
-        auditLogs: [aud, ...dataset.auditLogs],
-      },
+    const nextDatasetBase: SchoolDataset = {
+      ...dataset,
+      subjectAssignments: upsertById(dataset.subjectAssignments, record),
+      notifications: [ntf, ...dataset.notifications],
+      auditLogs: [aud, ...dataset.auditLogs],
+    };
+    const { nextDataset, ops } = applyRevalidation(
+      nextDatasetBase,
+      `${teacher.displayName} assigned to ${subLabel} (${classLabel})`,
       [
         { sub: 'subject_assignments', doc: record },
         { sub: 'notifications', doc: ntf },
         { sub: 'audit_logs', doc: aud },
       ]
     );
+    onMutateDataset(nextDataset, ops);
   };
 
   const handleRevokeSubjectAssignment = (assignmentId: string, reason: string) => {
@@ -1065,22 +1279,116 @@ export function SchoolWorkspace({
       'Subject Assignment Revoked',
       `${currentMember.displayName} removed your assignment for ${subLabel} (${classLabel}). Historical records remain preserved.`,
       'staff',
-      ['subject_teacher', 'principal'],
-      'classes',
-      existing.teacherUid
+      [],
+      'assessments',
+      existing.teacherUid,
+      undefined,
+      'subject_assignment',
+      assignmentId
     );
-    onMutateDataset(
-      {
-        ...dataset,
-        subjectAssignments: upsertById(dataset.subjectAssignments, updated),
-        notifications: [ntf, ...dataset.notifications],
-        auditLogs: [aud, ...dataset.auditLogs],
-      },
+    const nextDatasetBase: SchoolDataset = {
+      ...dataset,
+      subjectAssignments: upsertById(dataset.subjectAssignments, updated),
+      notifications: [ntf, ...dataset.notifications],
+      auditLogs: [aud, ...dataset.auditLogs],
+    };
+    const { nextDataset, ops } = applyRevalidation(
+      nextDatasetBase,
+      `${existing.teacherName} revoked from ${subLabel} (${classLabel})`,
       [
         { sub: 'subject_assignments', doc: updated },
         { sub: 'notifications', doc: ntf },
         { sub: 'audit_logs', doc: aud },
       ]
+    );
+    onMutateDataset(nextDataset, ops);
+  };
+
+  const handleSaveSubject = (subj: Subject, previous?: Subject) => {
+    const aud = makeAudit(
+      previous ? 'Updated Subject' : 'Created Subject',
+      'subject',
+      subj.id,
+      `${subj.code} | ${subj.name}`,
+      previous ? `${previous.code} | ${previous.name} (${previous.isActive !== false ? 'Active' : 'Inactive'})` : undefined,
+      `${subj.code} | ${subj.name} (${subj.isActive !== false ? 'Active' : 'Inactive'})`
+    );
+    onMutateDataset(
+      { ...dataset, subjects: upsertById(dataset.subjects, subj), auditLogs: [aud, ...dataset.auditLogs] },
+      [{ sub: 'subjects', doc: subj }, { sub: 'audit_logs', doc: aud }]
+    );
+  };
+
+  const handleSaveSubjectsBulk = (incomingSubjects: Subject[]) => {
+    let nextSubjects = [...dataset.subjects];
+    let createdCount = 0;
+    let updatedCount = 0;
+    for (const subj of incomingSubjects) {
+      if (nextSubjects.some((s) => s.id === subj.id)) {
+        updatedCount += 1;
+      } else {
+        createdCount += 1;
+      }
+      nextSubjects = upsertById(nextSubjects, subj);
+    }
+    const aud = makeAudit(
+      createdCount > 0 && updatedCount === 0
+        ? 'Bulk Registered Subjects'
+        : 'Bulk Saved Subjects',
+      'subjects',
+      `${incomingSubjects.length} subjects`,
+      `${createdCount} added, ${updatedCount} updated: ${incomingSubjects.map((s) => s.code).join(', ')}`
+    );
+    onMutateDataset(
+      { ...dataset, subjects: nextSubjects, auditLogs: [aud, ...dataset.auditLogs] },
+      [
+        ...incomingSubjects.map((s) => ({ sub: 'subjects', doc: s })),
+        { sub: 'audit_logs', doc: aud },
+      ]
+    );
+  };
+
+  const handleSaveClassesBulk = (incomingClasses: SchoolClass[]) => {
+    let nextClasses = [...dataset.classes];
+    for (const cls of incomingClasses) {
+      nextClasses = upsertById(nextClasses, cls);
+    }
+    const aud = makeAudit(
+      'Bulk Registered Classes',
+      'classes',
+      `${incomingClasses.length} classes`,
+      incomingClasses.map((c) => c.code || c.name).join(', ')
+    );
+    onMutateDataset(
+      { ...dataset, classes: nextClasses, auditLogs: [aud, ...dataset.auditLogs] },
+      [
+        ...incomingClasses.map((c) => ({ sub: 'classes', doc: c })),
+        { sub: 'audit_logs', doc: aud },
+      ]
+    );
+  };
+
+  const handleToggleClassMasterDelegation = (allowed: boolean) => {
+    const aud = makeAudit(
+      allowed
+        ? 'Enabled Class Master Subject Assignment Delegation'
+        : 'Restricted Subject Assignment to Principal Only',
+      'school',
+      dataset.school.id,
+      allowed ? 'Class Masters may assign approved subjects' : 'Only Principal may assign Subject Teachers'
+    );
+    onMutateDataset(
+      {
+        ...dataset,
+        school: {
+          ...dataset.school,
+          allowClassMasterSubjectAssignment: allowed,
+          updatedAt: aud.timestamp,
+        },
+        auditLogs: [aud, ...dataset.auditLogs],
+      },
+      [{ sub: 'audit_logs', doc: aud }],
+      { allowClassMasterSubjectAssignment: allowed, updatedAt: aud.timestamp }
     );
   };
 
@@ -1277,50 +1585,22 @@ export function SchoolWorkspace({
 
       {/* Main Content */}
       <div className="print-shell-content flex-1 min-w-0 flex flex-col">
-        {/* Frozen Colored Staff Header */}
-        <header className="no-print sticky top-0 z-20 bg-gradient-to-r from-[#0F2A44] to-[#1A3F63] text-white border-b border-blue-950/60 shadow-sm px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileNavOpen(true)}
-              aria-label="Open navigation menu"
-              className="lg:hidden p-1.5 text-white hover:bg-white/10 rounded"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="min-w-0">
-              <p className="text-sm sm:text-base font-bold leading-tight truncate">
-                {currentMember.displayName}
-              </p>
-              <p className="text-[11px] text-blue-200 truncate">
-                {staffDisplayRole} · <span className="font-mono">{currentMember.staffId}</span>
-                {currentMember.isCommonStaff ? ' · Temporary Onboarding' : ''}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              type="button"
-              onClick={() => setSection('notifications')}
-              aria-label="Open notifications"
-              className="relative p-2 rounded-md hover:bg-white/10 text-white"
-            >
-              <Bell className="w-5 h-5" />
-              {unreadNotifications > 0 && (
-                <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-amber-400" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setSection('profile')}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/20 text-xs font-medium text-white"
-            >
-              <UserCheck className="w-3.5 h-3.5" />
-              My Profile
-            </button>
-          </div>
-        </header>
+        {/* Shared Application Header */}
+        <AppHeader
+          brandLogoUrl={dataset.school.logoDataUrl}
+          brandTitle={dataset.school.name}
+          brandSubtitle={`${activeTerm?.name ?? 'No active term'}${activeSession?.name ? ` · ${activeSession.name}` : ''}`}
+          currentModuleTitle={navItems.find((i) => i.id === section)?.label ?? 'Dashboard'}
+          displayName={currentMember.displayName}
+          roleLabel={`${staffDisplayRole} · ${currentMember.staffId}${currentMember.isCommonStaff ? ' · Onboarding' : ''}`}
+          unreadCount={unreadNotifications}
+          badgeText={dataset.school.environment === 'testing' ? 'Test Environment' : undefined}
+          badgeTone="amber"
+          onOpenMobileMenu={() => setMobileNavOpen(true)}
+          onNotificationsClick={() => setSection('notifications')}
+          onProfileClick={() => setSection('profile')}
+          onSignOut={onSignOut}
+        />
 
         <main className="print-main flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
           {/* Test Environment Role Switcher */}
@@ -1577,46 +1857,48 @@ export function SchoolWorkspace({
             />
           )}
 
-          {/* DEPARTMENTS & SUBJECTS (Principal) / SUBJECTS & SUBJECT TEACHERS (Class Master) */}
+          {/* ALL SUBJECT (Principal central register) */}
+          {section === 'subjects' && (
+            <AcademicStructurePanel
+              mode="subjects"
+              dataset={dataset}
+              canManage={hasPermission(perms, 'manage_classes_subjects') || hasPermission(perms, 'manage_departments')}
+              onSaveDepartment={handleSaveDepartment}
+              onDeleteDepartment={handleDeleteDepartment}
+              onSaveArm={handleSaveArm}
+              onSaveSubject={handleSaveSubject}
+              onSaveSubjectsBulk={handleSaveSubjectsBulk}
+              onSaveClassSubjects={handleSaveClassSubjects}
+            />
+          )}
+
+          {/* CLASS SUBJECT SETUP (Principal class-to-subject configuration) */}
+          {section === 'class_subjects' && (
+            <AcademicStructurePanel
+              mode="class_subjects"
+              dataset={dataset}
+              canManage={hasPermission(perms, 'manage_classes_subjects') || hasPermission(perms, 'manage_departments')}
+              onSaveDepartment={handleSaveDepartment}
+              onDeleteDepartment={handleDeleteDepartment}
+              onSaveArm={handleSaveArm}
+              onSaveSubject={handleSaveSubject}
+              onSaveSubjectsBulk={handleSaveSubjectsBulk}
+              onSaveClassSubjects={handleSaveClassSubjects}
+            />
+          )}
+
+          {/* DEPARTMENTS & SUBJECTS (Principal legacy/direct route) / SUBJECTS & SUBJECT TEACHERS (Class Master) */}
           {section === 'departments' && (
             hasPermission(perms, 'manage_departments') || hasPermission(perms, 'manage_classes_subjects') ? (
               <AcademicStructurePanel
+                mode="all"
                 dataset={dataset}
                 canManage={hasPermission(perms, 'manage_departments') || hasPermission(perms, 'manage_classes_subjects')}
                 onSaveDepartment={handleSaveDepartment}
                 onDeleteDepartment={handleDeleteDepartment}
                 onSaveArm={handleSaveArm}
-                onSaveSubject={(subj: Subject, previous?: Subject) => {
-                  const aud = makeAudit(
-                    previous ? 'Updated Subject' : 'Created Subject',
-                    'subject',
-                    subj.id,
-                    `${subj.code} | ${subj.name}`,
-                    previous ? `${previous.code} | ${previous.name} (${previous.isActive !== false ? 'Active' : 'Inactive'})` : undefined,
-                    `${subj.code} | ${subj.name} (${subj.isActive !== false ? 'Active' : 'Inactive'})`
-                  );
-                  onMutateDataset(
-                    { ...dataset, subjects: upsertById(dataset.subjects, subj), auditLogs: [aud, ...dataset.auditLogs] },
-                    [{ sub: 'subjects', doc: subj }, { sub: 'audit_logs', doc: aud }]
-                  );
-                }}
-                onSaveSubjectsBulk={(updatedSubjects: Subject[]) => {
-                  const updatedMap = new Map(updatedSubjects.map((s) => [s.id, s]));
-                  const nextSubjects = dataset.subjects.map((s) => updatedMap.get(s.id) ?? s);
-                  const aud = makeAudit(
-                    'Bulk Categorized Subjects',
-                    'subjects',
-                    `${updatedSubjects.length} subjects`,
-                    updatedSubjects.map((s) => s.code).join(', ')
-                  );
-                  onMutateDataset(
-                    { ...dataset, subjects: nextSubjects, auditLogs: [aud, ...dataset.auditLogs] },
-                    [
-                      ...updatedSubjects.map((s) => ({ sub: 'subjects', doc: s })),
-                      { sub: 'audit_logs', doc: aud },
-                    ]
-                  );
-                }}
+                onSaveSubject={handleSaveSubject}
+                onSaveSubjectsBulk={handleSaveSubjectsBulk}
                 onSaveClassSubjects={handleSaveClassSubjects}
               />
             ) : (
@@ -1630,7 +1912,7 @@ export function SchoolWorkspace({
             )
           )}
 
-          {/* CLASSES & ASSIGNMENTS */}
+          {/* ALL CLASSES (Principal) / MY ASSIGNED CLASS (Class Master) */}
           {section === 'classes' && (
             <ClassesAndSubjectsPanel
               dataset={dataset}
@@ -1638,7 +1920,23 @@ export function SchoolWorkspace({
               canManage={hasPermission(perms, 'manage_classes_subjects')}
               isPrincipalOrOwner={isPrincipalOrOwnerRole}
               isClassMaster={isClassMasterRole}
+              departmentsArmsNode={
+                isPrincipalOrOwnerRole || hasPermission(perms, 'manage_departments') || hasPermission(perms, 'manage_classes_subjects') ? (
+                  <AcademicStructurePanel
+                    mode="departments_arms"
+                    dataset={dataset}
+                    canManage={hasPermission(perms, 'manage_departments') || hasPermission(perms, 'manage_classes_subjects')}
+                    onSaveDepartment={handleSaveDepartment}
+                    onDeleteDepartment={handleDeleteDepartment}
+                    onSaveArm={handleSaveArm}
+                    onSaveSubject={handleSaveSubject}
+                    onSaveSubjectsBulk={handleSaveSubjectsBulk}
+                    onSaveClassSubjects={handleSaveClassSubjects}
+                  />
+                ) : undefined
+              }
               onSaveClass={handleSaveClass}
+              onSaveClassesBulk={handleSaveClassesBulk}
               onRevokeAssignment={isPrincipalOrOwnerRole || hasPermission(perms, 'manage_classes_subjects') ? handleRevokeSubjectAssignment : undefined}
             />
           )}
@@ -1651,6 +1949,9 @@ export function SchoolWorkspace({
               canManageTeachers={hasPermission(perms, 'manage_teachers')}
               canManagePermissions={hasPermission(perms, 'manage_permissions')}
               maintenance={platformSettings.maintenanceModules.teacher_activities}
+              onAssignSubjectTeacher={isPrincipalOrOwnerRole || hasPermission(perms, 'manage_classes_subjects') ? handleAssignSubjectTeacher : undefined}
+              onRevokeSubjectAssignment={isPrincipalOrOwnerRole || hasPermission(perms, 'manage_classes_subjects') ? handleRevokeSubjectAssignment : undefined}
+              onToggleClassMasterDelegation={isPrincipalOrOwnerRole || hasPermission(perms, 'manage_permissions') ? handleToggleClassMasterDelegation : undefined}
               onCreateInvite={(inv: TeacherInvitation) => {
                 const aud = makeAudit('Created Staff Invitation', 'invitation', inv.id, `${inv.teacherName} (${inv.staffId})`);
                 const ntf = makeNotification(
@@ -1692,56 +1993,180 @@ export function SchoolWorkspace({
                   rev ? [{ sub: 'invitations', doc: rev }, { sub: 'audit_logs', doc: aud }] : [{ sub: 'audit_logs', doc: aud }]
                 );
               }}
-              onUpdateMember={(member) => {
+              onUpdateMember={(member, subjectPairs) => {
                 const prev = dataset.members.find((m) => m.uid === member.uid);
+                const now = new Date().toISOString();
+                const uniqueClassMasterIds = Array.from(new Set(member.classMasterClassIds ?? []));
+                if (uniqueClassMasterIds.length > 1) {
+                  console.warn('[SmartReport] Blocked assigning multiple Class Master classes to one teacher.');
+                  return;
+                }
+                const targetClassMasterId = uniqueClassMasterIds[0];
+                if (
+                  targetClassMasterId &&
+                  !(prev?.classMasterClassIds ?? []).includes(targetClassMasterId)
+                ) {
+                  const check = validateClassMasterAssignment({
+                    classes: dataset.classes,
+                    members: dataset.members,
+                    classId: targetClassMasterId,
+                    teacherUid: member.uid,
+                  });
+                  if (!check.allowed) {
+                    console.warn('[SmartReport] Blocked duplicate Class Master assignment:', check.reason);
+                    return;
+                  }
+                }
+
+                // Reconcile subject_assignments atomically when subjectPairs is supplied (multi-subject allowed)
+                // or when switching a member to Unassigned (no roles).
+                let nextSubjectAssignments = dataset.subjectAssignments;
+                const assignmentOps: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [];
+                let nextMember: SchoolMember = {
+                  ...member,
+                  classMasterClassIds: uniqueClassMasterIds,
+                  updatedAt: now,
+                };
+                let assignmentsChanged = false;
+
+                if (subjectPairs !== undefined || member.roleTemplates.length === 0) {
+                  const desiredPairs =
+                    member.roleTemplates.length === 0 ? [] : (subjectPairs ?? []);
+                  const dedupedPairs: Array<{ classId: string; subjectId: string }> = [];
+                  const desiredKeys = new Set<string>();
+                  for (const pair of desiredPairs) {
+                    const key = `${pair.classId}__${pair.subjectId}`;
+                    if (desiredKeys.has(key)) continue;
+                    desiredKeys.add(key);
+                    dedupedPairs.push(pair);
+                  }
+
+                  const updatedById = new Map(dataset.subjectAssignments.map((a) => [a.id, a]));
+                  // Revoke any active assignment for this teacher no longer desired
+                  for (const asg of dataset.subjectAssignments) {
+                    if (asg.teacherUid !== member.uid || !asg.isActive) continue;
+                    const key = `${asg.classId}__${asg.subjectId}`;
+                    if (!desiredKeys.has(key)) {
+                      const revoked: SubjectTeacherAssignment = {
+                        ...asg,
+                        isActive: false,
+                        revokedAt: now,
+                        revokedByUid: currentMember.uid,
+                        revokedByName: currentMember.displayName,
+                        revokedReason:
+                          member.roleTemplates.length === 0
+                            ? 'Cleared when staff role was set to Unassigned'
+                            : 'Updated via Staffs Assignments',
+                        updatedAt: now,
+                      };
+                      updatedById.set(revoked.id, revoked);
+                      assignmentOps.push({ sub: 'subject_assignments', doc: revoked });
+                      assignmentsChanged = true;
+                    }
+                  }
+
+                  // Create or reactivate desired assignments (one teacher can take multiple subjects)
+                  for (const pair of dedupedPairs) {
+                    const id = makeSubjectAssignmentId(pair.classId, pair.subjectId, member.uid);
+                    const existing = updatedById.get(id);
+                    if (!existing || !existing.isActive) {
+                      const record: SubjectTeacherAssignment = {
+                        id,
+                        schoolId: dataset.school.id,
+                        classId: pair.classId,
+                        subjectId: pair.subjectId,
+                        teacherUid: member.uid,
+                        teacherName: member.displayName,
+                        assignedByUid: currentMember.uid,
+                        assignedByName: currentMember.displayName,
+                        isActive: true,
+                        assignedAt: existing?.assignedAt ?? now,
+                        updatedAt: now,
+                      };
+                      updatedById.set(id, record);
+                      assignmentOps.push({ sub: 'subject_assignments', doc: record });
+                      assignmentsChanged = true;
+                    }
+                  }
+
+                  nextSubjectAssignments = [...updatedById.values()];
+                  nextMember = {
+                    ...nextMember,
+                    assignedSubjectAssignments: dedupedPairs,
+                    assignedClassIds: [...new Set(dedupedPairs.map((p) => p.classId))],
+                  };
+                }
+
                 let action = 'Updated Staff Permissions';
-                let detail = `${member.roleLabel} (${member.permissions.length} permissions active)`;
-                if (prev && prev.status !== member.status) {
-                  action = member.status === 'Suspended' ? 'Deactivated Staff Member' : 'Activated Staff Member';
-                  detail = `${member.displayName} (${member.staffId}) -> ${member.status === 'Suspended' ? 'Deactivated' : 'Active'}`;
-                } else if (prev && prev.roleLabel !== member.roleLabel) {
+                let detail = `${nextMember.roleLabel} (${nextMember.permissions.length} permissions active)`;
+                if (prev && prev.status !== nextMember.status) {
+                  action = nextMember.status === 'Suspended' ? 'Deactivated Staff Member' : 'Activated Staff Member';
+                  detail = `${nextMember.displayName} (${nextMember.staffId}) -> ${nextMember.status === 'Suspended' ? 'Deactivated' : 'Active'}`;
+                } else if (prev && prev.roleLabel !== nextMember.roleLabel) {
                   action = 'Changed Staff Role';
-                  detail = `${member.displayName}: ${prev.roleLabel} -> ${member.roleLabel}`;
+                  detail = `${nextMember.displayName}: ${prev.roleLabel} -> ${nextMember.roleLabel}`;
+                } else if (assignmentsChanged) {
+                  action = 'Updated Staff Assignments';
+                  detail = `${nextMember.displayName}: ${nextMember.assignedSubjectAssignments.length} subject(s), ${uniqueClassMasterIds.length} Class Master class(es)`;
                 }
                 const aud = makeAudit(
                   action,
                   'member',
-                  member.staffId,
+                  nextMember.staffId,
                   detail,
                   prev ? `${prev.roleLabel} (${prev.status})` : undefined,
-                  `${member.roleLabel} (${member.status})`
+                  `${nextMember.roleLabel} (${nextMember.status})`
                 );
-                const nextMembers = dataset.members.map((m) => (m.uid === member.uid ? member : m));
-                const nextClassSet = new Set(member.classMasterClassIds ?? []);
+                const nextMembers = dataset.members.map((m) =>
+                  m.uid === nextMember.uid ? nextMember : m
+                );
+                const nextClassSet = new Set(uniqueClassMasterIds);
                 const changedClasses: SchoolClass[] = [];
                 const nextClasses = dataset.classes.map((c) => {
                   const shouldBeMaster = nextClassSet.has(c.id);
-                  const isCurrentlyMaster = c.classMasterUid === member.uid;
+                  const isCurrentlyMaster = c.classMasterUid === nextMember.uid;
                   if (shouldBeMaster && !isCurrentlyMaster) {
-                    const updatedCls: SchoolClass = { ...c, classMasterUid: member.uid, updatedAt: aud.timestamp };
+                    const updatedCls: SchoolClass = {
+                      ...c,
+                      classMasterUid: nextMember.uid,
+                      updatedAt: aud.timestamp,
+                    };
                     changedClasses.push(updatedCls);
                     return updatedCls;
                   }
                   if (!shouldBeMaster && isCurrentlyMaster) {
-                    const updatedCls: SchoolClass = { ...c, classMasterUid: undefined, updatedAt: aud.timestamp };
+                    const updatedCls: SchoolClass = { ...c, updatedAt: aud.timestamp };
+                    delete updatedCls.classMasterUid;
                     changedClasses.push(updatedCls);
                     return updatedCls;
                   }
                   return c;
                 });
-                onMutateDataset(
-                  {
-                    ...dataset,
-                    members: nextMembers,
-                    classes: nextClasses,
-                    auditLogs: [aud, ...dataset.auditLogs],
-                  },
-                  [
-                    { sub: 'members', doc: member },
-                    ...changedClasses.map((c) => ({ sub: 'classes', doc: c })),
-                    { sub: 'audit_logs', doc: aud },
-                  ]
-                );
+                const baseNextDataset: SchoolDataset = {
+                  ...dataset,
+                  members: nextMembers,
+                  classes: nextClasses,
+                  subjectAssignments: nextSubjectAssignments,
+                  auditLogs: [aud, ...dataset.auditLogs],
+                };
+                const baseOps: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [
+                  { sub: 'members', doc: nextMember },
+                  ...changedClasses.map((c) => ({ sub: 'classes', doc: c })),
+                  ...assignmentOps,
+                  { sub: 'audit_logs', doc: aud },
+                ];
+                if ((prev && prev.status !== nextMember.status) || assignmentsChanged) {
+                  const { nextDataset, ops } = applyRevalidation(
+                    baseNextDataset,
+                    assignmentsChanged
+                      ? `${nextMember.displayName} teaching assignments updated`
+                      : `${nextMember.displayName} status changed to ${nextMember.status}`,
+                    baseOps
+                  );
+                  onMutateDataset(nextDataset, ops);
+                } else {
+                  onMutateDataset(baseNextDataset, baseOps);
+                }
               }}
               onDeleteMember={(member) => {
                 const aud = makeAudit('Removed Staff Member', 'member', member.staffId, member.displayName);
@@ -1846,6 +2271,44 @@ export function SchoolWorkspace({
               }}
             />
           )}
+
+          {/* TIMETABLE MANAGEMENT (Principal manage, others strictly read-only) */}
+          {section === 'timetable' && (() => {
+            const isTestingPrincipal = activeTestRole === 'principal';
+            const isOwnerOversightOnly =
+              ((canReturnToOwner && !activeTestRole) || activeTestRole === 'platform_owner') &&
+              !currentMember.roleTemplates.includes('principal') &&
+              !isTestingPrincipal;
+            const isPrincipalManager =
+              isTestingPrincipal ||
+              (!isOwnerOversightOnly &&
+                (hasPermission(perms, 'manage_timetable') ||
+                  hasPermission(perms, 'manage_school_profile') ||
+                  currentMember.roleTemplates.includes('principal')));
+            const accessMode: TimetableAccessMode = isPrincipalManager
+              ? 'manage'
+              : isOwnerOversightOnly
+              ? 'oversight'
+              : activeTestRole === 'exam_officer' || currentMember.roleTemplates.includes('exam_officer')
+              ? 'exam_officer'
+              : activeTestRole === 'class_master' || currentMember.roleTemplates.includes('class_master')
+              ? 'class_master'
+              : 'subject_teacher';
+            const isDualSubjectTeacher =
+              currentMember.roleTemplates.includes('subject_teacher') ||
+              activeTeacherAssignments.length > 0;
+            return (
+              <TimetableManagementPanel
+                dataset={dataset}
+                currentMember={currentMember}
+                accessMode={accessMode}
+                isDualSubjectTeacher={isDualSubjectTeacher}
+                onSaveConfig={handleSaveTimetableConfig}
+                onSaveTimetable={handleSaveTimetableRecord}
+                onPublishTimetable={handlePublishTimetable}
+              />
+            );
+          })()}
 
           {/* EXAMINATION SCHEDULE */}
           {section === 'exam_schedule' && (

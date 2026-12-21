@@ -85,6 +85,10 @@ test('buildRoleOrderedMenu returns exact role-ordered menus and merges multi-rol
   );
   assert.equal(principalMenu[0].label, 'Dashboard');
   assert.equal(principalMenu[principalMenu.length - 1].label, 'My Profile');
+  assert.equal(principalMenu.some((m) => m.id === 'subjects' && m.label === 'All Subject'), true);
+  assert.equal(principalMenu.some((m) => m.id === 'classes' && m.label === 'All Classes'), true);
+  assert.equal(principalMenu.some((m) => m.id === 'class_subjects' && m.label === 'Class Subject Setup'), true);
+  assert.equal(principalMenu.some((m) => m.id === 'teachers' && m.label === 'Staffs'), true);
   assert.equal(principalMenu.some((m) => m.id === 'approvals'), true);
   assert.equal(principalMenu.some((m) => m.id === 'verification'), false);
   assert.equal(principalMenu.some((m) => m.id === 'signature'), false);
@@ -229,3 +233,41 @@ test('canToggleMemberStatus and canRemoveSchoolMember protect self and sole appr
   assert.equal(canToggleMemberStatus('t-1', registrant, all, false).allowed, false);
   assert.equal(canRemoveSchoolMember('t-1', registrant, all, false).allowed, false);
 });
+
+test('zero-role staff resolve as Unassigned and clearing role removes permissions and assignments', () => {
+  const unassigned = makeMember({
+    uid: 'u-unassigned',
+    staffId: 'KMG-STF-099',
+    roleLabel: 'Unassigned',
+    roleTemplates: [],
+    permissions: [],
+    assignedClassIds: [],
+    assignedSubjectAssignments: [],
+    classMasterClassIds: [],
+  });
+
+  assert.equal(formatRoleTemplatesLabel([]), 'Unassigned');
+  assert.equal(resolveRolePresetKey(unassigned), 'unassigned');
+  assert.equal(resolveStaffDisplayRole(unassigned), 'Unassigned');
+  assert.equal(
+    resolveStaffDisplayRole({ roleLabel: '', roleTemplates: [], permissions: [] }),
+    'Unassigned'
+  );
+
+  const assignedTeacher = makeMember({
+    uid: 'u-assigned',
+    assignedClassIds: ['cls-1'],
+    assignedSubjectAssignments: [{ classId: 'cls-1', subjectId: 'sub-1' }],
+    classMasterClassIds: ['cls-1'],
+  });
+  const cleared = applyRolePresetToMember(assignedTeacher, 'unassigned', '2026-03-01T00:00:00Z');
+  assert.deepEqual(cleared.roleTemplates, []);
+  assert.deepEqual(cleared.permissions, []);
+  assert.equal(cleared.roleLabel, 'Unassigned');
+  assert.deepEqual(cleared.assignedClassIds, []);
+  assert.deepEqual(cleared.assignedSubjectAssignments, []);
+  assert.deepEqual(cleared.classMasterClassIds, []);
+  assert.equal(cleared.isApprovedPrincipal, false);
+  assert.equal(resolveRolePresetKey(cleared), 'unassigned');
+});
+

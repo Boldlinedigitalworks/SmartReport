@@ -33,6 +33,7 @@ import { downloadBatchReportCardsPdf } from '../../utils/pdfReportCard';
 import { makeUniqueId } from '../../utils/security';
 import { MaintenanceNotice, StatusText } from '../StatusText';
 import { BatchReportCardsView, ReportCardSheet } from '../ReportCardSheet';
+import { ActionNotice } from '../ActionNotice';
 
 export function ScoreEntryPanel({
   dataset,
@@ -247,16 +248,8 @@ export function ScoreEntryPanel({
       {maintenance?.underMaintenance && (
         <MaintenanceNotice moduleLabel="CA and Examination Entry" reason={maintenance.reason} />
       )}
-      {error && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded text-sm text-red-800">
-          {error}
-        </div>
-      )}
-      {feedback && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-sm text-emerald-900">
-          {feedback}
-        </div>
-      )}
+      <ActionNotice message={error} kind="error" duration="6s" onDismiss={() => setError('')} />
+      <ActionNotice message={feedback} kind="success" duration="4s" onDismiss={() => setFeedback('')} />
 
       {authorizedClasses.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-600">
@@ -570,6 +563,7 @@ export function ClassResultsApprovalPanel({
     return (
       <ReportCardSheet
         card={previewCard}
+        subjectsCatalog={dataset.subjects}
         canPrintDownload={canPrintDownload}
         onClose={() => setPreviewCard(null)}
       />
@@ -599,11 +593,7 @@ export function ClassResultsApprovalPanel({
       {publicationMaintenance?.underMaintenance && (
         <MaintenanceNotice moduleLabel="Report-Card Publication" reason={publicationMaintenance.reason} />
       )}
-      {feedback && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-sm text-emerald-900">
-          {feedback}
-        </div>
-      )}
+      <ActionNotice message={feedback} kind="success" duration="4s" onDismiss={() => setFeedback('')} />
 
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -922,6 +912,7 @@ export function ReportCardsAndHistoryPanel({
     return (
       <BatchReportCardsView
         cards={batchCards.cards}
+        subjectsCatalog={dataset.subjects}
         batchLabel={batchCards.label}
         onClose={() => setBatchCards(null)}
       />
@@ -932,6 +923,7 @@ export function ReportCardsAndHistoryPanel({
     return (
       <ReportCardSheet
         card={selectedCard}
+        subjectsCatalog={dataset.subjects}
         canPrintDownload={canPrintDownload}
         onClose={() => setSelectedCard(null)}
       />
@@ -1000,11 +992,7 @@ export function ReportCardsAndHistoryPanel({
       {publicationMaintenance?.underMaintenance && (
         <MaintenanceNotice moduleLabel="Report-Card Publication" reason={publicationMaintenance.reason} />
       )}
-      {actionMsg && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-sm text-emerald-900">
-          {actionMsg}
-        </div>
-      )}
+      <ActionNotice message={actionMsg} kind="success" duration="4s" onDismiss={() => setActionMsg('')} />
 
       {/* Exam Officer Generate & Publish Lifecycle Controls (strictly hidden for Principal/Class Master/Subject Teacher) */}
       {(canGenerate || canPublish) && (readyToGenerateClasses.length > 0 || generatedUnpublished.length > 0) && (
@@ -1094,7 +1082,7 @@ export function ReportCardsAndHistoryPanel({
                         : pickedClasses.length === 1
                         ? `${pickedClasses[0]}_Selected_${picked.length}`
                         : `Selected_${picked.length}_Students`;
-                    downloadBatchReportCardsPdf(picked, label);
+                    downloadBatchReportCardsPdf(picked, label, dataset.subjects);
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded hover:bg-slate-800"
                 >
@@ -1118,7 +1106,7 @@ export function ReportCardsAndHistoryPanel({
             </button>
             <button
               type="button"
-              onClick={() => downloadBatchReportCardsPdf(approvedFiltered, batchLabel)}
+              onClick={() => downloadBatchReportCardsPdf(approvedFiltered, batchLabel, dataset.subjects)}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1457,16 +1445,8 @@ export function CorrectionsPanel({
         </div>
       </div>
 
-      {error && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded text-sm text-red-800">
-          {error}
-        </div>
-      )}
-      {feedback && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-sm text-emerald-900">
-          {feedback}
-        </div>
-      )}
+      <ActionNotice message={error} kind="error" duration="6s" onDismiss={() => setError('')} />
+      <ActionNotice message={feedback} kind="success" duration="4s" onDismiss={() => setFeedback('')} />
 
       {/* Teacher Correction Request Form with Cascading Finders */}
       <form onSubmit={handleRequest} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
@@ -1720,6 +1700,7 @@ export function CorrectionsPanel({
         <table className="w-full text-sm">
           <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600 uppercase">
             <tr>
+              <th className="py-3 px-3 w-12">S/N</th>
               <th className="py-3 px-4">STUDENT / CLASS / SUBJECT</th>
               <th className="py-3 px-4">SCORE CHANGE</th>
               <th className="py-3 px-4">REASON &amp; NOTES</th>
@@ -1730,12 +1711,12 @@ export function CorrectionsPanel({
           <tbody className="divide-y divide-slate-200">
             {filteredCorrections.length === 0 ? (
               <tr>
-                <td colSpan={5} className="py-8 text-center text-slate-500">
+                <td colSpan={6} className="py-8 text-center text-slate-500">
                   No correction requests match the current filter.
                 </td>
               </tr>
             ) : (
-              filteredCorrections.map((c) => {
+              filteredCorrections.map((c, idx) => {
                 const normalized = normalizeCorrectionStatus(c.status);
                 const canOfficerAct =
                   canHandleCorrections && canPerformCorrectionStep(c.status, 'exam_officer_correct');
@@ -1747,6 +1728,7 @@ export function CorrectionsPanel({
 
                 return (
                   <tr key={c.id} className="align-top hover:bg-slate-50">
+                    <td className="py-3 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
                     <td className="py-3 px-4">
                       <p className="font-medium text-slate-950">{c.studentName}</p>
                       <p className="text-xs font-mono text-slate-500">
@@ -1962,6 +1944,7 @@ export function MonitoringPanel({
         <table className="w-full text-sm border-collapse">
           <thead className="bg-slate-50 border-y border-slate-200 text-left text-xs uppercase tracking-wide text-slate-600">
             <tr>
+              <th className="py-2.5 px-3 w-12">S/N</th>
               <th className="py-2.5 px-3">Class</th>
               <th className="py-2.5 px-3">Subject</th>
               <th className="py-2.5 px-3">Subject Teacher</th>
@@ -1973,8 +1956,9 @@ export function MonitoringPanel({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {rows.map((r) => (
+            {rows.map((r, idx) => (
               <tr key={r.key} className="hover:bg-slate-50/70">
+                <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
                 <td className="py-2.5 px-3 font-medium text-[#0F2A44]">{r.className}</td>
                 <td className="py-2.5 px-3 text-slate-800">{r.subjectLabel}</td>
                 <td className="py-2.5 px-3 text-slate-600">{r.teacherName}</td>
@@ -1991,7 +1975,7 @@ export function MonitoringPanel({
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={8} className="py-8 text-center text-slate-500">
+                <td colSpan={9} className="py-8 text-center text-slate-500">
                   No class-subject mappings found yet.
                 </td>
               </tr>

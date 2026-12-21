@@ -32,6 +32,7 @@ export const ALL_PERMISSIONS: { key: SchoolPermission; label: string; group: str
   { key: 'handle_corrections', label: 'Review & correct score requests (Exam Officer)', group: 'Workflow' },
   { key: 'authorize_corrections', label: 'Accept or reject Exam Officer corrections (Principal)', group: 'Workflow' },
   { key: 'manage_exam_schedule', label: 'Manage examination schedule', group: 'Workflow' },
+  { key: 'manage_timetable', label: 'Configure, generate, approve & publish timetables (Principal)', group: 'Administration' },
   { key: 'view_reports_analytics', label: 'View reports & analytics', group: 'Oversight' },
   { key: 'override_remarks', label: 'Override auto-generated remarks (audited)', group: 'Workflow' },
   { key: 'view_teacher_activity', label: 'View CA & exam monitoring', group: 'Oversight' },
@@ -53,6 +54,7 @@ const PRINCIPAL_PERMISSIONS: SchoolPermission[] = [
   'manage_sessions_terms',
   'manage_departments',
   'manage_classes_subjects',
+  'manage_timetable',
   'manage_teachers',
   'manage_permissions',
   'configure_academics',
@@ -221,10 +223,13 @@ export type SchoolNavSectionId =
   | 'school_profile'
   | 'sessions'
   | 'departments'
+  | 'subjects'
   | 'classes'
+  | 'class_subjects'
   | 'teachers'
   | 'students'
   | 'academics'
+  | 'timetable'
   | 'exam_schedule'
   | 'monitoring'
   | 'assessments'
@@ -280,11 +285,13 @@ export function buildRoleOrderedMenu(
   if (hasPrincipal) {
     push('school_profile', 'School Configuration');
     push('sessions', 'Academic Sessions');
+    push('subjects', 'All Subject');
+    push('classes', 'All Classes');
+    push('class_subjects', 'Class Subject Setup');
     push('teachers', 'Staffs');
     push('students', 'Students');
-    push('departments', 'Departments & Subjects');
     push('academics', 'CA & EXAM Settings');
-    push('classes', 'Classes & Assignments');
+    push('timetable', 'Timetable Management');
     push('exam_schedule', 'Examination Schedule');
     if (hasExamOfficer) {
       push('monitoring', 'CA & Exam Monitoring');
@@ -312,6 +319,7 @@ export function buildRoleOrderedMenu(
     if (hasClassMaster) {
       push('departments', 'Subjects & Subject Teachers');
     }
+    push('timetable', 'School Timetables');
     push('exam_schedule', 'Examination Schedule');
     push('monitoring', 'CA & Exam Monitoring');
     push('verification', 'Result Verification');
@@ -338,6 +346,7 @@ export function buildRoleOrderedMenu(
     push('classes', 'My Assigned Class');
     push('students', 'Students');
     push('departments', 'Subjects & Subject Teachers');
+    push('timetable', hasSubjectTeacher ? 'Class & My Timetable' : 'Class Timetable');
     push('monitoring', 'CA & Exam Monitoring');
     push('approvals', 'Class Result Review');
     if (hasSubjectTeacher) {
@@ -355,6 +364,7 @@ export function buildRoleOrderedMenu(
   // Subject Teacher (default school role)
   push('classes', 'My Subjects & Classes');
   push('students', 'Students');
+  push('timetable', 'My Timetable');
   push('assessments', 'CA & Exam Entry');
   push('my_submissions', 'My Result Submissions');
   push('corrections', 'Corrections');
@@ -403,7 +413,8 @@ export type StaffRolePresetKey =
   | 'exam_officer_class_master_teacher'
   | 'class_master'
   | 'class_master_teacher'
-  | 'subject_teacher';
+  | 'subject_teacher'
+  | 'unassigned';
 
 export const STAFF_ROLE_PRESET_OPTIONS: { key: StaffRolePresetKey; label: string }[] = [
   { key: 'principal', label: 'Principal' },
@@ -416,6 +427,11 @@ export const STAFF_ROLE_PRESET_OPTIONS: { key: StaffRolePresetKey; label: string
   { key: 'subject_teacher', label: 'Subject Teacher' },
 ];
 
+export const STAFF_ROLE_ASSIGN_OPTIONS: { key: StaffRolePresetKey; label: string }[] = [
+  { key: 'unassigned', label: 'Unassigned (No Role)' },
+  ...STAFF_ROLE_PRESET_OPTIONS,
+];
+
 export const ROLE_PRESET_TEMPLATES: Record<StaffRolePresetKey, RoleTemplate[]> = {
   principal: ['principal'],
   exam_officer: ['exam_officer'],
@@ -425,6 +441,7 @@ export const ROLE_PRESET_TEMPLATES: Record<StaffRolePresetKey, RoleTemplate[]> =
   class_master: ['class_master'],
   class_master_teacher: ['class_master', 'subject_teacher'],
   subject_teacher: ['subject_teacher'],
+  unassigned: [],
 };
 
 const ROLE_ORDER: Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>[] = [
@@ -457,7 +474,7 @@ export function mergeRoleTemplatesPermissions(templates: RoleTemplate[]): School
 
 export function formatRoleTemplatesLabel(templates: RoleTemplate[]): string {
   const cleaned = sortAndDedupeRoleTemplates(templates);
-  if (cleaned.length === 0) return 'Subject Teacher';
+  if (cleaned.length === 0) return 'Unassigned';
   if (cleaned.length === 1) return ROLE_TEMPLATE_LABELS[cleaned[0]];
   if (cleaned.length === 2) {
     return `${ROLE_TEMPLATE_LABELS[cleaned[0]]} & ${ROLE_TEMPLATE_LABELS[cleaned[1]]}`;
@@ -479,6 +496,9 @@ export function resolveStaffDisplayRole(
   if (cleaned && !/system owner/i.test(cleaned) && !/platform owner/i.test(cleaned)) {
     return cleaned;
   }
+  if ((member?.roleTemplates?.length ?? 0) === 0 && (member?.permissions?.length ?? 0) === 0) {
+    return 'Unassigned';
+  }
   const primary = resolvePrimaryRoleTemplate(member?.roleTemplates, member?.permissions);
   return ROLE_TEMPLATE_LABELS[primary];
 }
@@ -487,6 +507,8 @@ export function resolveRolePresetKey(
   member: Pick<SchoolMember, 'roleTemplates' | 'permissions'>
 ): StaffRolePresetKey {
   const tpls = member.roleTemplates ?? [];
+  const perms = member.permissions ?? [];
+  if (tpls.length === 0 && perms.length === 0) return 'unassigned';
   if (tpls.includes('principal') || tpls.includes('school_admin')) return 'principal';
   const hasExam = tpls.includes('exam_officer');
   const hasMaster = tpls.includes('class_master');
@@ -498,7 +520,7 @@ export function resolveRolePresetKey(
   if (hasMaster && hasTeacher) return 'class_master_teacher';
   if (hasMaster) return 'class_master';
   if (hasTeacher) return 'subject_teacher';
-  const fallback = resolvePrimaryRoleTemplate(tpls, member.permissions);
+  const fallback = resolvePrimaryRoleTemplate(tpls, perms);
   return fallback;
 }
 
@@ -564,14 +586,25 @@ export function applyCustomRoleTemplatesToMember(
   nowIso: string = new Date().toISOString()
 ): SchoolMember {
   const sorted = sortAndDedupeRoleTemplates(templates);
-  const effective: Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>[] =
-    sorted.length > 0 ? sorted : ['subject_teacher'];
-  const includesPrincipal = effective.includes('principal');
+  if (sorted.length === 0) {
+    return {
+      ...member,
+      roleTemplates: [],
+      roleLabel: 'Unassigned',
+      permissions: [],
+      isApprovedPrincipal: false,
+      assignedClassIds: [],
+      assignedSubjectAssignments: [],
+      classMasterClassIds: [],
+      updatedAt: nowIso,
+    };
+  }
+  const includesPrincipal = sorted.includes('principal');
   return {
     ...member,
-    roleTemplates: effective,
-    roleLabel: formatRoleTemplatesLabel(effective),
-    permissions: mergeRoleTemplatesPermissions(effective),
+    roleTemplates: sorted,
+    roleLabel: formatRoleTemplatesLabel(sorted),
+    permissions: mergeRoleTemplatesPermissions(sorted),
     isApprovedPrincipal: includesPrincipal,
     isInitialRegistrant: includesPrincipal ? false : member.isInitialRegistrant,
     updatedAt: nowIso,

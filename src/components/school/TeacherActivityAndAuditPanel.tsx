@@ -115,6 +115,7 @@ export function TeacherActivityPanel({ dataset }: { dataset: SchoolDataset }) {
         <table className="w-full text-sm">
           <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
             <tr>
+              <th className="py-3 px-3 w-12">S/N</th>
               <th className="py-3 px-4">Teacher</th>
               <th className="py-3 px-3 text-right">Subjects</th>
               <th className="py-3 px-3 text-right">Students</th>
@@ -129,8 +130,9 @@ export function TeacherActivityPanel({ dataset }: { dataset: SchoolDataset }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
-            {stats.map((s) => (
+            {stats.map((s, idx) => (
               <tr key={s.uid} className="hover:bg-slate-50">
+                <td className="py-3 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
                 <td className="py-3 px-4">
                   <p className="font-medium text-slate-900">{s.name}</p>
                   <p className="text-xs font-mono text-slate-500">{s.staffId}</p>
@@ -192,6 +194,7 @@ export function SchoolAuditLogsPanel({ dataset }: { dataset: SchoolDataset }) {
         <table className="w-full text-sm">
           <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
             <tr>
+              <th className="py-3 px-3 w-12">S/N</th>
               <th className="py-3 px-4">Date &amp; Time</th>
               <th className="py-3 px-4">User</th>
               <th className="py-3 px-4">Action</th>
@@ -202,13 +205,14 @@ export function SchoolAuditLogsPanel({ dataset }: { dataset: SchoolDataset }) {
           <tbody className="divide-y divide-slate-200">
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={5} className="py-8 text-center text-slate-500">
+                <td colSpan={6} className="py-8 text-center text-slate-500">
                   No audit entries match your search.
                 </td>
               </tr>
             ) : (
-              filtered.map((l) => (
+              filtered.map((l, idx) => (
                 <tr key={l.id} className="hover:bg-slate-50">
+                  <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
                   <td className="py-2.5 px-4 font-mono text-xs text-slate-500 whitespace-nowrap">
                     {new Date(l.timestamp).toLocaleString()}
                   </td>

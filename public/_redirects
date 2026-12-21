@@ -1,0 +1,2 @@
+# Cloudflare Pages SPA fallback so refreshing deep routes serves index.html
+/*    /index.html   200

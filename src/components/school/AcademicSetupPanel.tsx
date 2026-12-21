@@ -21,12 +21,20 @@ import {
 } from '../../utils/academicEngine';
 import { DEFAULT_CLASS_ARMS } from '../../utils/defaults';
 import {
+  getMemberClassMasterClassIds,
+  validateClassMasterAssignment,
+} from '../../utils/academicStructure';
+import {
   isSafeDataImageUrl,
   makeUniqueId,
   readFileAsDataUrl,
   validateImageUpload,
 } from '../../utils/security';
 import { StatusText } from '../StatusText';
+import { formatCodeUppercase } from '../../utils/formatting';
+import { ConfirmDiscardModal } from '../ConfirmDiscardModal';
+import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
+import { ActionNotice } from '../ActionNotice';
 
 export function SchoolProfileSignaturePanel({
   dataset,
@@ -115,16 +123,18 @@ export function SchoolProfileSignaturePanel({
         </p>
       </div>
 
-      {error && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded text-sm text-red-800">
-          {error}
-        </div>
-      )}
-      {message && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-sm text-emerald-900">
-          {message}
-        </div>
-      )}
+      <ActionNotice
+        message={error}
+        kind="error"
+        duration="6s"
+        onDismiss={() => setError('')}
+      />
+      <ActionNotice
+        message={message}
+        kind="success"
+        duration="4s"
+        onDismiss={() => setMessage('')}
+      />
 
       <form
         onSubmit={(e) => {
@@ -636,7 +646,9 @@ export function ClassesAndSubjectsPanel({
   canManage,
   isPrincipalOrOwner,
   isClassMaster,
+  departmentsArmsNode,
   onSaveClass,
+  onSaveClassesBulk,
   onRevokeAssignment,
 }: {
   dataset: SchoolDataset;
@@ -644,7 +656,9 @@ export function ClassesAndSubjectsPanel({
   canManage: boolean;
   isPrincipalOrOwner: boolean;
   isClassMaster: boolean;
+  departmentsArmsNode?: React.ReactNode;
   onSaveClass: (cls: SchoolClass, previous?: SchoolClass) => void;
+  onSaveClassesBulk?: (classes: SchoolClass[]) => void;
   onRevokeAssignment?: (assignmentId: string, reason: string) => void;
 }) {
   const activeDepartments = useMemo(
@@ -667,9 +681,158 @@ export function ClassesAndSubjectsPanel({
   const [clsCode, setClsCode] = useState('');
   const [clsArmId, setClsArmId] = useState(activeArms[0]?.id ?? '');
   const [clsDeptId, setClsDeptId] = useState(activeDepartments[0]?.id ?? '');
+  const [clsSearch, setClsSearch] = useState('');
+  const [clsDeptFilter, setClsDeptFilter] = useState('all');
+  const [clsStatusFilter, setClsStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [showDeptArms, setShowDeptArms] = useState(false);
+  const [showBulkClasses, setShowBulkClasses] = useState(false);
+  const [bulkClassesText, setBulkClassesText] = useState('');
+  interface ClassEditDraft {
+    name: string;
+    code: string;
+    departmentId: string;
+    armId: string;
+    classMasterUid: string;
+    isActive: boolean;
+    savedAt?: string;
+  }
+
+  const classDraftKey = (classId: string) =>
+    `smartreport:class_draft:${dataset.school.id}:${classId}`;
+
+  const readClassDraft = (classId: string): ClassEditDraft | null => {
+    try {
+      const raw = globalThis.localStorage?.getItem(classDraftKey(classId));
+      if (!raw) return null;
+      return JSON.parse(raw) as ClassEditDraft;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeClassDraft = (classId: string, draft: ClassEditDraft) => {
+    try {
+      globalThis.localStorage?.setItem(
+        classDraftKey(classId),
+        JSON.stringify({ ...draft, savedAt: new Date().toISOString() })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const removeClassDraft = (classId: string) => {
+    try {
+      globalThis.localStorage?.removeItem(classDraftKey(classId));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const makeDraftFromClass = (cls: SchoolClass): ClassEditDraft => ({
+    name: cls.name,
+    code: cls.code ?? '',
+    departmentId: cls.departmentId ?? '',
+    armId: cls.armId ?? '',
+    classMasterUid: cls.classMasterUid ?? '',
+    isActive: cls.isActive !== false,
+  });
+
+  const [editingClassId, setEditingClassId] = useState<string | null>(null);
+  const [editClassName, setEditClassName] = useState('');
+  const [editClassCode, setEditClassCode] = useState('');
+  const [editClassDeptId, setEditClassDeptId] = useState('');
+  const [editClassArmId, setEditClassArmId] = useState('');
+  const [editClassMasterUid, setEditClassMasterUid] = useState('');
+  const [editRowStatus, setEditRowStatus] = useState<'idle' | 'dirty' | 'draft' | 'saved'>('idle');
+  const [cardDrafts, setCardDrafts] = useState<Record<string, ClassEditDraft>>({});
+  const [cardStatus, setCardStatus] = useState<Record<string, 'dirty' | 'draft' | 'saved'>>({});
+  const [classDraftVersion, setClassDraftVersion] = useState(0);
   const [formError, setFormError] = useState('');
+  const [formFeedback, setFormFeedback] = useState('');
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
+  const bulkClassGuard = useUnsavedGuard(bulkClassesText.trim().length > 0);
+
+  const hasStoredClassDraft = (classId: string) => {
+    void classDraftVersion;
+    return readClassDraft(classId) !== null;
+  };
+
+  const getOtherClassMasterLabel = (memberUid: string, currentClassId: string): string | null => {
+    const otherIds = getMemberClassMasterClassIds(dataset.classes, dataset.members, memberUid).filter(
+      (id) => id !== currentClassId
+    );
+    if (otherIds.length === 0) return null;
+    const other = dataset.classes.find((c) => c.id === otherIds[0]);
+    return other ? formatClassFullLabel(other.name, other.arm, other.departmentCode) : otherIds[0];
+  };
+
+  const buildValidatedClassFromDraft = (cls: SchoolClass, draft: ClassEditDraft): SchoolClass | null => {
+    const nextName = draft.name.trim();
+    if (!nextName) {
+      setFormError('Class name cannot be empty.');
+      return null;
+    }
+    const nextCode = formatCodeUppercase(draft.code);
+    if (
+      nextCode &&
+      dataset.classes.some(
+        (other) => other.id !== cls.id && (other.code ?? '').toUpperCase() === nextCode
+      )
+    ) {
+      setFormError(`Class abbreviation "${nextCode}" is already used by another class.`);
+      return null;
+    }
+    if (draft.classMasterUid && draft.classMasterUid !== cls.classMasterUid) {
+      // Also check any other staged card draft holding this teacher as Class Master
+      const conflictDraftEntry = Object.entries(cardDrafts).find(
+        ([otherId, otherDraft]) =>
+          otherId !== cls.id && otherDraft.classMasterUid === draft.classMasterUid
+      );
+      if (conflictDraftEntry) {
+        const otherCls = dataset.classes.find((c) => c.id === conflictDraftEntry[0]);
+        setFormError(
+          `That staff member is already staged as Class Master for ${otherCls?.name ?? conflictDraftEntry[0]}. One teacher cannot hold the Class Master role twice.`
+        );
+        return null;
+      }
+      const cmCheck = validateClassMasterAssignment({
+        classes: dataset.classes,
+        members: dataset.members,
+        classId: cls.id,
+        teacherUid: draft.classMasterUid,
+      });
+      if (!cmCheck.allowed) {
+        setFormError(cmCheck.reason ?? 'Cannot assign Class Master due to an existing assignment.');
+        return null;
+      }
+    }
+    const pickedDept = draft.departmentId ? deptById.get(draft.departmentId) : undefined;
+    const pickedArm = draft.armId ? armById.get(draft.armId) : undefined;
+    const next: SchoolClass = {
+      ...cls,
+      name: nextName,
+      arm: pickedArm?.name ?? '',
+      level: pickedArm?.name ?? '',
+      isActive: draft.isActive,
+      updatedAt: new Date().toISOString(),
+    };
+    if (nextCode) next.code = nextCode;
+    else delete next.code;
+    if (pickedDept) {
+      next.departmentId = pickedDept.id;
+      next.departmentCode = pickedDept.code;
+    } else {
+      delete next.departmentId;
+      delete next.departmentCode;
+    }
+    if (pickedArm) next.armId = pickedArm.id;
+    else delete next.armId;
+    if (draft.classMasterUid) next.classMasterUid = draft.classMasterUid;
+    else delete next.classMasterUid;
+    return next;
+  };
 
   const deptById = useMemo(() => new Map(dataset.departments.map((d) => [d.id, d])), [dataset.departments]);
   const armById = useMemo(() => new Map(dataset.arms.map((a) => [a.id, a])), [dataset.arms]);
@@ -752,30 +915,124 @@ export function ClassesAndSubjectsPanel({
     setClsCode('');
   };
 
+  const filteredVisibleClasses = useMemo(() => {
+    const q = clsSearch.trim().toLowerCase();
+    return visibleClasses.filter((c) => {
+      if (clsStatusFilter === 'active' && c.isActive === false) return false;
+      if (clsStatusFilter === 'inactive' && c.isActive !== false) return false;
+      if (clsDeptFilter !== 'all' && c.departmentId !== clsDeptFilter) return false;
+      if (!q) return true;
+      return (
+        c.name.toLowerCase().includes(q) ||
+        (c.code ?? '').toLowerCase().includes(q) ||
+        (c.arm ?? '').toLowerCase().includes(q) ||
+        (c.departmentCode ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [visibleClasses, clsSearch, clsStatusFilter, clsDeptFilter]);
+
+  const handleBulkCreateClasses = (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+    setFormFeedback('');
+    const lines = bulkClassesText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!lines.length) {
+      setFormError('Enter at least one class line (e.g. "Model One, SCI-M1").');
+      return;
+    }
+    const pickedDept = deptById.get(clsDeptId);
+    const pickedArm = armById.get(clsArmId);
+    const now = new Date().toISOString();
+    const created: SchoolClass[] = [];
+    const existingCodes = new Set(dataset.classes.map((c) => (c.code ?? '').toUpperCase()).filter(Boolean));
+    for (const line of lines) {
+      const parts = line.split(/[|,;\t]/).map((p) => p.trim()).filter(Boolean);
+      const name = parts[0] ?? '';
+      const rawCode = parts[1] ? formatCodeUppercase(parts[1]) : '';
+      if (!name) continue;
+      if (rawCode && existingCodes.has(rawCode)) continue;
+      if (rawCode) existingCodes.add(rawCode);
+      created.push({
+        id: makeUniqueId('cls'),
+        schoolId: dataset.school.id,
+        name,
+        code: rawCode || undefined,
+        armId: pickedArm?.id,
+        arm: pickedArm?.name ?? '',
+        level: pickedArm?.name ?? '',
+        departmentId: pickedDept?.id,
+        departmentCode: pickedDept?.code,
+        subjectIds: [],
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    if (!created.length) {
+      setFormError('No new classes were added (check for duplicate codes or empty lines).');
+      return;
+    }
+    if (onSaveClassesBulk) {
+      onSaveClassesBulk(created);
+    } else {
+      created.forEach((c) => onSaveClass(c));
+    }
+    setBulkClassesText('');
+    setShowBulkClasses(false);
+    setFormFeedback(`Registered ${created.length} new class(es) in All Classes.`);
+  };
+
   const title = isPureSubjectTeacher
     ? 'My Subjects & Classes'
     : !canManage && isClassMaster
     ? 'My Assigned Class'
-    : 'Classes & Assignments';
+    : 'All Classes';
 
   const subtitle = isPureSubjectTeacher
     ? 'Classes and subjects currently assigned to your account by your Class Master.'
     : !canManage && isClassMaster
     ? 'View your assigned class, approved subjects, and active students. Assign Subject Teachers under Subjects & Subject Teachers.'
-    : 'Create teaching classes linked to departments and reusable arms, assign Class Masters, and oversee Subject Teacher assignments.';
+    : 'Independently register and manage teaching classes linked to Departments and reusable Arms. Link approved subjects in Class Subject Setup.';
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-[#0F2A44]">{title}</h1>
-        <p className="text-sm text-slate-600 mt-1">{subtitle}</p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-[#0F2A44]">{title}</h1>
+          <p className="text-sm text-slate-600 mt-1">{subtitle}</p>
+        </div>
+        {canManage && departmentsArmsNode && (
+          <button
+            type="button"
+            onClick={() => setShowDeptArms((v) => !v)}
+            className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#0F2A44] hover:bg-slate-50"
+          >
+            {showDeptArms ? 'Hide Departments & Arms' : 'Manage Departments & Arms'}
+          </button>
+        )}
       </div>
 
-      {formError && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-800">
-          {formError}
+      {canManage && showDeptArms && departmentsArmsNode && (
+        <div className="bg-slate-50 border border-slate-200 rounded-xl p-4">
+          {departmentsArmsNode}
         </div>
       )}
+
+      <ActionNotice
+        message={formError}
+        kind="error"
+        duration="6s"
+        onDismiss={() => setFormError('')}
+      />
+      <ActionNotice
+        message={formFeedback}
+        kind="success"
+        duration="4s"
+        onDismiss={() => setFormFeedback('')}
+      />
 
       {/* Create Class Form (Principal only) */}
       {canManage && (
@@ -783,7 +1040,16 @@ export function ClassesAndSubjectsPanel({
           onSubmit={handleCreateClass}
           className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3"
         >
-          <h2 className="text-sm font-semibold text-[#0F2A44]">Create New Teaching Class</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[#0F2A44]">Register New Class</h2>
+            <button
+              type="button"
+              onClick={() => setShowBulkClasses((v) => !v)}
+              className="text-xs font-semibold text-[#0F2A44] hover:underline"
+            >
+              {showBulkClasses ? 'Hide Bulk Add' : '+ Register Multiple Classes'}
+            </button>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             <input
               required
@@ -794,7 +1060,7 @@ export function ClassesAndSubjectsPanel({
             />
             <input
               value={clsCode}
-              onChange={(e) => setClsCode(e.target.value.toUpperCase())}
+              onChange={(e) => setClsCode(formatCodeUppercase(e.target.value))}
               placeholder="Abbreviation (e.g. SCI-M1)"
               maxLength={20}
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
@@ -833,9 +1099,326 @@ export function ClassesAndSubjectsPanel({
             </button>
           </div>
           <p className="text-[11px] text-slate-500">
-            Configure approved subjects for each class in <strong>Departments &amp; Subjects → D. Class Subject Config</strong>. Assign its Class Master below; the Class Master will then assign Subject Teachers.
+            Configure approved subjects for each class in <strong>Class Subject Setup</strong>. Assign its Class Master below or from <strong>Staffs</strong>.
           </p>
         </form>
+      )}
+
+      {canManage && showBulkClasses && (
+        <form
+          onSubmit={handleBulkCreateClasses}
+          className="bg-blue-50/60 border border-blue-200 rounded-xl p-5 space-y-3"
+        >
+          <div>
+            <h3 className="text-sm font-semibold text-[#0F2A44]">Register Multiple Classes</h3>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Uses the currently selected Department and Arm above. Enter one class per line as <code>Class Name, CODE</code> (e.g. <code>Model One, SCI-M1</code>).
+            </p>
+          </div>
+          <textarea
+            rows={4}
+            value={bulkClassesText}
+            onChange={(e) => setBulkClassesText(e.target.value)}
+            placeholder={'Model One, SCI-M1\nModel Two, SCI-M2'}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+          />
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              className="rounded-lg bg-[#0F2A44] text-white px-4 py-1.5 text-xs font-semibold hover:bg-[#163A5F]"
+            >
+              Save All Classes
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                bulkClassGuard.requestClose(() => {
+                  setBulkClassesText('');
+                  setShowBulkClasses(false);
+                })
+              }
+              className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Search & Filters + Summary Table with S/N */}
+      {visibleClasses.length > 0 && (canManage || isPrincipalOrOwner) && (
+        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
+          <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold text-[#0F2A44]">
+              Registered Classes ({filteredVisibleClasses.length})
+            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                value={clsSearch}
+                onChange={(e) => setClsSearch(e.target.value)}
+                placeholder="Search class or code..."
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+              />
+              <select
+                aria-label="Filter classes by department"
+                value={clsDeptFilter}
+                onChange={(e) => setClsDeptFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+              >
+                <option value="all">All Departments</option>
+                {dataset.departments.map((d) => (
+                  <option key={d.id} value={d.id}>{d.code} — {d.name}</option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter classes by status"
+                value={clsStatusFilter}
+                onChange={(e) => setClsStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+              >
+                <option value="all">All Statuses</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-left uppercase tracking-wide text-slate-600">
+                  <th className="py-2.5 px-3 w-12 text-center">S/N</th>
+                  <th className="py-2.5 px-3">Department</th>
+                  <th className="py-2.5 px-3">Arm</th>
+                  <th className="py-2.5 px-3">Class</th>
+                  <th className="py-2.5 px-3">Abbreviation</th>
+                  <th className="py-2.5 px-3 text-center">Subjects</th>
+                  <th className="py-2.5 px-3">Class Master</th>
+                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-3 text-right">Edit</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredVisibleClasses.map((cls, idx) => {
+                  const dept = cls.departmentId ? deptById.get(cls.departmentId) : undefined;
+                  const arm = cls.armId ? armById.get(cls.armId) : undefined;
+                  const master = cls.classMasterUid ? memberByUid.get(cls.classMasterUid) : undefined;
+                  const isEditing = editingClassId === cls.id;
+                  const active = cls.isActive !== false;
+                  return (
+                    <tr key={cls.id} className="hover:bg-slate-50/70">
+                      <td className="py-2.5 px-3 text-center font-mono text-slate-500">{idx + 1}</td>
+                      <td className="py-2.5 px-3 text-slate-700">
+                        {isEditing ? (
+                          <select
+                            aria-label={`Edit department for ${cls.name}`}
+                            value={editClassDeptId}
+                            onChange={(e) => {
+                              setEditClassDeptId(e.target.value);
+                              setEditRowStatus('dirty');
+                            }}
+                            className="w-36 rounded border border-slate-300 px-2 py-1 text-xs bg-white"
+                          >
+                            <option value="">General</option>
+                            {dataset.departments.map((d) => (
+                              <option key={d.id} value={d.id}>
+                                {d.code} — {d.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          dept?.name ?? 'General'
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-700">
+                        {isEditing ? (
+                          <select
+                            aria-label={`Edit arm for ${cls.name}`}
+                            value={editClassArmId}
+                            onChange={(e) => {
+                              setEditClassArmId(e.target.value);
+                              setEditRowStatus('dirty');
+                            }}
+                            className="w-32 rounded border border-slate-300 px-2 py-1 text-xs bg-white"
+                          >
+                            <option value="">No Arm</option>
+                            {dataset.arms
+                              .filter((a) => a.isActive !== false || a.id === cls.armId)
+                              .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+                              .map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.name} ({a.code})
+                                </option>
+                              ))}
+                          </select>
+                        ) : (
+                          arm?.name ?? cls.arm ?? '—'
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-semibold text-slate-900">
+                        {isEditing ? (
+                          <input
+                            aria-label={`Edit class name for ${cls.name}`}
+                            value={editClassName}
+                            onChange={(e) => {
+                              setEditClassName(e.target.value);
+                              setEditRowStatus('dirty');
+                            }}
+                            className="w-36 rounded border border-slate-300 px-2 py-1 text-xs"
+                          />
+                        ) : (
+                          <span>
+                            {cls.name}
+                            {hasStoredClassDraft(cls.id) && (
+                              <span className="ml-2 text-[10px] font-semibold text-amber-700">Draft</span>
+                            )}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-mono font-semibold text-[#0F2A44]">
+                        {isEditing ? (
+                          <input
+                            aria-label={`Edit class code for ${cls.name}`}
+                            value={editClassCode}
+                            onChange={(e) => {
+                              setEditClassCode(formatCodeUppercase(e.target.value));
+                              setEditRowStatus('dirty');
+                            }}
+                            className="w-24 rounded border border-slate-300 px-2 py-1 text-xs font-mono uppercase"
+                          />
+                        ) : (
+                          cls.code || '—'
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono text-slate-700">{cls.subjectIds.length}</td>
+                      <td className="py-2.5 px-3 text-slate-700">
+                        {isEditing ? (
+                          <select
+                            aria-label={`Edit Class Master for ${cls.name}`}
+                            value={editClassMasterUid}
+                            onChange={(e) => {
+                              setFormError('');
+                              setEditClassMasterUid(e.target.value);
+                              setEditRowStatus('dirty');
+                            }}
+                            className="w-44 rounded border border-slate-300 px-2 py-1 text-xs bg-white"
+                          >
+                            <option value="">Unassigned</option>
+                            {sortedMembers.map((m) => {
+                              const otherLabel = getOtherClassMasterLabel(m.uid, cls.id);
+                              const blockedByCurrent = Boolean(
+                                cls.classMasterUid && cls.classMasterUid !== m.uid && editClassMasterUid !== ''
+                              );
+                              return (
+                                <option
+                                  key={m.uid}
+                                  value={m.uid}
+                                  disabled={Boolean(otherLabel) || (blockedByCurrent && editClassMasterUid === cls.classMasterUid)}
+                                >
+                                  {m.displayName} ({m.staffId}){otherLabel ? ` — Class Master of ${otherLabel}` : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        ) : (
+                          master?.displayName ?? 'Unassigned'
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className={`font-semibold ${active ? 'text-emerald-700' : 'text-amber-700'}`}>
+                          {active ? 'Active' : 'Inactive'}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 text-right space-x-2 whitespace-nowrap">
+                        {isEditing ? (
+                          <div className="inline-flex items-center gap-2">
+                            {editRowStatus === 'saved' && (
+                              <span className="text-[10px] font-semibold text-emerald-700">Saved</span>
+                            )}
+                            {editRowStatus === 'draft' && (
+                              <span className="text-[10px] font-semibold text-amber-700">Draft</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                writeClassDraft(cls.id, {
+                                  name: editClassName,
+                                  code: editClassCode,
+                                  departmentId: editClassDeptId,
+                                  armId: editClassArmId,
+                                  classMasterUid: editClassMasterUid,
+                                  isActive: active,
+                                });
+                                setClassDraftVersion((v) => v + 1);
+                                setEditRowStatus('draft');
+                                setFormError('');
+                                setFormFeedback(`Draft saved for "${editClassName.trim() || cls.name}". Click Save to apply, then Close.`);
+                              }}
+                              className="font-semibold text-amber-800 hover:underline"
+                            >
+                              Save Draft
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormError('');
+                                const next = buildValidatedClassFromDraft(cls, {
+                                  name: editClassName,
+                                  code: editClassCode,
+                                  departmentId: editClassDeptId,
+                                  armId: editClassArmId,
+                                  classMasterUid: editClassMasterUid,
+                                  isActive: active,
+                                });
+                                if (!next) return;
+                                onSaveClass(next, cls);
+                                removeClassDraft(cls.id);
+                                setClassDraftVersion((v) => v + 1);
+                                setEditRowStatus('saved');
+                                setFormFeedback(`Saved class "${next.name}"${next.arm ? ` (${next.arm})` : ''}. Press Close when done.`);
+                              }}
+                              className="font-semibold text-[#0F2A44] hover:underline"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingClassId(null);
+                                setEditRowStatus('idle');
+                              }}
+                              className="text-slate-600 hover:underline"
+                            >
+                              Close
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const saved = readClassDraft(cls.id);
+                              setEditingClassId(cls.id);
+                              setEditClassName(saved?.name ?? cls.name);
+                              setEditClassCode(saved?.code ?? cls.code ?? '');
+                              setEditClassDeptId(saved?.departmentId ?? cls.departmentId ?? '');
+                              setEditClassArmId(saved?.armId ?? cls.armId ?? '');
+                              setEditClassMasterUid(saved?.classMasterUid ?? cls.classMasterUid ?? '');
+                              setEditRowStatus(saved ? 'draft' : 'idle');
+                              setFormError('');
+                            }}
+                            className="font-semibold text-[#0F2A44] hover:underline"
+                          >
+                            Edit
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
       )}
 
       {/* Subject Teacher Assignments Quick View */}
@@ -877,7 +1460,7 @@ export function ClassesAndSubjectsPanel({
             No classes available for your current view.
           </div>
         ) : (
-          visibleClasses.map((cls) => {
+          filteredVisibleClasses.map((cls) => {
             const active = cls.isActive !== false;
             const dept = cls.departmentId ? deptById.get(cls.departmentId) : undefined;
             const arm = cls.armId ? armById.get(cls.armId) : undefined;
@@ -917,82 +1500,179 @@ export function ClassesAndSubjectsPanel({
                     </p>
                   </div>
 
-                  {canManage && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      <select
-                        aria-label={`Class Arm for ${cls.name}`}
-                        value={cls.armId ?? ''}
-                        onChange={(e) => {
-                          const picked = armById.get(e.target.value);
-                          onSaveClass(
-                            {
-                              ...cls,
-                              armId: picked?.id,
-                              arm: picked?.name ?? cls.arm,
-                              level: picked?.name ?? cls.level,
-                              updatedAt: new Date().toISOString(),
-                            },
-                            cls
-                          );
-                        }}
-                        className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
-                      >
-                        <option value="">Arm: {cls.arm || '—'}</option>
-                        {activeArms.map((a) => (
-                          <option key={a.id} value={a.id}>{a.name} ({a.code})</option>
-                        ))}
-                      </select>
-                      <select
-                        aria-label={`Department for ${cls.name}`}
-                        value={cls.departmentId ?? ''}
-                        onChange={(e) => {
-                          const picked = deptById.get(e.target.value);
-                          onSaveClass(
-                            {
-                              ...cls,
-                              departmentId: picked?.id,
-                              departmentCode: picked?.code,
-                              updatedAt: new Date().toISOString(),
-                            },
-                            cls
-                          );
-                        }}
-                        className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
-                      >
-                        <option value="">General</option>
-                        {dataset.departments.map((d) => (
-                          <option key={d.id} value={d.id}>{d.code} — {d.name}</option>
-                        ))}
-                      </select>
-                      <select
-                        aria-label={`Class Master for ${cls.name}`}
-                        value={cls.classMasterUid ?? ''}
-                        onChange={(e) => {
-                          const next: SchoolClass = { ...cls, updatedAt: new Date().toISOString() };
-                          if (e.target.value) next.classMasterUid = e.target.value;
-                          else delete next.classMasterUid;
-                          onSaveClass(next, cls);
-                        }}
-                        className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white font-medium"
-                      >
-                        <option value="">Assign Class Master...</option>
-                        {sortedMembers.map((m) => (
-                          <option key={m.uid} value={m.uid}>
-                            {m.displayName} ({m.staffId})
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSaveClass({ ...cls, isActive: !active, updatedAt: new Date().toISOString() }, cls)
-                        }
-                        className="px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                      >
-                        {active ? 'Deactivate' : 'Activate'}
-                      </button>
-                    </div>
-                  )}
+                  {canManage && (() => {
+                    const staged = cardDrafts[cls.id] ?? readClassDraft(cls.id);
+                    const effectiveDraft: ClassEditDraft = staged ?? makeDraftFromClass(cls);
+                    const statusTag = cardStatus[cls.id] ?? (readClassDraft(cls.id) ? 'draft' : undefined);
+                    const showActionBar = Boolean(staged || statusTag);
+                    const updateCardDraft = (patch: Partial<ClassEditDraft>) => {
+                      setFormError('');
+                      const nextDraft: ClassEditDraft = { ...effectiveDraft, ...patch };
+                      setCardDrafts((prev) => ({ ...prev, [cls.id]: nextDraft }));
+                      setCardStatus((prev) => ({ ...prev, [cls.id]: 'dirty' }));
+                    };
+
+                    return (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            aria-label={`Class Arm for ${cls.name}`}
+                            value={effectiveDraft.armId}
+                            onChange={(e) => updateCardDraft({ armId: e.target.value })}
+                            className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+                          >
+                            <option value="">No Arm</option>
+                            {dataset.arms
+                              .filter((a) => a.isActive !== false || a.id === cls.armId)
+                              .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+                              .map((a) => (
+                                <option key={a.id} value={a.id}>{a.name} ({a.code})</option>
+                              ))}
+                          </select>
+                          <select
+                            aria-label={`Department for ${cls.name}`}
+                            value={effectiveDraft.departmentId}
+                            onChange={(e) => updateCardDraft({ departmentId: e.target.value })}
+                            className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+                          >
+                            <option value="">General</option>
+                            {dataset.departments.map((d) => (
+                              <option key={d.id} value={d.id}>{d.code} — {d.name}</option>
+                            ))}
+                          </select>
+                          <select
+                            aria-label={`Class Master for ${cls.name}`}
+                            value={effectiveDraft.classMasterUid}
+                            onChange={(e) => {
+                              const nextUid = e.target.value;
+                              if (nextUid && nextUid !== cls.classMasterUid) {
+                                const check = validateClassMasterAssignment({
+                                  classes: dataset.classes,
+                                  members: dataset.members,
+                                  classId: cls.id,
+                                  teacherUid: nextUid,
+                                });
+                                if (!check.allowed) {
+                                  setFormError(check.reason ?? 'Cannot assign Class Master due to an existing assignment.');
+                                  return;
+                                }
+                              }
+                              updateCardDraft({ classMasterUid: nextUid });
+                            }}
+                            className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white font-medium"
+                          >
+                            <option value="">Unassigned (No Class Master)</option>
+                            {sortedMembers.map((m) => {
+                              const otherLabel = getOtherClassMasterLabel(m.uid, cls.id);
+                              const blockedByCurrent = Boolean(
+                                cls.classMasterUid && cls.classMasterUid !== m.uid && effectiveDraft.classMasterUid !== ''
+                              );
+                              return (
+                                <option
+                                  key={m.uid}
+                                  value={m.uid}
+                                  disabled={Boolean(otherLabel) || (blockedByCurrent && effectiveDraft.classMasterUid === cls.classMasterUid)}
+                                >
+                                  {m.displayName} ({m.staffId}){otherLabel ? ` — Class Master of ${otherLabel}` : ''}
+                                </option>
+                              );
+                            })}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => updateCardDraft({ isActive: !effectiveDraft.isActive })}
+                            className="px-2.5 py-1.5 border border-slate-300 rounded text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                          >
+                            {effectiveDraft.isActive ? 'Deactivate' : 'Activate'}
+                          </button>
+                        </div>
+                        {showActionBar && (
+                          <div className="flex flex-wrap items-center justify-end gap-2 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 text-xs">
+                            <span className={`font-semibold mr-auto ${
+                              statusTag === 'saved' ? 'text-emerald-700' : 'text-amber-800'
+                            }`}>
+                              {statusTag === 'saved'
+                                ? 'Saved — click Close to finish'
+                                : statusTag === 'draft'
+                                ? 'Draft saved locally'
+                                : 'Unsaved changes'}
+                            </span>
+                            {hasStoredClassDraft(cls.id) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  removeClassDraft(cls.id);
+                                  setClassDraftVersion((v) => v + 1);
+                                  setCardDrafts((prev) => {
+                                    const next = { ...prev };
+                                    delete next[cls.id];
+                                    return next;
+                                  });
+                                  setCardStatus((prev) => {
+                                    const next = { ...prev };
+                                    delete next[cls.id];
+                                    return next;
+                                  });
+                                  setFormFeedback(`Discarded draft for "${cls.name}".`);
+                                }}
+                                className="font-medium text-red-700 hover:underline"
+                              >
+                                Discard Draft
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                writeClassDraft(cls.id, effectiveDraft);
+                                setClassDraftVersion((v) => v + 1);
+                                setCardDrafts((prev) => ({ ...prev, [cls.id]: effectiveDraft }));
+                                setCardStatus((prev) => ({ ...prev, [cls.id]: 'draft' }));
+                                setFormFeedback(`Draft saved for "${cls.name}". Click Save to apply, then Close.`);
+                              }}
+                              className="px-2.5 py-1 rounded border border-amber-300 bg-amber-50 font-semibold text-amber-900 hover:bg-amber-100"
+                            >
+                              Save Draft
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormError('');
+                                const next = buildValidatedClassFromDraft(cls, effectiveDraft);
+                                if (!next) return;
+                                onSaveClass(next, cls);
+                                removeClassDraft(cls.id);
+                                setClassDraftVersion((v) => v + 1);
+                                setCardDrafts((prev) => ({ ...prev, [cls.id]: makeDraftFromClass(next) }));
+                                setCardStatus((prev) => ({ ...prev, [cls.id]: 'saved' }));
+                                setFormFeedback(`Saved changes for "${next.name}". Click Close when done.`);
+                              }}
+                              className="px-2.5 py-1 rounded bg-[#0F2A44] font-semibold text-white hover:bg-blue-900"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCardDrafts((prev) => {
+                                  const next = { ...prev };
+                                  delete next[cls.id];
+                                  return next;
+                                });
+                                setCardStatus((prev) => {
+                                  const next = { ...prev };
+                                  delete next[cls.id];
+                                  return next;
+                                });
+                              }}
+                              className="px-2.5 py-1 rounded border border-slate-300 bg-white font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              Close
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Principal Oversight: Configured Subjects & Class-Master-Assigned Subject Teachers */}
@@ -1067,6 +1747,14 @@ export function ClassesAndSubjectsPanel({
           })
         )}
       </div>
+
+      <ConfirmDiscardModal
+        open={bulkClassGuard.confirmOpen}
+        title="Discard unsaved classes?"
+        message="You entered classes that have not been saved yet. Discard them without saving?"
+        onConfirmDiscard={bulkClassGuard.handleConfirmDiscard}
+        onContinueEditing={bulkClassGuard.handleContinueEditing}
+      />
     </div>
   );
 }
@@ -1118,7 +1806,6 @@ export function AcademicConfigPanel({
   const flash = (msg: string) => {
     setError('');
     setSaved(msg);
-    setTimeout(() => setSaved(''), 3000);
   };
 
   return (
@@ -1130,16 +1817,18 @@ export function AcademicConfigPanel({
         </p>
       </div>
 
-      {error && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded text-sm text-red-800">
-          {error}
-        </div>
-      )}
-      {saved && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-sm text-emerald-900">
-          {saved}
-        </div>
-      )}
+      <ActionNotice
+        message={error}
+        kind="error"
+        duration="6s"
+        onDismiss={() => setError('')}
+      />
+      <ActionNotice
+        message={saved}
+        kind="success"
+        duration="4s"
+        onDismiss={() => setSaved('')}
+      />
 
       {/* Assessment Weights */}
       <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">

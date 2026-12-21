@@ -22,6 +22,7 @@ import {
   ROLE_PRESET_TEMPLATES,
   ROLE_TEMPLATE_LABELS,
   SCHOOL_SELECTABLE_ROLES,
+  STAFF_ROLE_ASSIGN_OPTIONS,
   STAFF_ROLE_PRESET_OPTIONS,
   type StaffRolePresetKey,
 } from '../../utils/permissions';
@@ -35,6 +36,16 @@ import {
   parseBulkStudentLines,
 } from '../../utils/academicEngine';
 import { generateSecureToken, makeUniqueId, sha256Hex } from '../../utils/security';
+import { formatPersonName } from '../../utils/formatting';
+import {
+  getClassMasterForClass,
+  getEffectiveTeacherAssignments,
+  getMemberClassMasterClassIds,
+  validateClassMasterAssignment,
+} from '../../utils/academicStructure';
+import { ConfirmDiscardModal } from '../ConfirmDiscardModal';
+import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
+import { ActionNotice } from '../ActionNotice';
 import { MaintenanceNotice, StatusText } from '../StatusText';
 import { QrInviteModal } from '../QrInviteModal';
 
@@ -185,7 +196,7 @@ export function StudentsPanel({
       id: makeUniqueId('stu'),
       schoolId: dataset.school.id,
       studentNumber: assignedId,
-      fullName: fullName.trim(),
+      fullName: formatPersonName(fullName),
       gender: lockedGender ?? gender,
       classId: effectiveClassId,
       status: 'Active',
@@ -220,7 +231,7 @@ export function StudentsPanel({
       id: makeUniqueId('stu'),
       schoolId: dataset.school.id,
       studentNumber: row.assignedId,
-      fullName: row.fullName,
+      fullName: formatPersonName(row.fullName),
       gender: lockedGender ?? row.gender,
       classId: row.targetClassId,
       status: 'Active',
@@ -267,16 +278,8 @@ export function StudentsPanel({
       {maintenance?.underMaintenance && (
         <MaintenanceNotice moduleLabel="Student Management" reason={maintenance.reason} />
       )}
-      {error && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded text-sm text-red-800">
-          {error}
-        </div>
-      )}
-      {feedback && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-sm text-emerald-900">
-          {feedback}
-        </div>
-      )}
+      <ActionNotice message={error} kind="error" duration="6s" onDismiss={() => setError('')} />
+      <ActionNotice message={feedback} kind="success" duration="4s" onDismiss={() => setFeedback('')} />
 
       {/* Bulk Import Panel */}
       {canManage && showBulkImport && !maintenance?.underMaintenance && (
@@ -571,6 +574,9 @@ export function TeachersAndInvitesPanel({
   onRevokeInvite,
   onUpdateMember,
   onDeleteMember,
+  onAssignSubjectTeacher,
+  onRevokeSubjectAssignment,
+  onToggleClassMasterDelegation,
 }: {
   dataset: SchoolDataset;
   actor: SchoolMember;
@@ -579,8 +585,14 @@ export function TeachersAndInvitesPanel({
   maintenance?: { underMaintenance: boolean; reason: string };
   onCreateInvite: (invite: TeacherInvitation) => void;
   onRevokeInvite: (inviteId: string) => void;
-  onUpdateMember: (member: SchoolMember) => void;
+  onUpdateMember: (
+    member: SchoolMember,
+    subjectPairs?: Array<{ classId: string; subjectId: string }>
+  ) => void;
   onDeleteMember: (member: SchoolMember) => void;
+  onAssignSubjectTeacher?: (params: { classId: string; subjectId: string; teacher: SchoolMember }) => void;
+  onRevokeSubjectAssignment?: (assignmentId: string, reason: string) => void;
+  onToggleClassMasterDelegation?: (allowed: boolean) => void;
 }) {
   const [showInviteForm, setShowInviteForm] = useState(false);
   const [teacherName, setTeacherName] = useState('');
@@ -594,6 +606,8 @@ export function TeachersAndInvitesPanel({
   const [selectedClassId, setSelectedClassId] = useState(dataset.classes[0]?.id ?? '');
   const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
   const [activeModal, setActiveModal] = useState<{ inv: TeacherInvitation; raw: string } | null>(null);
+  const inviteDirty = teacherName.trim().length > 0 || phone.trim().length > 0 || selectedSubjectIds.length > 0;
+  const inviteGuard = useUnsavedGuard(inviteDirty);
 
   const selectInvitePreset = (preset: StaffRolePresetKey) => {
     setRolePreset(preset);
@@ -654,11 +668,88 @@ export function TeachersAndInvitesPanel({
   const [errorMsg, setErrorMsg] = useState('');
   const editorRef = useRef<HTMLElement | null>(null);
 
+  interface StaffEditorDraft {
+    roleTemplates: RoleTemplate[];
+    roleLabel: string;
+    permissions: SchoolPermission[];
+    isApprovedPrincipal: boolean;
+    isInitialRegistrant: boolean;
+    classMasterClassIds: string[];
+    subjectPairs: Array<{ classId: string; subjectId: string }>;
+    savedAt?: string;
+  }
+
+  const draftKeyForMember = (uid: string) =>
+    `smartreport:staff_draft:${dataset.school.id}:${uid}`;
+
+  const readStaffDraft = (uid: string): StaffEditorDraft | null => {
+    try {
+      const raw = globalThis.localStorage?.getItem(draftKeyForMember(uid));
+      if (!raw) return null;
+      return JSON.parse(raw) as StaffEditorDraft;
+    } catch {
+      return null;
+    }
+  };
+
+  const writeStaffDraft = (uid: string, draft: StaffEditorDraft) => {
+    try {
+      globalThis.localStorage?.setItem(
+        draftKeyForMember(uid),
+        JSON.stringify({ ...draft, savedAt: new Date().toISOString() })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const removeStaffDraft = (uid: string) => {
+    try {
+      globalThis.localStorage?.removeItem(draftKeyForMember(uid));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const buildDraftFromMember = (member: SchoolMember): StaffEditorDraft => {
+    const effective = getEffectiveTeacherAssignments(dataset, member);
+    const seen = new Set<string>();
+    const subjectPairs: Array<{ classId: string; subjectId: string }> = [];
+    for (const a of effective) {
+      const k = `${a.classId}__${a.subjectId}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      subjectPairs.push({ classId: a.classId, subjectId: a.subjectId });
+    }
+    return {
+      roleTemplates: [...(member.roleTemplates ?? [])],
+      roleLabel: member.roleLabel,
+      permissions: [...(member.permissions ?? [])],
+      isApprovedPrincipal: Boolean(member.isApprovedPrincipal),
+      isInitialRegistrant: Boolean(member.isInitialRegistrant),
+      classMasterClassIds: [...(member.classMasterClassIds ?? [])].slice(0, 1),
+      subjectPairs,
+    };
+  };
+
+  const [editorDraft, setEditorDraft] = useState<StaffEditorDraft | null>(null);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [editorSavedState, setEditorSavedState] = useState<'idle' | 'draft' | 'saved'>('idle');
+  const [editorError, setEditorError] = useState('');
+  const [editorNotice, setEditorNotice] = useState('');
+  const [draftVersion, setDraftVersion] = useState(0);
+  const editorGuard = useUnsavedGuard(Boolean(editingMemberUid && editorDirty));
+
   const editingMember = dataset.members.find((m) => m.uid === editingMemberUid);
   const activeCount = dataset.members.filter((m) => m.status === 'Active').length;
   const deactivatedCount = dataset.members.filter((m) => m.status === 'Suspended').length;
   const pendingInvitesCount = dataset.invitations.filter((i) => i.status === 'Pending').length;
   const approvedPrincipalsCount = countApprovedPrincipals(dataset.members);
+
+  const hasSavedDraft = (uid: string) => {
+    void draftVersion;
+    return readStaffDraft(uid) !== null;
+  };
 
   const filteredMembers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -683,12 +774,42 @@ export function TeachersAndInvitesPanel({
     setFeedback(msg);
   };
 
+  const closeEditorImmediately = () => {
+    setEditingMemberUid(null);
+    setEditorDraft(null);
+    setEditorDirty(false);
+    setEditorSavedState('idle');
+    setEditorError('');
+    setEditorNotice('');
+  };
+
+  const requestCloseEditor = () => {
+    if (editorDirty) {
+      editorGuard.requestClose(closeEditorImmediately);
+    } else {
+      closeEditorImmediately();
+    }
+  };
+
   const handleOpenEditor = (uid: string) => {
     if (editingMemberUid === uid) {
-      setEditingMemberUid(null);
+      requestCloseEditor();
       return;
     }
+    const target = dataset.members.find((m) => m.uid === uid);
+    if (!target) return;
+    const savedDraft = readStaffDraft(uid);
+    const startDraft = savedDraft ?? buildDraftFromMember(target);
     setEditingMemberUid(uid);
+    setEditorDraft(startDraft);
+    setEditorDirty(Boolean(savedDraft));
+    setEditorSavedState(savedDraft ? 'draft' : 'idle');
+    setEditorError('');
+    setEditorNotice(
+      savedDraft
+        ? `Loaded saved draft${savedDraft.savedAt ? ` from ${new Date(savedDraft.savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}. Click Save to apply or Discard Draft.`
+        : ''
+    );
     if (!editClassId && dataset.classes[0]?.id) {
       setEditClassId(dataset.classes[0].id);
     }
@@ -711,6 +832,19 @@ export function TeachersAndInvitesPanel({
     const roleLabel = formatRoleTemplatesLabel(roleTemplates);
     const includesClassMaster = roleTemplates.includes('class_master');
     const includesPrincipal = roleTemplates.includes('principal');
+    if (includesClassMaster && selectedClassId) {
+      const cmCheck = validateClassMasterAssignment({
+        classes: dataset.classes,
+        members: dataset.members,
+        classId: selectedClassId,
+        teacherUid: '__pending_invite__',
+      });
+      if (!cmCheck.allowed) {
+        setFeedback('');
+        setErrorMsg(cmCheck.reason ?? 'This class already has a Class Master assigned.');
+        return;
+      }
+    }
 
     const inv: TeacherInvitation = {
       id: makeUniqueId('inv'),
@@ -719,7 +853,7 @@ export function TeachersAndInvitesPanel({
       activationCode,
       activationCodeHash,
       displayTokenPreview: `${rawToken.slice(0, 8)}...${rawToken.slice(-4)}`,
-      teacherName: teacherName.trim(),
+      teacherName: formatPersonName(teacherName.trim()),
       staffId: nextAutoStaffId,
       phone: phone.trim() || undefined,
       roleLabel,
@@ -760,7 +894,11 @@ export function TeachersAndInvitesPanel({
     }
     const updated = applyRolePresetToMember(member, preset);
     onUpdateMember(updated);
-    showSuccess(`Updated role for ${member.displayName} to ${updated.roleLabel}.`);
+    showSuccess(
+      preset === 'unassigned'
+        ? `Cleared role and assignments for ${member.displayName} (Unassigned).`
+        : `Updated role for ${member.displayName} to ${updated.roleLabel}.`
+    );
   };
 
   const handleToggleStatus = (member: SchoolMember) => {
@@ -794,86 +932,250 @@ export function TeachersAndInvitesPanel({
     }
     onDeleteMember(member);
     setConfirmDeleteUid(null);
-    if (editingMemberUid === member.uid) setEditingMemberUid(null);
+    if (editingMemberUid === member.uid) closeEditorImmediately();
     showSuccess(`Removed ${member.displayName} (${member.staffId}) from school staff.`);
   };
 
-  const toggleMemberPermission = (member: SchoolMember, perm: SchoolPermission) => {
-    const has = member.permissions.includes(perm);
-    const permissions = has
-      ? member.permissions.filter((p) => p !== perm)
-      : [...member.permissions, perm];
-    onUpdateMember({ ...member, permissions, updatedAt: new Date().toISOString() });
+  const mutateEditorDraft = (updater: (prev: StaffEditorDraft) => StaffEditorDraft) => {
+    setEditorError('');
+    setEditorNotice('');
+    setEditorDraft((prev) => {
+      if (!prev) return prev;
+      return updater(prev);
+    });
+    setEditorDirty(true);
+    setEditorSavedState('idle');
   };
 
-  const toggleMemberAdditionalRole = (
+  const handleEditorPresetClick = (member: SchoolMember, preset: StaffRolePresetKey) => {
+    const isDemotingSolePrincipal =
+      member.isApprovedPrincipal &&
+      preset !== 'principal' &&
+      approvedPrincipalsCount <= 1;
+    if (isDemotingSolePrincipal) {
+      setEditorError('Assign another approved Principal before changing this Principal to a different role.');
+      return;
+    }
+    const preview = applyRolePresetToMember(member, preset);
+    mutateEditorDraft((prev) => ({
+      ...prev,
+      roleTemplates: [...preview.roleTemplates],
+      roleLabel: preview.roleLabel,
+      permissions: [...preview.permissions],
+      isApprovedPrincipal: Boolean(preview.isApprovedPrincipal),
+      isInitialRegistrant: Boolean(preview.isInitialRegistrant),
+      classMasterClassIds:
+        preset === 'unassigned' ? [] : prev.classMasterClassIds,
+      subjectPairs: preset === 'unassigned' ? [] : prev.subjectPairs,
+    }));
+  };
+
+  const toggleEditorPermission = (perm: SchoolPermission) => {
+    mutateEditorDraft((prev) => ({
+      ...prev,
+      permissions: prev.permissions.includes(perm)
+        ? prev.permissions.filter((p) => p !== perm)
+        : [...prev.permissions, perm],
+    }));
+  };
+
+  const toggleEditorAdditionalRole = (
     member: SchoolMember,
     role: 'exam_officer' | 'class_master' | 'subject_teacher'
   ) => {
-    const base = member.roleTemplates.filter(
+    if (!editorDraft) return;
+    const base = editorDraft.roleTemplates.filter(
       (r) => r !== 'platform_owner' && r !== 'school_admin' && r !== 'principal'
     );
     const hasRole = base.includes(role);
     const nextTemplates = hasRole ? base.filter((r) => r !== role) : [...base, role];
     if (nextTemplates.length === 0) {
-      setFeedback('');
-      setErrorMsg('Keep at least one active role assigned to this staff member.');
+      setEditorError('Keep at least one active role assigned, or choose Unassigned (No Role).');
       return;
     }
-    const updated = applyCustomRoleTemplatesToMember(member, nextTemplates);
-    onUpdateMember(updated);
-    showSuccess(`Updated roles for ${member.displayName} to ${updated.roleLabel}.`);
+    const preview = applyCustomRoleTemplatesToMember(member, nextTemplates);
+    mutateEditorDraft((prev) => ({
+      ...prev,
+      roleTemplates: [...preview.roleTemplates],
+      roleLabel: preview.roleLabel,
+      permissions: [...preview.permissions],
+      isApprovedPrincipal: Boolean(preview.isApprovedPrincipal),
+      classMasterClassIds:
+        role === 'class_master' && hasRole ? [] : prev.classMasterClassIds,
+    }));
   };
 
-  const toggleMemberClassMaster = (member: SchoolMember, classId: string) => {
-    const exists = member.classMasterClassIds.includes(classId);
-    const nextClassMasterIds = exists
-      ? member.classMasterClassIds.filter((id) => id !== classId)
-      : [...member.classMasterClassIds, classId];
-    onUpdateMember({
-      ...member,
-      classMasterClassIds: nextClassMasterIds,
-      updatedAt: new Date().toISOString(),
+  const toggleEditorClassMaster = (member: SchoolMember, classId: string) => {
+    if (!editorDraft) return;
+    const exists = editorDraft.classMasterClassIds.includes(classId);
+    if (exists) {
+      mutateEditorDraft((prev) => ({
+        ...prev,
+        classMasterClassIds: [],
+      }));
+      return;
+    }
+    // Rule 1: same teacher cannot hold Class Master role for two different classes
+    const stagedOther = editorDraft.classMasterClassIds.find((id) => id !== classId);
+    if (stagedOther) {
+      const otherCls = dataset.classes.find((c) => c.id === stagedOther);
+      setEditorError(
+        `${member.displayName} is already selected as Class Master for ${otherCls ? formatClassWithArm(otherCls.name, otherCls.arm) : stagedOther}. Uncheck that class first — one teacher cannot take the Class Master role twice.`
+      );
+      return;
+    }
+    // Rule 2: two different teachers cannot share Class Master role on the same class
+    const validation = validateClassMasterAssignment({
+      classes: dataset.classes,
+      members: dataset.members,
+      classId,
+      teacherUid: member.uid,
+    });
+    if (!validation.allowed) {
+      setEditorError(validation.reason ?? 'Cannot assign Class Master due to an existing assignment.');
+      return;
+    }
+    mutateEditorDraft((prev) => ({
+      ...prev,
+      classMasterClassIds: [classId],
+      roleTemplates: prev.roleTemplates.includes('class_master') || prev.roleTemplates.includes('principal')
+        ? prev.roleTemplates
+        : [...prev.roleTemplates, 'class_master'],
+    }));
+  };
+
+  const toggleEditorSubjectPair = (classId: string, subjectId: string) => {
+    mutateEditorDraft((prev) => {
+      const exists = prev.subjectPairs.some(
+        (p) => p.classId === classId && p.subjectId === subjectId
+      );
+      const nextPairs = exists
+        ? prev.subjectPairs.filter((p) => !(p.classId === classId && p.subjectId === subjectId))
+        : [...prev.subjectPairs, { classId, subjectId }];
+      return {
+        ...prev,
+        subjectPairs: nextPairs,
+      };
     });
   };
 
-  const toggleMemberSubjectAssignment = (member: SchoolMember, classId: string, subjectId: string) => {
-    const exists = member.assignedSubjectAssignments.some(
-      (a) => a.classId === classId && a.subjectId === subjectId
+  const handleSaveEditorDraft = (member: SchoolMember) => {
+    if (!editorDraft) return;
+    writeStaffDraft(member.uid, editorDraft);
+    setDraftVersion((v) => v + 1);
+    setEditorSavedState('draft');
+    setEditorError('');
+    setEditorNotice('Draft saved locally. Click Save when ready to apply, then Close.');
+  };
+
+  const handleDiscardEditorDraft = (member: SchoolMember) => {
+    removeStaffDraft(member.uid);
+    setDraftVersion((v) => v + 1);
+    setEditorDraft(buildDraftFromMember(member));
+    setEditorDirty(false);
+    setEditorSavedState('idle');
+    setEditorError('');
+    setEditorNotice('Draft discarded — restored saved record.');
+  };
+
+  const handleCommitEditorSave = (member: SchoolMember) => {
+    if (!editorDraft) return;
+    setEditorError('');
+    const uniqueClassMasterIds = Array.from(new Set(editorDraft.classMasterClassIds));
+    if (uniqueClassMasterIds.length > 1) {
+      setEditorError('One teacher cannot hold the Class Master role for more than one class.');
+      return;
+    }
+    if (uniqueClassMasterIds.length === 1) {
+      const cmCheck = validateClassMasterAssignment({
+        classes: dataset.classes,
+        members: dataset.members,
+        classId: uniqueClassMasterIds[0],
+        teacherUid: member.uid,
+      });
+      if (!cmCheck.allowed) {
+        setEditorError(cmCheck.reason ?? 'Cannot assign Class Master due to a conflict.');
+        return;
+      }
+    }
+    const isDemotingSolePrincipal =
+      member.isApprovedPrincipal &&
+      !editorDraft.roleTemplates.includes('principal') &&
+      approvedPrincipalsCount <= 1;
+    if (isDemotingSolePrincipal) {
+      setEditorError('Assign another approved Principal before changing this Principal to a different role.');
+      return;
+    }
+
+    const updatedMember: SchoolMember = {
+      ...member,
+      roleTemplates: editorDraft.roleTemplates,
+      roleLabel: editorDraft.roleTemplates.length === 0 ? 'Unassigned' : editorDraft.roleLabel,
+      permissions: editorDraft.permissions,
+      isApprovedPrincipal: editorDraft.isApprovedPrincipal,
+      isInitialRegistrant: editorDraft.isInitialRegistrant,
+      classMasterClassIds: uniqueClassMasterIds,
+      assignedSubjectAssignments:
+        editorDraft.roleTemplates.length === 0 ? [] : editorDraft.subjectPairs,
+      assignedClassIds:
+        editorDraft.roleTemplates.length === 0
+          ? []
+          : [...new Set(editorDraft.subjectPairs.map((p) => p.classId))],
+      updatedAt: new Date().toISOString(),
+    };
+    onUpdateMember(updatedMember, editorDraft.subjectPairs);
+    removeStaffDraft(member.uid);
+    setDraftVersion((v) => v + 1);
+    setEditorDirty(false);
+    setEditorSavedState('saved');
+    setEditorNotice(`Saved changes for ${member.displayName}. You can now click Close.`);
+    showSuccess(
+      `Saved ${member.displayName}: ${updatedMember.roleLabel}, ${updatedMember.assignedSubjectAssignments.length} subject(s), ${uniqueClassMasterIds.length} Class Master class(es).`
     );
-    const nextAssignments = exists
-      ? member.assignedSubjectAssignments.filter(
-          (a) => !(a.classId === classId && a.subjectId === subjectId)
-        )
-      : [...member.assignedSubjectAssignments, { classId, subjectId }];
-    const nextClassIds = [...new Set(nextAssignments.map((a) => a.classId))];
-    onUpdateMember({
-      ...member,
-      assignedClassIds: nextClassIds,
-      assignedSubjectAssignments: nextAssignments,
-      updatedAt: new Date().toISOString(),
-    });
   };
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-950">Teachers &amp; Staff Management</h2>
+          <h2 className="text-xl font-bold text-slate-950">Staffs &amp; Assignments</h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Change staff roles, assign classes and subjects, deactivate or reactivate accounts, remove staff, and issue QR invitations.
+            Register staff, combine responsibilities, assign classes and approved subjects, control Class Master delegation, and issue QR invitations.
           </p>
         </div>
-        {canManageTeachers && !maintenance?.underMaintenance && (
-          <button
-            type="button"
-            onClick={() => setShowInviteForm((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 whitespace-nowrap"
-          >
-            <QrCode className="w-4 h-4" aria-hidden="true" />
-            {showInviteForm ? 'Hide Invite Form' : 'Invite Teacher (QR)'}
-          </button>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {canManagePermissions && onToggleClassMasterDelegation && (
+            <label className="inline-flex items-center gap-2 px-3 py-2 rounded-md border border-slate-200 bg-white text-xs font-medium text-slate-800 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={dataset.school.allowClassMasterSubjectAssignment !== false}
+                onChange={(e) => onToggleClassMasterDelegation(e.target.checked)}
+              />
+              Allow Class Master Subject Assignment
+            </label>
+          )}
+          {canManageTeachers && !maintenance?.underMaintenance && (
+            <button
+              type="button"
+              onClick={() => {
+                if (showInviteForm) {
+                  inviteGuard.requestClose(() => {
+                    setTeacherName('');
+                    setPhone('');
+                    setSelectedSubjectIds([]);
+                    setShowInviteForm(false);
+                  });
+                } else {
+                  setShowInviteForm(true);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 whitespace-nowrap"
+            >
+              <QrCode className="w-4 h-4" aria-hidden="true" />
+              {showInviteForm ? 'Hide Invite Form' : 'Invite Staff (QR)'}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Staff Summary Metrics */}
@@ -907,16 +1209,8 @@ export function TeachersAndInvitesPanel({
       {maintenance?.underMaintenance && (
         <MaintenanceNotice moduleLabel="Teacher Activities" reason={maintenance.reason} />
       )}
-      {errorMsg && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded text-sm text-red-800">
-          {errorMsg}
-        </div>
-      )}
-      {feedback && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-sm text-emerald-900">
-          {feedback}
-        </div>
-      )}
+      <ActionNotice message={errorMsg} kind="error" duration="6s" onDismiss={() => setErrorMsg('')} />
+      <ActionNotice message={feedback} kind="success" duration="4s" onDismiss={() => setFeedback('')} />
 
       {canManageTeachers && showInviteForm && !maintenance?.underMaintenance && (
         <form onSubmit={handleGenerateInvite} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
@@ -1033,7 +1327,14 @@ export function TeachersAndInvitesPanel({
             </button>
             <button
               type="button"
-              onClick={() => setShowInviteForm(false)}
+              onClick={() =>
+                inviteGuard.requestClose(() => {
+                  setTeacherName('');
+                  setPhone('');
+                  setSelectedSubjectIds([]);
+                  setShowInviteForm(false);
+                })
+              }
               className="px-4 py-2 text-sm font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50"
             >
               Cancel
@@ -1060,7 +1361,7 @@ export function TeachersAndInvitesPanel({
             className="px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white"
           >
             <option value="all">All Roles</option>
-            {STAFF_ROLE_PRESET_OPTIONS.map((opt) => (
+            {STAFF_ROLE_ASSIGN_OPTIONS.map((opt) => (
               <option key={opt.key} value={opt.key}>{opt.label}</option>
             ))}
           </select>
@@ -1089,22 +1390,25 @@ export function TeachersAndInvitesPanel({
         <table className="w-full text-sm">
           <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
             <tr>
+              <th className="py-3 px-3 w-12 text-center">S/N</th>
+              <th className="py-3 px-4">Staff Name</th>
               <th className="py-3 px-4">Staff ID</th>
-              <th className="py-3 px-4">Teacher / Staff</th>
-              <th className="py-3 px-4">Role</th>
+              <th className="py-3 px-4">Responsibilities</th>
+              <th className="py-3 px-4">Assigned Classes &amp; Subjects</th>
               <th className="py-3 px-4">Status</th>
+              <th className="py-3 px-4">Contact</th>
               <th className="py-3 px-4 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
             {filteredMembers.length === 0 ? (
               <tr>
-                <td colSpan={5} className="py-8 text-center text-slate-500 text-sm">
+                <td colSpan={8} className="py-8 text-center text-slate-500 text-sm">
                   No staff members match the current search or filter.
                 </td>
               </tr>
             ) : (
-              filteredMembers.map((m) => {
+              filteredMembers.map((m, idx) => {
                 const isSelf = m.uid === actor.uid;
                 const toggleGuard = canToggleMemberStatus(
                   actor.uid,
@@ -1122,24 +1426,33 @@ export function TeachersAndInvitesPanel({
                 const currentPreset = resolveRolePresetKey(m);
                 const isSolePrincipal =
                   m.isApprovedPrincipal && approvedPrincipalsCount <= 1;
+                const effectiveAssignments = getEffectiveTeacherAssignments(dataset, m);
+                const classNames = (m.classMasterClassIds ?? [])
+                  .map((cid) => dataset.classes.find((c) => c.id === cid))
+                  .filter(Boolean)
+                  .map((c) => (c ? c.code || c.name : ''));
+                const subjectCodes = Array.from(
+                  new Set(
+                    effectiveAssignments
+                      .map((a) => dataset.subjects.find((s) => s.id === a.subjectId)?.code)
+                      .filter(Boolean)
+                  )
+                );
 
                 return (
                   <tr
                     key={m.uid}
                     className={`${isDeactivated ? 'bg-slate-50/70' : 'hover:bg-slate-50'}`}
                   >
-                    <td className="py-3 px-4 font-mono text-xs text-slate-700 align-top">
-                      {m.staffId}
+                    <td className="py-3 px-3 text-center font-mono text-xs text-slate-500 align-top">
+                      {idx + 1}
                     </td>
                     <td className="py-3 px-4 align-top">
                       <p className={`font-medium ${isDeactivated ? 'text-slate-500 line-through' : 'text-slate-900'}`}>
-                        {m.displayName}
+                        {formatPersonName(m.displayName)}
                         {isSelf && (
                           <span className="ml-2 text-xs font-normal text-blue-900">(You)</span>
                         )}
-                      </p>
-                      <p className="text-xs text-slate-500">
-                        {m.email || `Activated via ${m.activationMethod}`}
                       </p>
                       {m.isApprovedPrincipal && (
                         <p className="text-xs font-medium text-emerald-700 mt-0.5">Approved Principal</p>
@@ -1147,6 +1460,12 @@ export function TeachersAndInvitesPanel({
                       {m.isInitialRegistrant && !m.isApprovedPrincipal && (
                         <p className="text-xs text-amber-800 mt-0.5">Initial Registrant (removable after Principal assignment)</p>
                       )}
+                      {hasSavedDraft(m.uid) && (
+                        <p className="text-xs font-medium text-amber-700 mt-0.5">Draft saved</p>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 font-mono text-xs text-slate-700 align-top whitespace-nowrap">
+                      {m.staffId}
                     </td>
                     <td className="py-3 px-4 align-top">
                       {canManagePermissions ? (
@@ -1161,23 +1480,33 @@ export function TeachersAndInvitesPanel({
                             }
                             className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white text-slate-900 disabled:bg-slate-100 disabled:text-slate-500"
                           >
-                            {STAFF_ROLE_PRESET_OPTIONS.map((opt) => (
+                            {STAFF_ROLE_ASSIGN_OPTIONS.map((opt) => (
                               <option key={opt.key} value={opt.key}>{opt.label}</option>
                             ))}
                           </select>
-                          <p className="text-[11px] text-slate-500 font-mono">
-                            {m.permissions.length} permissions
-                            {m.assignedSubjectAssignments.length > 0
-                              ? ` · ${m.assignedSubjectAssignments.length} subject${m.assignedSubjectAssignments.length === 1 ? '' : 's'}`
-                              : ''}
-                          </p>
                         </div>
                       ) : (
-                        <span className="text-slate-700">{resolveStaffDisplayRole(m)}</span>
+                        <span className="text-slate-700 text-xs">{resolveStaffDisplayRole(m)}</span>
                       )}
+                    </td>
+                    <td className="py-3 px-4 align-top text-xs text-slate-700 space-y-0.5">
+                      <div>
+                        <span className="text-slate-500">Classes:</span>{' '}
+                        {classNames.length ? classNames.join(', ') : '—'}
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Subjects:</span>{' '}
+                        {subjectCodes.length ? subjectCodes.join(', ') : '—'}
+                      </div>
                     </td>
                     <td className="py-3 px-4 align-top">
                       <StatusText status={isDeactivated ? 'Deactivated' : m.status} className="text-xs" />
+                    </td>
+                    <td className="py-3 px-4 align-top text-xs text-slate-600">
+                      <p>{m.phone || '—'}</p>
+                      <p className="truncate max-w-[170px] text-slate-500">
+                        {m.email || `Via ${m.activationMethod}`}
+                      </p>
                     </td>
                     <td className="py-3 px-4 text-right align-top whitespace-nowrap">
                       <div className="inline-flex flex-wrap items-center justify-end gap-3">
@@ -1185,9 +1514,9 @@ export function TeachersAndInvitesPanel({
                           <button
                             type="button"
                             onClick={() => handleOpenEditor(m.uid)}
-                            className="text-xs font-medium text-blue-900 hover:underline"
+                            className="text-xs font-semibold text-blue-900 hover:underline"
                           >
-                            {editingMemberUid === m.uid ? 'Close' : 'Permissions'}
+                            {editingMemberUid === m.uid ? 'Close' : 'Assignments'}
                           </button>
                         )}
 
@@ -1279,147 +1608,378 @@ export function TeachersAndInvitesPanel({
         </table>
       </section>
 
-      {editingMember && canManagePermissions && (
-        <section
-          ref={editorRef}
-          className="bg-white border border-slate-200 rounded-lg p-5 space-y-5"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h3 className="text-base font-semibold text-slate-950">
-                Manage Role &amp; Permissions — {editingMember.displayName} ({editingMember.staffId})
-              </h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Assign a standard role preset, configure class/subject duties, or adjust individual permissions.
-              </p>
+      {editingMember && editorDraft && canManagePermissions && (() => {
+        const selectedClassMasterId = editorDraft.classMasterClassIds[0];
+        const currentClassMasterConflict = editClassId
+          ? validateClassMasterAssignment({
+              classes: dataset.classes,
+              members: dataset.members,
+              classId: editClassId,
+              teacherUid: editingMember.uid,
+            })
+          : { allowed: true };
+        const classMasterOwnerForSelectedClass = editClassId
+          ? getClassMasterForClass(dataset.classes, dataset.members, editClassId)
+          : undefined;
+        const isSelectedClassChecked = editClassId
+          ? editorDraft.classMasterClassIds.includes(editClassId)
+          : false;
+        const otherClassesHeld = getMemberClassMasterClassIds(
+          dataset.classes,
+          dataset.members,
+          editingMember.uid
+        ).filter((id) => id !== editClassId);
+        const totalSelectedClasses = new Set(editorDraft.subjectPairs.map((p) => p.classId)).size;
+        const draftExists = hasSavedDraft(editingMember.uid);
+
+        return (
+          <section
+            ref={editorRef}
+            className="bg-white border border-slate-300 rounded-lg p-5 space-y-5 shadow-sm"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-semibold text-slate-950">
+                    Manage Role &amp; Permissions — {editingMember.displayName} ({editingMember.staffId})
+                  </h3>
+                  {editorSavedState === 'saved' && !editorDirty && (
+                    <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5">
+                      Saved
+                    </span>
+                  )}
+                  {editorSavedState === 'draft' && (
+                    <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">
+                      Draft saved
+                    </span>
+                  )}
+                  {editorDirty && editorSavedState !== 'draft' && (
+                    <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">
+                      Unsaved changes
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  One teacher can take multiple subjects, but only one Class Master role per teacher and per class. Click <strong>Save</strong> (or <strong>Save Draft</strong>) before pressing <strong>Close</strong>.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {draftExists && (
+                  <button
+                    type="button"
+                    onClick={() => handleDiscardEditorDraft(editingMember)}
+                    className="text-xs font-medium text-red-700 border border-red-200 bg-red-50 rounded px-2.5 py-1.5 hover:bg-red-100"
+                  >
+                    Discard Draft
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleSaveEditorDraft(editingMember)}
+                  className="text-xs font-semibold text-amber-900 border border-amber-300 bg-amber-50 rounded px-3 py-1.5 hover:bg-amber-100"
+                >
+                  Save Draft
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCommitEditorSave(editingMember)}
+                  className="text-xs font-semibold bg-[#0F2A44] text-white rounded px-3.5 py-1.5 hover:bg-blue-900"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={requestCloseEditor}
+                  className="text-xs font-medium text-slate-700 hover:text-slate-950 border border-slate-300 bg-white rounded px-3 py-1.5"
+                >
+                  Close
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setEditingMemberUid(null)}
-              className="text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-300 rounded px-2.5 py-1"
-            >
-              Close
-            </button>
-          </div>
 
-          <div className="flex flex-wrap gap-1.5">
-            {SCHOOL_SELECTABLE_ROLES.map((tpl) => (
-              <button
-                key={tpl}
-                type="button"
-                onClick={() => handleRolePresetChange(editingMember, tpl)}
-                className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded hover:bg-slate-50 text-slate-800"
-              >
-                {tpl === 'principal' ? 'Assign as Approved Principal' : ROLE_TEMPLATE_LABELS[tpl]}
-              </button>
-            ))}
-          </div>
-
-          {!editingMember.roleTemplates.includes('principal') &&
-            !editingMember.roleTemplates.includes('school_admin') && (
-              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-                <div className="text-xs text-slate-700">
-                  <p className="font-semibold text-slate-900">
-                    Multi-Role Assignment (Combine Responsibilities Anytime)
-                  </p>
-                  <p className="mt-0.5">
-                    Combine Exam Officer, Class Master (shows &ldquo;My Assigned Class&rdquo; &amp; &ldquo;Subjects &amp; Subject Teachers&rdquo;), and Subject Teacher on the same account — even if originally invited as a single role.
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-4 text-xs">
-                  {(['exam_officer', 'class_master', 'subject_teacher'] as const).map((r) => (
-                    <label key={r} className="inline-flex items-center gap-2 font-medium text-slate-900 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editingMember.roleTemplates.includes(r)}
-                        onChange={() => toggleMemberAdditionalRole(editingMember, r)}
-                      />
-                      {ROLE_TEMPLATE_LABELS[r]}
-                    </label>
-                  ))}
-                </div>
+            {editorError && (
+              <div role="alert" className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+                {editorError}
+              </div>
+            )}
+            {editorNotice && (
+              <div role="status" className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2">
+                {editorNotice}
               </div>
             )}
 
-          {/* Class & Subject Assignments */}
-          {dataset.classes.length > 0 && (
-            <div className="border-t border-slate-200 pt-4 space-y-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <h4 className="text-sm font-semibold text-slate-900">Assigned Class &amp; Subjects</h4>
-                <select
-                  aria-label="Select class for assignment"
-                  value={editClassId}
-                  onChange={(e) => setEditClassId(e.target.value)}
-                  className="px-2.5 py-1 border border-slate-300 rounded text-xs bg-white"
-                >
-                  {dataset.classes.map((c) => (
-                    <option key={c.id} value={c.id}>{formatClassWithArm(c.name, c.arm)}</option>
-                  ))}
-                </select>
-                {editClassId && (
-                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={editingMember.classMasterClassIds.includes(editClassId)}
-                      onChange={() => toggleMemberClassMaster(editingMember, editClassId)}
-                    />
-                    Class Master for this class
-                  </label>
-                )}
-              </div>
-              {editClassId && dataset.subjects.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 text-xs">
-                  {dataset.subjects.map((sub) => {
-                    const assigned = editingMember.assignedSubjectAssignments.some(
-                      (a) => a.classId === editClassId && a.subjectId === sub.id
-                    );
-                    return (
-                      <button
-                        key={sub.id}
-                        type="button"
-                        onClick={() => toggleMemberSubjectAssignment(editingMember, editClassId, sub.id)}
-                        className={`px-2.5 py-1 rounded border transition-colors ${
-                          assigned
-                            ? 'bg-blue-900 text-white border-blue-900'
-                            : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-                        }`}
-                      >
-                        {sub.code} | {sub.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="border-t border-slate-200 pt-4">
-            <h4 className="text-sm font-semibold text-slate-900 mb-2">Individual Permissions</h4>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
-              {ALL_PERMISSIONS.map((perm) => {
-                const checked = editingMember.permissions.includes(perm.key);
+            <div className="flex flex-wrap gap-1.5">
+              {STAFF_ROLE_ASSIGN_OPTIONS.filter((opt) =>
+                opt.key === 'unassigned' ||
+                opt.key === 'principal' ||
+                opt.key === 'exam_officer' ||
+                opt.key === 'class_master' ||
+                opt.key === 'subject_teacher'
+              ).map((opt) => {
+                const isActivePreset =
+                  opt.key === 'unassigned'
+                    ? editorDraft.roleTemplates.length === 0
+                    : editorDraft.roleTemplates.length === 1 &&
+                      editorDraft.roleTemplates[0] === opt.key;
                 return (
-                  <label
-                    key={perm.key}
-                    className="flex items-start gap-2 p-2 border border-slate-200 rounded cursor-pointer hover:bg-slate-50"
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => handleEditorPresetClick(editingMember, opt.key)}
+                    className={`px-2.5 py-1.5 text-xs font-medium border rounded ${
+                      isActivePreset
+                        ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
+                        : 'border-slate-300 hover:bg-slate-50 text-slate-800'
+                    }`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleMemberPermission(editingMember, perm.key)}
-                      className="mt-0.5"
-                    />
-                    <span>
-                      <span className="font-medium text-slate-900 block">{perm.label}</span>
-                      <span className="text-slate-500">{perm.group}</span>
-                    </span>
-                  </label>
+                    {opt.key === 'principal' ? 'Assign as Approved Principal' : opt.label}
+                  </button>
                 );
               })}
             </div>
-          </div>
-        </section>
-      )}
+
+            {!editorDraft.roleTemplates.includes('principal') &&
+              !editorDraft.roleTemplates.includes('school_admin') && (
+                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+                  <div className="text-xs text-slate-700">
+                    <p className="font-semibold text-slate-900">
+                      Multi-Role Assignment (Combine Responsibilities Anytime)
+                    </p>
+                    <p className="mt-0.5">
+                      Combine Exam Officer, Class Master (one class maximum), and Subject Teacher (multiple subjects allowed) on the same account.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-4 text-xs">
+                    {(['exam_officer', 'class_master', 'subject_teacher'] as const).map((r) => (
+                      <label key={r} className="inline-flex items-center gap-2 font-medium text-slate-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={editorDraft.roleTemplates.includes(r)}
+                          onChange={() => toggleEditorAdditionalRole(editingMember, r)}
+                        />
+                        {ROLE_TEMPLATE_LABELS[r]}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            {/* Class & Subject Assignments */}
+            {dataset.classes.length > 0 && (
+              <div className="border-t border-slate-200 pt-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <h4 className="text-sm font-semibold text-slate-900">Assigned Class &amp; Subjects</h4>
+                    <select
+                      aria-label="Select class for assignment"
+                      value={editClassId}
+                      onChange={(e) => {
+                        setEditClassId(e.target.value);
+                        setEditorError('');
+                      }}
+                      className="px-2.5 py-1 border border-slate-300 rounded text-xs bg-white"
+                    >
+                      {dataset.classes.map((c) => (
+                        <option key={c.id} value={c.id}>{formatClassWithArm(c.name, c.arm)}</option>
+                      ))}
+                    </select>
+                    {editClassId && (
+                      <label
+                        className={`inline-flex items-center gap-1.5 text-xs ${
+                          !isSelectedClassChecked &&
+                          (!currentClassMasterConflict.allowed ||
+                            (selectedClassMasterId && selectedClassMasterId !== editClassId))
+                            ? 'text-slate-400 cursor-not-allowed'
+                            : 'text-slate-700 cursor-pointer'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isSelectedClassChecked}
+                          disabled={
+                            !isSelectedClassChecked &&
+                            (!currentClassMasterConflict.allowed ||
+                              Boolean(selectedClassMasterId && selectedClassMasterId !== editClassId))
+                          }
+                          onChange={() => toggleEditorClassMaster(editingMember, editClassId)}
+                        />
+                        Class Master for this class
+                      </label>
+                    )}
+                  </div>
+                  <span className="text-xs font-mono text-slate-600">
+                    {editorDraft.subjectPairs.length} subject(s) across {totalSelectedClasses} class(es)
+                  </span>
+                </div>
+
+                {editClassId && !isSelectedClassChecked && (
+                  <>
+                    {classMasterOwnerForSelectedClass &&
+                      classMasterOwnerForSelectedClass.uid !== editingMember.uid && (
+                        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
+                          This class already has <strong>{classMasterOwnerForSelectedClass.displayName}</strong> as Class Master. Two teachers cannot share the same class. Unassign them first to reassign.
+                        </p>
+                      )}
+                    {selectedClassMasterId && selectedClassMasterId !== editClassId && (
+                      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
+                        {editingMember.displayName} is already Class Master of{' '}
+                        <strong>
+                          {(() => {
+                            const c = dataset.classes.find((cls) => cls.id === selectedClassMasterId);
+                            return c ? formatClassWithArm(c.name, c.arm) : selectedClassMasterId;
+                          })()}
+                        </strong>
+                        . One teacher cannot hold the Class Master role twice.
+                      </p>
+                    )}
+                    {!selectedClassMasterId && otherClassesHeld.length > 0 && (
+                      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
+                        {editingMember.displayName} currently holds Class Master role on another class. Save unassigning that class first before assigning a new one.
+                      </p>
+                    )}
+                  </>
+                )}
+
+                {editClassId && (() => {
+                  const selectedClass = dataset.classes.find((c) => c.id === editClassId);
+                  const approvedIds = new Set(selectedClass?.subjectIds ?? []);
+                  const approvedClassSubjects = dataset.subjects.filter(
+                    (s) => approvedIds.has(s.id) && s.isActive !== false
+                  );
+                  if (approvedClassSubjects.length === 0) {
+                    return (
+                      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                        No subjects are linked to this class yet. Configure approved subjects in <strong>Class Subject Setup</strong> first.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="space-y-2">
+                      <p className="text-[11px] text-slate-500">
+                        Select one or more subjects linked to <strong>{selectedClass?.name}</strong> (a teacher may take multiple subjects across classes):
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 text-xs">
+                        {approvedClassSubjects.map((sub) => {
+                          const assigned = editorDraft.subjectPairs.some(
+                            (a) => a.classId === editClassId && a.subjectId === sub.id
+                          );
+                          return (
+                            <button
+                              key={sub.id}
+                              type="button"
+                              onClick={() => toggleEditorSubjectPair(editClassId, sub.id)}
+                              className={`px-2.5 py-1 rounded border transition-colors ${
+                                assigned
+                                  ? 'bg-blue-900 text-white border-blue-900'
+                                  : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              {sub.code} | {sub.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {editorDraft.subjectPairs.length > 0 && (
+                  <div className="pt-2 border-t border-slate-100">
+                    <p className="text-[11px] font-semibold text-slate-600 mb-1.5">
+                      Selected Subjects ({editorDraft.subjectPairs.length}):
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      {editorDraft.subjectPairs.map((pair) => {
+                        const c = dataset.classes.find((cls) => cls.id === pair.classId);
+                        const s = dataset.subjects.find((sub) => sub.id === pair.subjectId);
+                        return (
+                          <button
+                            key={`${pair.classId}__${pair.subjectId}`}
+                            type="button"
+                            onClick={() => toggleEditorSubjectPair(pair.classId, pair.subjectId)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-800 border border-slate-200 hover:bg-red-50 hover:text-red-800 hover:border-red-200"
+                            title="Click to remove this subject assignment"
+                          >
+                            <span>{c?.code || c?.name || pair.classId} · {s?.code || s?.name || pair.subjectId}</span>
+                            <span aria-hidden="true">×</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="border-t border-slate-200 pt-4">
+              <h4 className="text-sm font-semibold text-slate-900 mb-2">Individual Permissions</h4>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+                {ALL_PERMISSIONS.map((perm) => {
+                  const checked = editorDraft.permissions.includes(perm.key);
+                  return (
+                    <label
+                      key={perm.key}
+                      className="flex items-start gap-2 p-2 border border-slate-200 rounded cursor-pointer hover:bg-slate-50"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleEditorPermission(perm.key)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <span className="font-medium text-slate-900 block">{perm.label}</span>
+                        <span className="text-slate-500">{perm.group}</span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="border-t border-slate-200 pt-3 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-500">
+                {editorDirty
+                  ? 'You have unsaved changes. Click Save or Save Draft before closing.'
+                  : editorSavedState === 'saved'
+                  ? 'All changes are saved. Press Close when done.'
+                  : 'No pending edits.'}
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSaveEditorDraft(editingMember)}
+                  className="text-xs font-semibold text-amber-900 border border-amber-300 bg-amber-50 rounded px-3 py-1.5 hover:bg-amber-100"
+                >
+                  Save Draft
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCommitEditorSave(editingMember)}
+                  className="text-xs font-semibold bg-[#0F2A44] text-white rounded px-3.5 py-1.5 hover:bg-blue-900"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={requestCloseEditor}
+                  className="text-xs font-medium text-slate-700 hover:text-slate-950 border border-slate-300 bg-white rounded px-3 py-1.5"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            <ConfirmDiscardModal
+              open={editorGuard.confirmOpen}
+              title="Discard unsaved staff changes?"
+              message="You have unsaved role or assignment edits for this staff member. Click Save or Save Draft to keep them, or Discard to close without saving."
+              onContinueEditing={editorGuard.handleContinueEditing}
+              onConfirmDiscard={editorGuard.handleConfirmDiscard}
+            />
+          </section>
+        );
+      })()}
 
       {/* Invitation History */}
       {dataset.invitations.length > 0 && (
@@ -1430,6 +1990,7 @@ export function TeachersAndInvitesPanel({
           <table className="w-full text-sm">
             <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
               <tr>
+                <th className="py-2.5 px-3 w-12 text-center">S/N</th>
                 <th className="py-2.5 px-4">Staff Member</th>
                 <th className="py-2.5 px-4">Staff ID</th>
                 <th className="py-2.5 px-4">Role</th>
@@ -1440,9 +2001,10 @@ export function TeachersAndInvitesPanel({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
-              {dataset.invitations.map((inv) => (
+              {dataset.invitations.map((inv, idx) => (
                 <tr key={inv.id}>
-                  <td className="py-2.5 px-4 font-medium">{inv.teacherName}</td>
+                  <td className="py-2.5 px-3 text-center font-mono text-xs text-slate-500">{idx + 1}</td>
+                  <td className="py-2.5 px-4 font-medium">{formatPersonName(inv.teacherName)}</td>
                   <td className="py-2.5 px-4 font-mono text-xs">{inv.staffId}</td>
                   <td className="py-2.5 px-4 text-xs text-slate-700">{inv.roleLabel}</td>
                   <td className="py-2.5 px-4 font-mono text-xs text-slate-500">{inv.displayTokenPreview}</td>
@@ -1476,6 +2038,14 @@ export function TeachersAndInvitesPanel({
           onClose={() => setActiveModal(null)}
         />
       )}
+
+      <ConfirmDiscardModal
+        open={inviteGuard.confirmOpen}
+        title="Discard unsaved staff invitation?"
+        message="You have entered staff invitation details that have not been generated yet. Discard them?"
+        onConfirmDiscard={inviteGuard.handleConfirmDiscard}
+        onContinueEditing={inviteGuard.handleContinueEditing}
+      />
     </div>
   );
 }

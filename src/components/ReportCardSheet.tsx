@@ -1,16 +1,24 @@
 import React from 'react';
 import { Download, Lock, Printer, X } from 'lucide-react';
-import type { ReportCardSnapshot } from '../types/smartreport';
+import type { ReportCardSnapshot, Subject } from '../types/smartreport';
 import {
   downloadBatchReportCardsPdf,
   downloadReportCardPdf,
 } from '../utils/pdfReportCard';
 import { isSafeDataImageUrl } from '../utils/security';
-import { formatApprovalStatusDisplay } from '../utils/academicEngine';
+import { formatApprovalStatusDisplay, sortReportCardLines } from '../utils/academicEngine';
+import { formatReportCardUpper } from '../utils/formatting';
 
-function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
+function SingleCardArticle({
+  card,
+  subjectsCatalog,
+}: {
+  card: ReportCardSnapshot;
+  subjectsCatalog?: Subject[];
+}) {
   const principalDisplay =
     card.signaturePrincipalName || card.approvedByName || 'School Principal';
+  const orderedSubjects = sortReportCardLines(card.subjects, subjectsCatalog);
 
   return (
     <article className="print-only-sheet bg-white border-2 border-slate-900 w-full max-w-[210mm] min-h-[275mm] mx-auto p-5 sm:p-8 text-slate-900 flex flex-col justify-between shadow-sm">
@@ -39,7 +47,7 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
 
           <div className="text-center flex-1 min-w-0">
             <h2 className="text-2xl sm:text-3xl md:text-[32px] font-extrabold text-blue-950 uppercase tracking-tight leading-tight">
-              {card.schoolName}
+              {formatReportCardUpper(card.schoolName)}
             </h2>
             {card.schoolAddress && (
               <p className="text-xs sm:text-sm font-medium text-slate-700 mt-1">
@@ -55,7 +63,7 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
         {/* Report Title Banner */}
         <div className="bg-blue-950 text-white py-2 px-4 text-center border border-blue-950">
           <p className="text-sm sm:text-base font-bold tracking-widest uppercase">
-            Student Academic Report Card
+            STUDENT ACADEMIC REPORT CARD
           </p>
         </div>
 
@@ -63,39 +71,39 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
         <section className="grid grid-cols-2 sm:grid-cols-3 border border-slate-800 text-xs sm:text-sm">
           <div className="p-2.5 border-b border-r border-slate-400">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Student Name
+              STUDENT NAME
             </p>
-            <p className="font-bold text-slate-950 mt-0.5">{card.studentName}</p>
+            <p className="font-bold text-slate-950 mt-0.5">{formatReportCardUpper(card.studentName)}</p>
           </div>
           <div className="p-2.5 border-b sm:border-r border-slate-400">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Student ID
+              STUDENT ID
             </p>
-            <p className="font-mono font-bold text-slate-950 mt-0.5">{card.studentNumber}</p>
+            <p className="font-mono font-bold text-slate-950 mt-0.5">{formatReportCardUpper(card.studentNumber)}</p>
           </div>
           <div className="p-2.5 border-b border-r sm:border-r-0 border-slate-400">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Class
+              CLASS
             </p>
-            <p className="font-bold text-slate-950 mt-0.5">{card.className}</p>
+            <p className="font-bold text-slate-950 mt-0.5">{formatReportCardUpper(card.className)}</p>
           </div>
           <div className="p-2.5 border-b sm:border-b-0 sm:border-r border-slate-400">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Academic Session
+              ACADEMIC SESSION
             </p>
-            <p className="font-semibold text-slate-900 mt-0.5">{card.sessionName}</p>
+            <p className="font-semibold text-slate-900 mt-0.5">{formatReportCardUpper(card.sessionName)}</p>
           </div>
           <div className="p-2.5 border-r border-slate-400">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Term
+              TERM
             </p>
-            <p className="font-semibold text-slate-900 mt-0.5">{card.termName}</p>
+            <p className="font-semibold text-slate-900 mt-0.5">{formatReportCardUpper(card.termName)}</p>
           </div>
           <div className="p-2.5">
             <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Approval Status
+              APPROVAL STATUS
             </p>
-            <p className="font-bold text-emerald-800 mt-0.5">{formatApprovalStatusDisplay(card.status)}</p>
+            <p className="font-bold text-emerald-800 mt-0.5">{formatReportCardUpper(formatApprovalStatusDisplay(card.status))}</p>
           </div>
         </section>
 
@@ -128,7 +136,7 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
               </tr>
             </thead>
             <tbody>
-              {card.subjects.map((line, index) => (
+              {orderedSubjects.map((line, index) => (
                 <tr
                   key={line.subjectId}
                   className={index % 2 === 1 ? 'bg-slate-50/90' : 'bg-white'}
@@ -138,12 +146,12 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
                   </td>
                   <td className="py-2.5 px-3 border border-slate-400 font-semibold text-slate-950 whitespace-nowrap">
                     <span className="font-mono text-xs text-blue-950 mr-1.5">
-                      {line.subjectCode}
+                      {formatReportCardUpper(line.subjectCode)}
                     </span>
                     <span className="text-slate-400 mr-1.5" aria-hidden="true">
                       |
                     </span>
-                    <span>{line.subjectName}</span>
+                    <span>{formatReportCardUpper(line.subjectName)}</span>
                   </td>
                   <td className="py-2.5 px-2.5 border border-slate-400 text-right font-mono tabular-nums whitespace-nowrap">
                     {line.combinedCa}
@@ -155,10 +163,10 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
                     {line.totalScore}
                   </td>
                   <td className="py-2.5 px-2.5 border border-slate-400 text-center font-mono font-extrabold text-blue-950 whitespace-nowrap">
-                    {line.grade}
+                    {formatReportCardUpper(line.grade)}
                   </td>
                   <td className="py-2.5 px-3 border border-slate-400 text-slate-800 whitespace-nowrap">
-                    {line.gradeDescription}
+                    {formatReportCardUpper(line.gradeDescription)}
                   </td>
                 </tr>
               ))}
@@ -170,7 +178,7 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
         <section className="grid grid-cols-2 sm:grid-cols-4 border-2 border-blue-950 bg-slate-50">
           <div className="p-3 border-b sm:border-b-0 border-r border-slate-400 text-center">
             <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-              Aggregate Score
+              AGGREGATE SCORE
             </p>
             <p className="text-2xl font-extrabold font-mono tabular-nums text-slate-950 mt-0.5">
               {card.aggregate}
@@ -178,7 +186,7 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
           </div>
           <div className="p-3 border-b sm:border-b-0 sm:border-r border-slate-400 bg-blue-50 text-center">
             <p className="text-[11px] font-bold uppercase tracking-wide text-blue-900">
-              Average (%)
+              AVERAGE (%)
             </p>
             <p className="text-2xl font-extrabold font-mono tabular-nums text-blue-950 mt-0.5">
               {card.average.toFixed(2)}%
@@ -186,7 +194,7 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
           </div>
           <div className="p-3 border-r border-slate-400 text-center">
             <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-              Class Position
+              CLASS POSITION
             </p>
             <p className="text-2xl font-extrabold font-mono tabular-nums text-blue-950 mt-0.5">
               {card.positionDisplay}
@@ -197,10 +205,10 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
           </div>
           <div className="p-3 text-center">
             <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-              Subjects Offered
+              SUBJECTS OFFERED
             </p>
             <p className="text-2xl font-extrabold font-mono tabular-nums text-slate-950 mt-0.5">
-              {card.subjects.length}
+              {orderedSubjects.length}
             </p>
           </div>
         </section>
@@ -209,16 +217,16 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
         {card.gradingConfigSnapshot && card.gradingConfigSnapshot.length > 0 && (
           <section className="border border-slate-400 px-3 py-2 bg-white">
             <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600 mb-1">
-              Grading Scale Key
+              GRADING SCALE KEY
             </p>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-800">
               {card.gradingConfigSnapshot.map((b) => (
                 <span key={b.label} className="whitespace-nowrap">
-                  <strong className="font-mono text-blue-950">{b.label}</strong>:{' '}
+                  <strong className="font-mono text-blue-950">{formatReportCardUpper(b.label)}</strong>:{' '}
                   <span className="font-mono">
                     {b.minScore}–{b.maxScore}%
                   </span>{' '}
-                  ({b.description})
+                  ({formatReportCardUpper(b.description)})
                 </span>
               ))}
             </div>
@@ -229,7 +237,7 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
         <section className="grid grid-cols-1 gap-3 text-sm">
           <div className="border border-slate-800 p-3.5 min-h-[68px]">
             <p className="text-xs font-bold uppercase tracking-wide text-blue-950">
-              Class Master / Teacher&apos;s Remark
+              CLASS MASTER / TEACHER&apos;S REMARK
             </p>
             <p className="mt-1.5 text-slate-900 leading-relaxed font-medium">
               {card.teacherRemark}
@@ -237,7 +245,7 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
           </div>
           <div className="border border-slate-800 p-3.5 min-h-[68px]">
             <p className="text-xs font-bold uppercase tracking-wide text-blue-950">
-              Principal&apos;s Remark
+              PRINCIPAL&apos;S REMARK
             </p>
             <p className="mt-1.5 text-slate-900 leading-relaxed font-medium">
               {card.principalRemark}
@@ -250,7 +258,7 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
       <footer className="mt-5 border border-slate-800 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
         <div className="space-y-1 text-sm">
           <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-            Next Term Resumption Date
+            NEXT TERM RESUMPTION DATE
           </p>
           <p className="text-base font-bold text-slate-950">
             {card.nextTermResumptionDate || 'To be announced'}
@@ -286,10 +294,12 @@ function SingleCardArticle({ card }: { card: ReportCardSnapshot }) {
 
 export function ReportCardSheet({
   card,
+  subjectsCatalog,
   canPrintDownload,
   onClose,
 }: {
   card: ReportCardSnapshot;
+  subjectsCatalog?: Subject[];
   canPrintDownload: boolean;
   onClose?: () => void;
 }) {
@@ -314,7 +324,7 @@ export function ReportCardSheet({
               </button>
               <button
                 type="button"
-                onClick={() => downloadReportCardPdf(card)}
+                onClick={() => downloadReportCardPdf(card, subjectsCatalog)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
@@ -340,17 +350,19 @@ export function ReportCardSheet({
         </div>
       </div>
 
-      <SingleCardArticle card={card} />
+      <SingleCardArticle card={card} subjectsCatalog={subjectsCatalog} />
     </div>
   );
 }
 
 export function BatchReportCardsView({
   cards,
+  subjectsCatalog,
   batchLabel,
   onClose,
 }: {
   cards: ReportCardSnapshot[];
+  subjectsCatalog?: Subject[];
   batchLabel: string;
   onClose: () => void;
 }) {
@@ -371,7 +383,7 @@ export function BatchReportCardsView({
           </button>
           <button
             type="button"
-            onClick={() => downloadBatchReportCardsPdf(cards, batchLabel)}
+            onClick={() => downloadBatchReportCardsPdf(cards, batchLabel, subjectsCatalog)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 whitespace-nowrap"
           >
             <Download className="w-4 h-4" aria-hidden="true" />
@@ -391,7 +403,7 @@ export function BatchReportCardsView({
       <div className="space-y-6">
         {cards.map((card, i) => (
           <div key={card.id} className={i > 0 ? 'break-before-page' : ''}>
-            <SingleCardArticle card={card} />
+            <SingleCardArticle card={card} subjectsCatalog={subjectsCatalog} />
           </div>
         ))}
       </div>

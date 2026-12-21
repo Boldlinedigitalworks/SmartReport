@@ -19,11 +19,13 @@ import {
   parseBulkStudentLines,
   resolveGrade,
   resolveRemarks,
+  sortReportCardLines,
+  sortSubjectsByPriority,
   validateAssessmentScores,
   validateGradeBands,
   validateRemarkBands,
 } from './academicEngine';
-import type { AssessmentRecord, GradeBand, RemarkBand, SchoolClass, Student, Subject } from '../types/smartreport';
+import type { AssessmentRecord, GradeBand, RemarkBand, ReportCardSubjectLine, SchoolClass, Student, Subject } from '../types/smartreport';
 
 const sampleGrades: GradeBand[] = [
   { label: 'A', minScore: 70, maxScore: 100, description: 'Distinction' },
@@ -286,6 +288,90 @@ test('compareByName sorts student and staff names alphabetically ignoring case',
   const sorted = [...names].sort(compareByName);
   assert.deepEqual(sorted, ['aminu Bello', 'Bala Musa', 'Isyaku Ibrahim Tofa', 'Zainab Umar']);
 });
+
+test('sortSubjectsByPriority orders English, Mathematics, 4 default core subjects, then remaining alphabetically', () => {
+  const input = [
+    { code: 'YRB', name: 'Yoruba' },
+    { code: 'PHY', name: 'Physics' },
+    { code: 'GOV', name: 'Government' },
+    { code: 'AGR', name: 'Agricultural Science' },
+    { code: 'ECO', name: 'Economics' },
+    { code: 'MTH', name: 'Mathematics' },
+    { code: 'BIO', name: 'Biology' },
+    { code: 'CHE', name: 'Chemistry' },
+    { code: 'ENG', name: 'English Language' },
+    { code: 'ARB', name: 'Arabic Studies' },
+  ];
+  const ordered = sortSubjectsByPriority(input).map((s) => s.code);
+  assert.deepEqual(ordered, [
+    'ENG',
+    'MTH',
+    'BIO',
+    'CHE',
+    'ECO',
+    'GOV',
+    'AGR',
+    'ARB',
+    'PHY',
+    'YRB',
+  ]);
+});
+
+test('sortSubjectsByPriority respects explicit isCore flags and custom sortOrder', () => {
+  const input = [
+    { code: 'MTH', name: 'Mathematics' },
+    { code: 'ENG', name: 'English Language' },
+    { code: 'PHY', name: 'Physics', isCore: true, sortOrder: 2 },
+    { code: 'ARB', name: 'Arabic Studies', isCore: true, sortOrder: 1 },
+    { code: 'BIO', name: 'Biology', isCore: true, sortOrder: 3 },
+    { code: 'CHE', name: 'Chemistry', isCore: true, sortOrder: 4 },
+    { code: 'ECO', name: 'Economics', isCore: true, sortOrder: 5 },
+    { code: 'GEO', name: 'Geography' },
+  ];
+  const ordered = sortSubjectsByPriority(input).map((s) => s.code);
+  assert.deepEqual(ordered, [
+    'ENG',
+    'MTH',
+    'ARB',
+    'PHY',
+    'BIO',
+    'CHE',
+    'ECO',
+    'GEO',
+  ]);
+});
+
+test('sortReportCardLines preserves English, Mathematics, 4 core order using optional catalog metadata', () => {
+  const mkLine = (subjectId: string, subjectCode: string, subjectName: string): ReportCardSubjectLine => ({
+    subjectId,
+    subjectCode,
+    subjectName,
+    ca1: 15,
+    ca2: 15,
+    exam: 50,
+    maxCa1: 20,
+    maxCa2: 20,
+    maxExam: 60,
+    combinedCa: 30,
+    totalScore: 80,
+    grade: 'A',
+    gradeDescription: 'Distinction',
+  });
+  const lines = [
+    mkLine('s-geo', 'GEO', 'Geography'),
+    mkLine('s-mth', 'MTH', 'Mathematics'),
+    mkLine('s-arb', 'ARB', 'Arabic Studies'),
+    mkLine('s-eng', 'ENG', 'English Language'),
+    mkLine('s-bio', 'BIO', 'Biology'),
+  ];
+  const catalog: Subject[] = [
+    { id: 's-arb', schoolId: 'sch-1', name: 'Arabic Studies', code: 'ARB', isCore: true, sortOrder: 1, createdAt: '' },
+    { id: 's-bio', schoolId: 'sch-1', name: 'Biology', code: 'BIO', isCore: true, sortOrder: 2, createdAt: '' },
+  ];
+  const ordered = sortReportCardLines(lines, catalog).map((l) => l.subjectCode);
+  assert.deepEqual(ordered, ['ENG', 'MTH', 'ARB', 'BIO', 'GEO']);
+});
+
 
 
 

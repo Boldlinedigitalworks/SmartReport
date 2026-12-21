@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
-import type { ReportCardSnapshot } from '../types/smartreport';
-import { formatApprovalStatusDisplay } from './academicEngine';
+import type { ReportCardSnapshot, Subject } from '../types/smartreport';
+import { formatApprovalStatusDisplay, sortReportCardLines } from './academicEngine';
+import { formatReportCardUpper } from './formatting';
 
 function detectImageFormat(dataUrl: string): 'PNG' | 'JPEG' | 'WEBP' {
   if (dataUrl.includes('image/jpeg') || dataUrl.includes('image/jpg')) return 'JPEG';
@@ -8,7 +9,11 @@ function detectImageFormat(dataUrl: string): 'PNG' | 'JPEG' | 'WEBP' {
   return 'PNG';
 }
 
-function drawReportCardPage(pdf: jsPDF, card: ReportCardSnapshot): void {
+function drawReportCardPage(
+  pdf: jsPDF,
+  card: ReportCardSnapshot,
+  subjectsCatalog?: Subject[]
+): void {
   const pageWidth = pdf.internal.pageSize.getWidth(); // 210mm
   const pageHeight = pdf.internal.pageSize.getHeight(); // 297mm
   const outer = 7;
@@ -72,7 +77,7 @@ function drawReportCardPage(pdf: jsPDF, card: ReportCardSnapshot): void {
 
   pdf.setTextColor(23, 37, 84);
   pdf.setFont('helvetica', 'bold');
-  const titleLines = pdf.splitTextToSize(card.schoolName.toUpperCase(), textAreaW) as string[];
+  const titleLines = pdf.splitTextToSize(formatReportCardUpper(card.schoolName), textAreaW) as string[];
   const schoolFontSize = titleLines.length > 1 ? 16 : 20;
   pdf.setFontSize(schoolFontSize);
   let titleY = titleLines.length > 1 ? y + 11 : y + 14;
@@ -123,12 +128,12 @@ function drawReportCardPage(pdf: jsPDF, card: ReportCardSnapshot): void {
   pdf.line(margin + colW3 * 2, y, margin + colW3 * 2, y + bioH);
 
   const bioFields = [
-    { label: 'STUDENT NAME', val: card.studentName, x: margin, y0: y },
-    { label: 'STUDENT ID', val: card.studentNumber, x: margin + colW3, y0: y },
-    { label: 'CLASS', val: card.className, x: margin + colW3 * 2, y0: y },
-    { label: 'ACADEMIC SESSION', val: card.sessionName, x: margin, y0: y + bioH / 2 },
-    { label: 'TERM', val: card.termName, x: margin + colW3, y0: y + bioH / 2 },
-    { label: 'APPROVAL STATUS', val: formatApprovalStatusDisplay(card.status), x: margin + colW3 * 2, y0: y + bioH / 2 },
+    { label: 'STUDENT NAME', val: formatReportCardUpper(card.studentName), x: margin, y0: y },
+    { label: 'STUDENT ID', val: formatReportCardUpper(card.studentNumber), x: margin + colW3, y0: y },
+    { label: 'CLASS', val: formatReportCardUpper(card.className), x: margin + colW3 * 2, y0: y },
+    { label: 'ACADEMIC SESSION', val: formatReportCardUpper(card.sessionName), x: margin, y0: y + bioH / 2 },
+    { label: 'TERM', val: formatReportCardUpper(card.termName), x: margin + colW3, y0: y + bioH / 2 },
+    { label: 'APPROVAL STATUS', val: formatReportCardUpper(formatApprovalStatusDisplay(card.status)), x: margin + colW3 * 2, y0: y + bioH / 2 },
   ];
   bioFields.forEach((f, idx) => {
     pdf.setFont('helvetica', 'bold');
@@ -167,12 +172,13 @@ function drawReportCardPage(pdf: jsPDF, card: ReportCardSnapshot): void {
   y += 9;
 
   // Calculate dynamic row height so table fills nicely even with 6–15 subjects
-  const subjectCount = Math.max(card.subjects.length, 1);
+  const orderedSubjects = sortReportCardLines(card.subjects, subjectsCatalog);
+  const subjectCount = Math.max(orderedSubjects.length, 1);
   const availTableH = Math.min(108, Math.max(66, subjectCount * 8.2));
   const rowH = Math.min(9.5, Math.max(6.8, availTableH / subjectCount));
 
   pdf.setFontSize(8.8);
-  card.subjects.forEach((line, idx) => {
+  orderedSubjects.forEach((line, idx) => {
     if (y + rowH > 205) return;
     if (idx % 2 === 1) {
       pdf.setFillColor(248, 250, 252);
@@ -183,12 +189,12 @@ function drawReportCardPage(pdf: jsPDF, card: ReportCardSnapshot): void {
 
     const vals = [
       String(idx + 1),
-      `${line.subjectCode} | ${line.subjectName}`,
+      `${formatReportCardUpper(line.subjectCode)} | ${formatReportCardUpper(line.subjectName)}`,
       String(line.combinedCa),
       String(line.exam),
       String(line.totalScore),
-      line.grade,
-      line.gradeDescription,
+      formatReportCardUpper(line.grade),
+      formatReportCardUpper(line.gradeDescription),
     ];
     let rx = margin;
     vals.forEach((val, i) => {
@@ -264,7 +270,7 @@ function drawReportCardPage(pdf: jsPDF, card: ReportCardSnapshot): void {
     pdf.setFontSize(7.6);
     pdf.setTextColor(15, 23, 42);
     const keyLine = card.gradingConfigSnapshot
-      .map((b) => `${b.label}: ${b.minScore}-${b.maxScore}% (${b.description})`)
+      .map((b) => `${formatReportCardUpper(b.label)}: ${b.minScore}-${b.maxScore}% (${formatReportCardUpper(b.description)})`)
       .join('   |   ');
     pdf.text(keyLine, margin + 2.5, y + 9.2, { maxWidth: contentWidth - 5 });
     y += keyH + 4.5;
@@ -363,26 +369,30 @@ function sanitizePdfFilename(raw: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
-export function downloadReportCardPdf(card: ReportCardSnapshot): void {
+export function downloadReportCardPdf(
+  card: ReportCardSnapshot,
+  subjectsCatalog?: Subject[]
+): void {
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  drawReportCardPage(pdf, card);
+  drawReportCardPage(pdf, card, subjectsCatalog);
   const safeStudent = sanitizePdfFilename(card.studentName);
   pdf.save(`${safeStudent}_Report_Card.pdf`);
 }
 
 export function downloadBatchReportCardsPdf(
   cards: ReportCardSnapshot[],
-  filenameLabel: string
+  filenameLabel: string,
+  subjectsCatalog?: Subject[]
 ): void {
   if (!cards.length) return;
   if (cards.length === 1) {
-    downloadReportCardPdf(cards[0]);
+    downloadReportCardPdf(cards[0], subjectsCatalog);
     return;
   }
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   cards.forEach((card, idx) => {
     if (idx > 0) pdf.addPage();
-    drawReportCardPage(pdf, card);
+    drawReportCardPage(pdf, card, subjectsCatalog);
   });
   const safeLabel = sanitizePdfFilename(filenameLabel);
   pdf.save(`${safeLabel}_Report_Cards.pdf`);

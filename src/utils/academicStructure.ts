@@ -7,7 +7,7 @@ import type {
   Subject,
   SubjectTeacherAssignment,
 } from '../types/smartreport';
-import { compareByName } from './academicEngine';
+import { compareByName, formatClassFullLabel } from './academicEngine';
 
 export function normalizeCode(raw: string): string {
   return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
@@ -359,6 +359,12 @@ export function validateSubjectTeacherAssignment(params: {
     };
   }
   if (!isPrincipalOrOwner) {
+    if (dataset.school.allowClassMasterSubjectAssignment === false) {
+      return {
+        allowed: false,
+        reason: 'The Principal has disabled Class Master subject-teacher assignment delegation. Contact the Principal.',
+      };
+    }
     if (!actor.permissions.includes('assign_subject_teachers')) {
       return { allowed: false, reason: 'You do not have permission to assign Subject Teachers.' };
     }
@@ -390,9 +396,111 @@ export function validateSubjectTeacherAssignment(params: {
   return { allowed: true };
 }
 
+export interface ClassMasterValidationResult {
+  allowed: boolean;
+  reason?: string;
+  conflictType?: 'teacher_already_assigned' | 'class_already_assigned';
+  conflictClass?: SchoolClass;
+  conflictMember?: SchoolMember;
+}
+
+/**
+ * Returns all class IDs for which a staff member currently holds the Class Master role,
+ * checking both the member record and class records so stale mirrors never bypass uniqueness.
+ */
+export function getMemberClassMasterClassIds(
+  classes: SchoolClass[],
+  members: SchoolMember[],
+  memberUid: string
+): string[] {
+  const member = members.find((m) => m.uid === memberUid);
+  const ids = new Set<string>(member?.classMasterClassIds ?? []);
+  for (const c of classes) {
+    if (c.classMasterUid === memberUid) ids.add(c.id);
+  }
+  return [...ids];
+}
+
+/**
+ * Returns the staff member currently holding the Class Master role for a class, if any.
+ */
+export function getClassMasterForClass(
+  classes: SchoolClass[],
+  members: SchoolMember[],
+  classId: string
+): SchoolMember | undefined {
+  const cls = classes.find((c) => c.id === classId);
+  if (cls?.classMasterUid) {
+    const direct = members.find((m) => m.uid === cls.classMasterUid);
+    if (direct) return direct;
+  }
+  return members.find((m) => (m.classMasterClassIds ?? []).includes(classId));
+}
+
+/**
+ * Enforces strict Class Master uniqueness:
+ * 1. One staff member cannot hold the Class Master role for more than one class.
+ * 2. Two different staff members cannot share the Class Master role on the same class.
+ */
+export function validateClassMasterAssignment(params: {
+  classes: SchoolClass[];
+  members: SchoolMember[];
+  classId: string;
+  teacherUid: string;
+}): ClassMasterValidationResult {
+  const { classes, members, classId, teacherUid } = params;
+  const targetClass = classes.find((c) => c.id === classId);
+  const targetMember = members.find((m) => m.uid === teacherUid);
+  const classLabel = targetClass
+    ? formatClassFullLabel(targetClass.name, targetClass.arm, targetClass.departmentCode)
+    : classId;
+  const teacherLabel = targetMember?.displayName ?? teacherUid;
+
+  // Rule 1: prevent a different teacher from sharing the Class Master role on the same class
+  const currentMaster = getClassMasterForClass(classes, members, classId);
+  if (currentMaster && currentMaster.uid !== teacherUid) {
+    return {
+      allowed: false,
+      conflictType: 'class_already_assigned',
+      conflictMember: currentMaster,
+      conflictClass: targetClass,
+      reason: `${classLabel} already has ${currentMaster.displayName} as Class Master. Two teachers cannot share the Class Master role on the same class. Unassign ${currentMaster.displayName} first.`,
+    };
+  }
+  if (targetClass?.classMasterUid && targetClass.classMasterUid !== teacherUid) {
+    return {
+      allowed: false,
+      conflictType: 'class_already_assigned',
+      conflictClass: targetClass,
+      reason: `${classLabel} already has another Class Master assigned. Unassign the current Class Master first.`,
+    };
+  }
+
+  // Rule 2: prevent one teacher from holding Class Master role for two different classes
+  const otherClassIds = getMemberClassMasterClassIds(classes, members, teacherUid).filter(
+    (id) => id !== classId
+  );
+  if (otherClassIds.length > 0) {
+    const otherClass = classes.find((c) => c.id === otherClassIds[0]);
+    const otherLabel = otherClass
+      ? formatClassFullLabel(otherClass.name, otherClass.arm, otherClass.departmentCode)
+      : otherClassIds[0];
+    return {
+      allowed: false,
+      conflictType: 'teacher_already_assigned',
+      conflictClass: otherClass,
+      conflictMember: targetMember,
+      reason: `${teacherLabel} is already Class Master of ${otherLabel}. One teacher cannot take the Class Master role for more than one class.`,
+    };
+  }
+
+  return { allowed: true };
+}
+
 /**
  * Synchronizes `classMasterClassIds` on member documents when the Principal changes
- * a class's assigned Class Master.
+ * a class's assigned Class Master. Also strips `classId` from any stale other member
+ * so two members can never share the same class.
  */
 export function syncClassMasterMembership(
   members: SchoolMember[],
@@ -405,15 +513,17 @@ export function syncClassMasterMembership(
   const nextMembers = members.map((m) => {
     let changed = false;
     let classMasterClassIds = m.classMasterClassIds ?? [];
-    if (previousMasterUid && previousMasterUid !== nextMasterUid && m.uid === previousMasterUid) {
-      if (classMasterClassIds.includes(classId)) {
-        classMasterClassIds = classMasterClassIds.filter((id) => id !== classId);
+    if (nextMasterUid && m.uid === nextMasterUid) {
+      if (classMasterClassIds.length !== 1 || classMasterClassIds[0] !== classId) {
+        classMasterClassIds = [classId];
         changed = true;
       }
-    }
-    if (nextMasterUid && m.uid === nextMasterUid) {
-      if (!classMasterClassIds.includes(classId)) {
-        classMasterClassIds = [...classMasterClassIds, classId];
+    } else if (
+      (previousMasterUid && previousMasterUid !== nextMasterUid && m.uid === previousMasterUid) ||
+      classMasterClassIds.includes(classId)
+    ) {
+      if (classMasterClassIds.includes(classId)) {
+        classMasterClassIds = classMasterClassIds.filter((id) => id !== classId);
         changed = true;
       }
     }

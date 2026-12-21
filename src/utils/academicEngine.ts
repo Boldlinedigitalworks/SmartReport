@@ -331,7 +331,9 @@ export function buildClassResultSummaries(params: {
 }): ClassResultSummaryRow[] {
   const { schoolClass, students, subjects, assessments, sessionId, termId, gradeBands, remarkBands } = params;
   const activeStudents = students.filter((s) => s.classId === schoolClass.id && s.status === 'Active');
-  const assignedSubjects = subjects.filter((subj) => schoolClass.subjectIds.includes(subj.id));
+  const assignedSubjects = sortSubjectsByPriority(
+    subjects.filter((subj) => schoolClass.subjectIds.includes(subj.id))
+  );
   const expectedSubjectCount = assignedSubjects.length;
 
   const baseRows = activeStudents.map((student) => {
@@ -651,5 +653,117 @@ export function formatClassFullLabel(name: string, arm?: string, departmentCode?
  */
 export function compareByName(a?: string, b?: string): number {
   return (a ?? '').trim().localeCompare((b ?? '').trim(), undefined, { sensitivity: 'base' });
+}
+
+interface OrderableSubject {
+  code?: string;
+  name?: string;
+  isCore?: boolean;
+  sortOrder?: number;
+}
+
+const DEFAULT_CORE_CODES = new Set([
+  'BIO', 'CHE', 'CHM', 'PHY', 'CIV', 'ECO', 'GOV', 'LIT', 'BSC', 'BTECH', 'SOS', 'ISC', 'FMTH',
+]);
+
+const DEFAULT_CORE_NAMES = [
+  /^biology\b/i,
+  /^chemistry\b/i,
+  /^physics\b/i,
+  /^civic\b/i,
+  /^economics\b/i,
+  /^government\b/i,
+  /^literature\b/i,
+  /^basic\s+science\b/i,
+  /^basic\s+technology\b/i,
+  /^social\s+studies\b/i,
+  /^integrated\s+science\b/i,
+  /^further\s+math/i,
+];
+
+function isEnglishSubject(sub: OrderableSubject): boolean {
+  const code = (sub.code ?? '').trim().toUpperCase();
+  const name = (sub.name ?? '').trim().toLowerCase();
+  return code === 'ENG' || code === 'ENGL' || /^english\b/.test(name);
+}
+
+function isMathematicsSubject(sub: OrderableSubject): boolean {
+  const code = (sub.code ?? '').trim().toUpperCase();
+  const name = (sub.name ?? '').trim().toLowerCase();
+  return (
+    code === 'MTH' ||
+    code === 'MATH' ||
+    code === 'MATHS' ||
+    /^mathematics\b/.test(name) ||
+    /^general\s+math/i.test(name) ||
+    /^maths?\b/.test(name)
+  );
+}
+
+function isDefaultCoreSubject(sub: OrderableSubject): boolean {
+  const code = (sub.code ?? '').trim().toUpperCase();
+  const name = (sub.name ?? '').trim();
+  if (DEFAULT_CORE_CODES.has(code)) return true;
+  return DEFAULT_CORE_NAMES.some((re) => re.test(name));
+}
+
+function byOrderThenName(a: OrderableSubject, b: OrderableSubject): number {
+  const ao = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : Number.POSITIVE_INFINITY;
+  const bo = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : Number.POSITIVE_INFINITY;
+  if (ao !== bo) return ao - bo;
+  return compareByName(a.name, b.name);
+}
+
+/**
+ * Orders subjects consistently across the Central Subject Register and Report Cards:
+ * 1. English first
+ * 2. Mathematics second
+ * 3. Up to 4 Core subjects next (explicitly flagged `isCore`, or common core defaults if none flagged)
+ * 4. Remaining subjects by custom `sortOrder` (if set), then alphabetically
+ */
+export function sortSubjectsByPriority<T extends OrderableSubject>(subjects: T[]): T[] {
+  const english: T[] = [];
+  const maths: T[] = [];
+  const rest: T[] = [];
+
+  for (const s of subjects) {
+    if (isEnglishSubject(s)) english.push(s);
+    else if (isMathematicsSubject(s)) maths.push(s);
+    else rest.push(s);
+  }
+
+  english.sort(byOrderThenName);
+  maths.sort(byOrderThenName);
+
+  const hasExplicitCore = rest.some((s) => s.isCore === true);
+  const corePool = rest
+    .filter((s) => (hasExplicitCore ? s.isCore === true : isDefaultCoreSubject(s)))
+    .sort(byOrderThenName);
+
+  const coreTop4 = corePool.slice(0, 4);
+  const coreTopSet = new Set<T>(coreTop4);
+  const remaining = rest.filter((s) => !coreTopSet.has(s)).sort(byOrderThenName);
+
+  return [...english, ...maths, ...coreTop4, ...remaining];
+}
+
+export function sortReportCardLines(
+  lines: ReportCardSubjectLine[],
+  subjectsCatalog?: Subject[]
+): ReportCardSubjectLine[] {
+  const catMap = subjectsCatalog
+    ? new Map(subjectsCatalog.map((s) => [s.id, s]))
+    : undefined;
+  const wrapped = lines.map((line) => {
+    const cat = catMap?.get(line.subjectId);
+    return {
+      line,
+      code: cat?.code ?? line.subjectCode,
+      name: cat?.name ?? line.subjectName,
+      isCore: cat?.isCore,
+      sortOrder: cat?.sortOrder,
+    };
+  });
+  return sortSubjectsByPriority(wrapped).map((w) => w.line);
 }
 
