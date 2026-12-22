@@ -225,17 +225,27 @@ export function resolveGrade(
   totalScore: number,
   maxTotal: number,
   bands: GradeBand[]
-): { grade: string; description: string } {
+): { grade: string; description: string; remark: string } {
   const percentage = maxTotal > 0 ? round2((totalScore / maxTotal) * 100) : 0;
   const sorted = [...bands].sort((a, b) => b.minScore - a.minScore);
   for (let i = 0; i < sorted.length; i++) {
     const band = sorted[i];
     if (percentage >= band.minScore) {
-      return { grade: band.label, description: band.description };
+      return {
+        grade: band.label,
+        description: band.description,
+        remark: (band.remark && band.remark.trim()) ? band.remark.trim() : band.description,
+      };
     }
   }
   const lowest = sorted[sorted.length - 1];
-  return lowest ? { grade: lowest.label, description: lowest.description } : { grade: 'N/A', description: 'Unconfigured' };
+  return lowest
+    ? {
+        grade: lowest.label,
+        description: lowest.description,
+        remark: (lowest.remark && lowest.remark.trim()) ? lowest.remark.trim() : lowest.description,
+      }
+    : { grade: 'N/A', description: 'Unconfigured', remark: 'Unconfigured' };
 }
 
 export function resolveRemarks(
@@ -370,6 +380,7 @@ export function buildClassResultSummaries(params: {
           totalScore,
           grade: resolved.grade,
           gradeDescription: resolved.description,
+          gradeRemark: resolved.remark,
         });
         statuses.push(rec.status);
       } else if (rec) {

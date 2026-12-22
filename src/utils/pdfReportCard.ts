@@ -194,7 +194,7 @@ function drawReportCardPage(
       String(line.exam),
       String(line.totalScore),
       formatReportCardUpper(line.grade),
-      formatReportCardUpper(line.gradeDescription),
+      formatReportCardUpper(line.gradeRemark ?? line.gradeDescription),
     ];
     let rx = margin;
     vals.forEach((val, i) => {

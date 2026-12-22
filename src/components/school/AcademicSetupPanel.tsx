@@ -21,6 +21,7 @@ import {
 } from '../../utils/academicEngine';
 import { DEFAULT_CLASS_ARMS } from '../../utils/defaults';
 import {
+  getHistoricalDependencies,
   getMemberClassMasterClassIds,
   validateClassMasterAssignment,
 } from '../../utils/academicStructure';
@@ -649,6 +650,7 @@ export function ClassesAndSubjectsPanel({
   departmentsArmsNode,
   onSaveClass,
   onSaveClassesBulk,
+  onArchiveClass,
   onRevokeAssignment,
 }: {
   dataset: SchoolDataset;
@@ -659,6 +661,7 @@ export function ClassesAndSubjectsPanel({
   departmentsArmsNode?: React.ReactNode;
   onSaveClass: (cls: SchoolClass, previous?: SchoolClass) => void;
   onSaveClassesBulk?: (classes: SchoolClass[]) => void;
+  onArchiveClass?: (classId: string, reason: string) => Promise<boolean> | boolean | void;
   onRevokeAssignment?: (assignmentId: string, reason: string) => void;
 }) {
   const activeDepartments = useMemo(
@@ -683,10 +686,15 @@ export function ClassesAndSubjectsPanel({
   const [clsDeptId, setClsDeptId] = useState(activeDepartments[0]?.id ?? '');
   const [clsSearch, setClsSearch] = useState('');
   const [clsDeptFilter, setClsDeptFilter] = useState('all');
-  const [clsStatusFilter, setClsStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [clsStatusFilter, setClsStatusFilter] = useState<'all' | 'active' | 'inactive' | 'archived'>('all');
   const [showDeptArms, setShowDeptArms] = useState(false);
   const [showBulkClasses, setShowBulkClasses] = useState(false);
   const [bulkClassesText, setBulkClassesText] = useState('');
+  const [archiveTarget, setArchiveTarget] = useState<SchoolClass | null>(null);
+  const [archiveStep, setArchiveStep] = useState<1 | 2>(1);
+  const [archiveReason, setArchiveReason] = useState('');
+  const [archiveConfirmText, setArchiveConfirmText] = useState('');
+  const [isArchiving, setIsArchiving] = useState(false);
   interface ClassEditDraft {
     name: string;
     code: string;
@@ -918,8 +926,14 @@ export function ClassesAndSubjectsPanel({
   const filteredVisibleClasses = useMemo(() => {
     const q = clsSearch.trim().toLowerCase();
     return visibleClasses.filter((c) => {
-      if (clsStatusFilter === 'active' && c.isActive === false) return false;
-      if (clsStatusFilter === 'inactive' && c.isActive !== false) return false;
+      const archived = Boolean(c.isArchived);
+      if (clsStatusFilter === 'archived') {
+        if (!archived) return false;
+      } else {
+        if (archived) return false;
+        if (clsStatusFilter === 'active' && c.isActive === false) return false;
+        if (clsStatusFilter === 'inactive' && c.isActive !== false) return false;
+      }
       if (clsDeptFilter !== 'all' && c.departmentId !== clsDeptFilter) return false;
       if (!q) return true;
       return (
@@ -1174,12 +1188,13 @@ export function ClassesAndSubjectsPanel({
               <select
                 aria-label="Filter classes by status"
                 value={clsStatusFilter}
-                onChange={(e) => setClsStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                onChange={(e) => setClsStatusFilter(e.target.value as 'all' | 'active' | 'inactive' | 'archived')}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
               >
-                <option value="all">All Statuses</option>
+                <option value="all">Active &amp; Inactive</option>
                 <option value="active">Active</option>
                 <option value="inactive">Inactive</option>
+                <option value="archived">Archived</option>
               </select>
             </div>
           </div>
@@ -1325,8 +1340,16 @@ export function ClassesAndSubjectsPanel({
                         )}
                       </td>
                       <td className="py-2.5 px-3">
-                        <span className={`font-semibold ${active ? 'text-emerald-700' : 'text-amber-700'}`}>
-                          {active ? 'Active' : 'Inactive'}
+                        <span
+                          className={`font-semibold ${
+                            cls.isArchived
+                              ? 'text-slate-500'
+                              : active
+                              ? 'text-emerald-700'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          {cls.isArchived ? 'Archived' : active ? 'Active' : 'Inactive'}
                         </span>
                       </td>
                       <td className="py-2.5 px-3 text-right space-x-2 whitespace-nowrap">
@@ -1393,23 +1416,61 @@ export function ClassesAndSubjectsPanel({
                             </button>
                           </div>
                         ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const saved = readClassDraft(cls.id);
-                              setEditingClassId(cls.id);
-                              setEditClassName(saved?.name ?? cls.name);
-                              setEditClassCode(saved?.code ?? cls.code ?? '');
-                              setEditClassDeptId(saved?.departmentId ?? cls.departmentId ?? '');
-                              setEditClassArmId(saved?.armId ?? cls.armId ?? '');
-                              setEditClassMasterUid(saved?.classMasterUid ?? cls.classMasterUid ?? '');
-                              setEditRowStatus(saved ? 'draft' : 'idle');
-                              setFormError('');
-                            }}
-                            className="font-semibold text-[#0F2A44] hover:underline"
-                          >
-                            Edit
-                          </button>
+                          <div className="inline-flex items-center gap-3">
+                            {cls.isArchived ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const restored: SchoolClass = {
+                                    ...cls,
+                                    isActive: true,
+                                    isArchived: false,
+                                    updatedAt: new Date().toISOString(),
+                                  };
+                                  onSaveClass(restored, cls);
+                                  setFormFeedback(`Restored class "${cls.name}" to active classes.`);
+                                }}
+                                className="font-semibold text-emerald-700 hover:underline"
+                              >
+                                Restore
+                              </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const saved = readClassDraft(cls.id);
+                                    setEditingClassId(cls.id);
+                                    setEditClassName(saved?.name ?? cls.name);
+                                    setEditClassCode(saved?.code ?? cls.code ?? '');
+                                    setEditClassDeptId(saved?.departmentId ?? cls.departmentId ?? '');
+                                    setEditClassArmId(saved?.armId ?? cls.armId ?? '');
+                                    setEditClassMasterUid(saved?.classMasterUid ?? cls.classMasterUid ?? '');
+                                    setEditRowStatus(saved ? 'draft' : 'idle');
+                                    setFormError('');
+                                  }}
+                                  className="font-semibold text-[#0F2A44] hover:underline"
+                                >
+                                  Edit
+                                </button>
+                                {canManage && isPrincipalOrOwner && onArchiveClass && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setArchiveTarget(cls);
+                                      setArchiveStep(1);
+                                      setArchiveReason('');
+                                      setArchiveConfirmText('');
+                                      setFormError('');
+                                    }}
+                                    className="font-semibold text-red-700 hover:underline"
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -1755,6 +1816,142 @@ export function ClassesAndSubjectsPanel({
         onConfirmDiscard={bulkClassGuard.handleConfirmDiscard}
         onContinueEditing={bulkClassGuard.handleContinueEditing}
       />
+
+      {archiveTarget && (() => {
+        const impact = getHistoricalDependencies(dataset, 'class', archiveTarget.id);
+        const master = archiveTarget.classMasterUid
+          ? dataset.members.find((m) => m.uid === archiveTarget.classMasterUid)
+          : undefined;
+        const requiredToken = (archiveTarget.code?.trim() || archiveTarget.name.trim()).toUpperCase();
+        const confirmedMatch = archiveConfirmText.trim().toUpperCase() === requiredToken;
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="archive-class-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
+          >
+            <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-lg p-6 space-y-4">
+              <div>
+                <h2 id="archive-class-title" className="text-lg font-bold text-slate-950">
+                  {archiveStep === 1
+                    ? `Delete / Archive Class: ${archiveTarget.name}`
+                    : `Final Confirmation: ${archiveTarget.name}`}
+                </h2>
+                <p className="text-xs text-slate-600 mt-1">
+                  {archiveTarget.code ? `Code: ${archiveTarget.code}` : ''}{' '}
+                  {archiveTarget.arm ? `· Arm: ${archiveTarget.arm}` : ''}
+                  {archiveTarget.departmentCode ? ` · Dept: ${archiveTarget.departmentCode}` : ''}
+                </p>
+              </div>
+
+              {archiveStep === 1 ? (
+                <div className="space-y-3 text-sm text-slate-700">
+                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
+                    <p className="font-semibold">Historical records are safely preserved.</p>
+                    <p>
+                      To protect academic history, this class will be <strong>safely archived and deactivated</strong> rather than permanently destroying student records, assessments, or report cards.
+                    </p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
+                    <p className="font-semibold text-slate-900">Impact Summary</p>
+                    <ul className="space-y-1 text-slate-700">
+                      <li>• Students linked (preserved): <strong>{impact.studentCount}</strong></li>
+                      <li>• Active subject assignments (deactivated): <strong>{dataset.subjectAssignments.filter((a) => a.classId === archiveTarget.id && a.isActive).length}</strong></li>
+                      <li>• Class Master assigned (unlinked): <strong>{master ? `${master.displayName} (${master.staffId})` : 'None'}</strong></li>
+                      <li>• Assessment records (preserved): <strong>{impact.assessmentCount}</strong></li>
+                      <li>• Report card snapshots (preserved): <strong>{impact.reportCardCount}</strong></li>
+                      <li>• Timetable references (preserved): <strong>{impact.timetableCount ?? 0}</strong></li>
+                      <li>• Exam schedules (preserved): <strong>{impact.examScheduleCount ?? 0}</strong></li>
+                    </ul>
+                  </div>
+                  <div>
+                    <label htmlFor="archive-class-reason" className="block text-xs font-medium text-slate-700 mb-1">
+                      Reason (recorded in Audit &amp; History)
+                    </label>
+                    <input
+                      id="archive-class-reason"
+                      value={archiveReason}
+                      onChange={(e) => setArchiveReason(e.target.value)}
+                      placeholder="e.g. Merged into JSS 1A or discontinued for this session"
+                      className="w-full px-3 py-2 border border-slate-300 rounded text-sm"
+                    />
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setArchiveTarget(null)}
+                      className="px-4 py-2 text-xs font-medium border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setArchiveStep(2)}
+                      className="px-4 py-2 text-xs font-semibold bg-red-700 text-white rounded hover:bg-red-800"
+                    >
+                      Continue to Final Confirmation
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-3 text-sm text-slate-700">
+                  <p className="text-xs text-slate-700">
+                    Type <strong className="font-mono text-slate-950">{requiredToken}</strong> below to confirm archiving <strong>{archiveTarget.name}</strong>. This action is logged in Audit &amp; History. You can still view or restore the class from the <strong>Archived</strong> filter later.
+                  </p>
+                  <input
+                    aria-label="Confirm class code or name"
+                    value={archiveConfirmText}
+                    onChange={(e) => setArchiveConfirmText(e.target.value)}
+                    placeholder={`Type ${requiredToken}`}
+                    className="w-full px-3 py-2 border border-slate-300 rounded text-sm font-mono uppercase"
+                  />
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      disabled={isArchiving}
+                      onClick={() => setArchiveTarget(null)}
+                      className="px-4 py-2 text-xs font-medium border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isArchiving}
+                      onClick={() => setArchiveStep(1)}
+                      className="px-4 py-2 text-xs font-medium border border-slate-300 rounded text-slate-700 hover:bg-slate-50"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!confirmedMatch || isArchiving}
+                      onClick={async () => {
+                        if (!onArchiveClass) return;
+                        setIsArchiving(true);
+                        try {
+                          const ok = await onArchiveClass(archiveTarget.id, archiveReason);
+                          if (ok !== false) {
+                            setFormFeedback(`Class "${archiveTarget.name}" was safely archived. Historical records remain preserved.`);
+                            setArchiveTarget(null);
+                          } else {
+                            setFormError(`Could not archive class "${archiveTarget.name}". Please try again.`);
+                          }
+                        } finally {
+                          setIsArchiving(false);
+                        }
+                      }}
+                      className="px-4 py-2 text-xs font-semibold bg-red-700 text-white rounded hover:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isArchiving ? 'Archiving...' : 'Confirm Archive Class'}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -1988,10 +2185,75 @@ export function AcademicConfigPanel({
         </div>
       </section>
 
-      {/* Remarks Scale */}
+      {/* Grade Remarks (A–F) — per subject */}
       <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-slate-950">Automatic Teacher &amp; Principal Remarks</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-950">Grade Remarks (A–F)</h2>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Displayed beside every subject&apos;s grade on the report card. Applies school-wide while preserving historical report-card snapshots. Separate from Class Master and Principal overall remarks below.
+            </p>
+          </div>
+          {canConfigure && (
+            <button
+              type="button"
+              onClick={() => {
+                const normalized = gradeBands.map((b) => ({
+                  ...b,
+                  remark: (b.remark?.trim() || b.description).trim(),
+                }));
+                const check = validateGradeBands(normalized);
+                if (!check.valid) {
+                  setError(check.error ?? 'Invalid grading configuration.');
+                  return;
+                }
+                setGradeBands(normalized);
+                onSaveGrading(normalized);
+                flash('Grade remarks (A–F) saved school-wide.');
+              }}
+              className="px-3 py-1.5 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
+            >
+              Save Grade Remarks
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {gradeBands.map((b, idx) => (
+            <div key={b.label || idx} className="border border-slate-200 rounded-md p-3 bg-slate-50/70 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label htmlFor={`grd-rmk-${idx}`} className="text-xs font-bold font-mono text-blue-950">
+                  Grade {b.label}
+                </label>
+                <span className="text-[11px] font-mono text-slate-500">
+                  {b.minScore}–{b.maxScore}%
+                </span>
+              </div>
+              <input
+                id={`grd-rmk-${idx}`}
+                disabled={!canConfigure}
+                value={b.remark ?? b.description}
+                onChange={(e) =>
+                  setGradeBands((prev) =>
+                    prev.map((x, i) => (i === idx ? { ...x, remark: e.target.value } : x))
+                  )
+                }
+                placeholder={`Remark for grade ${b.label}`}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+              />
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Overall Average Remarks Scale (Class Master & Principal) */}
+      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-950">Overall Remarks (Class Master &amp; Principal)</h2>
+            <p className="text-xs text-slate-600 mt-0.5">
+              One overall remark each for Class Master and Principal based on the student&apos;s overall average across all subjects.
+            </p>
+          </div>
           {canConfigure && (
             <button
               type="button"

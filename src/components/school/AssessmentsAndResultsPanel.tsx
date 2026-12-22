@@ -54,7 +54,10 @@ export function ScoreEntryPanel({
   maintenance?: { underMaintenance: boolean; reason: string };
   initialClassId?: string;
   initialSubjectId?: string;
-  onSaveAssessments: (records: AssessmentRecord[], actionLabel: string) => void;
+  onSaveAssessments: (
+    records: AssessmentRecord[],
+    actionLabel: string
+  ) => Promise<{ ok: boolean; error?: string } | boolean | void> | void;
 }) {
   const isAdminOverride =
     actor.roleTemplates.includes('principal') ||
@@ -96,6 +99,13 @@ export function ScoreEntryPanel({
   const [drafts, setDrafts] = useState<Record<string, { ca1: string; ca2: string; exam: string }>>({});
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
+
+  const isLockedStatus = (status?: AssessmentStatus) =>
+    status === 'Verified' ||
+    status === 'Approved' ||
+    status === 'Report Card Generated' ||
+    status === 'Published';
 
   const gradeBands = dataset.gradingConfigs[0]?.bands ?? [];
   const cfg = resolveAssessmentConfig(dataset.assessmentConfigs, effectiveClassId, effectiveSubjectId);
@@ -144,11 +154,16 @@ export function ScoreEntryPanel({
     return Number.isNaN(n) ? Number.NaN : n;
   };
 
-  const commit = (targetStatus: AssessmentStatus) => {
+  const commit = async (targetStatus: AssessmentStatus) => {
+    if (isSaving) return;
     setError('');
     setFeedback('');
     if (!effectiveClassId || !effectiveSubjectId) {
       setError('Select an authorized class and subject before saving scores.');
+      return;
+    }
+    if (!canEnterCa && !canEnterExam && !(targetStatus === 'Submitted' && canSubmit)) {
+      setError('You do not have permission to save or submit scores for this subject.');
       return;
     }
     if (!isAdminOverride && !canTeacherAccessClassSubject(dataset, actor, effectiveClassId, effectiveSubjectId)) {
@@ -157,10 +172,11 @@ export function ScoreEntryPanel({
     }
     const now = new Date().toISOString();
     const toSave: AssessmentRecord[] = [];
+    const safeIdPart = (val: string) => val.replace(/[^a-zA-Z0-9_-]/g, '_');
 
     for (const stu of students) {
       const existing = getExisting(stu.id);
-      if (existing && (existing.status === 'Approved' || existing.status === 'Published')) {
+      if (existing && isLockedStatus(existing.status)) {
         continue;
       }
       const vals = getValues(stu.id);
@@ -192,8 +208,11 @@ export function ScoreEntryPanel({
           ? 'Returned for correction'
           : 'Draft';
 
+      const generatedId = `as_${safeIdPart(dataset.school.activeTermId)}_${safeIdPart(effectiveSubjectId)}_${safeIdPart(stu.id)}`;
+      const recordId = existing?.id ?? generatedId.slice(0, 128);
+
       toSave.push({
-        id: existing?.id ?? `as_${dataset.school.activeTermId}_${effectiveSubjectId}_${stu.id}`,
+        id: recordId,
         schoolId: dataset.school.id,
         sessionId: dataset.school.activeSessionId,
         termId: dataset.school.activeTermId,
@@ -223,20 +242,35 @@ export function ScoreEntryPanel({
     }
 
     if (toSave.length === 0) {
-      setError('All records in this subject are already approved or published.');
+      setError('All records in this subject are already verified, approved, or published.');
       return;
     }
 
-    onSaveAssessments(
-      toSave,
-      targetStatus === 'Submitted' ? 'Submitted Subject Assessments' : 'Saved Assessment Drafts'
-    );
-    setDrafts({});
-    setFeedback(
-      targetStatus === 'Submitted'
-        ? `Submitted ${toSave.length} assessment records for review.`
-        : `Saved ${toSave.length} draft assessment records.`
-    );
+    setIsSaving(true);
+    try {
+      const outcome = await onSaveAssessments(
+        toSave,
+        targetStatus === 'Submitted' ? 'Submitted Subject Assessments' : 'Saved Assessment Drafts'
+      );
+      if (outcome === false || (typeof outcome === 'object' && outcome !== null && !outcome.ok)) {
+        const msg =
+          typeof outcome === 'object' && outcome !== null && outcome.error
+            ? outcome.error
+            : 'Scores could not be saved. Your entered values remain on screen — please try again.';
+        setError(msg);
+        return;
+      }
+      setDrafts({});
+      setFeedback(
+        targetStatus === 'Submitted'
+          ? `Submitted ${toSave.length} assessment records for review.`
+          : `Saved ${toSave.length} draft assessment records.`
+      );
+    } catch {
+      setError('Scores could not be saved right now. Your entered values remain on screen — please try again.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -319,9 +353,9 @@ export function ScoreEntryPanel({
             {students.map((stu, idx) => {
               const ex = getExisting(stu.id);
               const locked =
+                isSaving ||
                 Boolean(maintenance?.underMaintenance) ||
-                ex?.status === 'Approved' ||
-                ex?.status === 'Published';
+                isLockedStatus(ex?.status);
               const vals = getValues(stu.id);
               const ca1 = parseNum(vals.ca1);
               const ca2 = parseNum(vals.ca2);
@@ -404,19 +438,21 @@ export function ScoreEntryPanel({
         <div className="flex flex-wrap justify-end gap-2">
           <button
             type="button"
-            onClick={() => commit('Draft')}
-            className="px-4 py-2 text-sm font-medium bg-white border border-slate-300 text-slate-900 rounded-md hover:bg-slate-50"
+            disabled={isSaving}
+            onClick={() => void commit('Draft')}
+            className="px-4 py-2 text-sm font-medium bg-white border border-slate-300 text-slate-900 rounded-md hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed"
           >
-            Save Drafts
+            {isSaving ? 'Saving...' : 'Save Drafts'}
           </button>
           {canSubmit && (
             <button
               type="button"
-              onClick={() => commit('Submitted')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800"
+              disabled={isSaving}
+              onClick={() => void commit('Submitted')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               <Send className="w-4 h-4" aria-hidden="true" />
-              Submit Assessments
+              {isSaving ? 'Submitting...' : 'Submit Assessments'}
             </button>
           )}
         </div>

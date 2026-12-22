@@ -282,6 +282,11 @@ export interface SchoolClass {
   classMasterUid?: string;
   subjectIds: string[];
   isActive?: boolean;
+  isArchived?: boolean;
+  archivedAt?: string;
+  archivedByUid?: string;
+  archivedByName?: string;
+  archiveReason?: string;
   createdAt: string;
   updatedAt?: string;
 }
@@ -404,6 +409,7 @@ export interface GradeBand {
   minScore: number;
   maxScore: number;
   description: string;
+  remark?: string;
 }
 
 export interface GradingConfig {
@@ -494,6 +500,7 @@ export interface ReportCardSubjectLine {
   totalScore: number;
   grade: string;
   gradeDescription: string;
+  gradeRemark?: string;
 }
 
 export interface ReportCardSnapshot {

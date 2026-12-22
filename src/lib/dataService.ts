@@ -1078,6 +1078,32 @@ export async function persistSchoolDoc<T extends { id?: string; uid?: string }>(
   }
 }
 
+export async function persistSchoolDocsBatch(
+  env: PlatformEnvironment,
+  schoolId: string,
+  ops: Array<{ sub: string; doc: { id?: string; uid?: string } }>
+): Promise<void> {
+  if (ops.length === 0) return;
+  const root = schoolRootPath(env, schoolId);
+  const CHUNK_SIZE = 400;
+  try {
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const op of chunk) {
+        const docId = op.doc.id ?? op.doc.uid;
+        if (!docId) {
+          throw new Error(`Document in ${op.sub} must have an id or uid.`);
+        }
+        batch.set(doc(db, `${root}/${op.sub}`, docId), stripUndefined(op.doc));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, root);
+  }
+}
+
 export async function deleteSchoolDoc(
   env: PlatformEnvironment,
   schoolId: string,

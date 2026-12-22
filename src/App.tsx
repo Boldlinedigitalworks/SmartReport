@@ -38,6 +38,7 @@ import {
   lookupInvitationByToken,
   lookupStaffAuthEmailByStaffId,
   persistSchoolDoc,
+  persistSchoolDocsBatch,
   provisionNewSchool,
   redeemStaffInvitation,
   resetTestingSchool,
@@ -1101,24 +1102,32 @@ function SmartReportApp() {
     next: SchoolDataset,
     persistOps?: Array<{ sub: string; doc: { id?: string; uid?: string } }>,
     schoolPatch?: Partial<School>,
-    deleteOps?: Array<{ sub: string; id: string }>
+    deleteOps?: Array<{ sub: string; id: string }>,
+    options?: { commitBeforeOptimistic?: boolean; onError?: (message: string) => void }
   ): Promise<boolean> => {
     const previousDataset = activeDataset;
     const previousLiveSchools = liveSchools;
     const previousTestingSchools = testingSchools;
 
-    setActiveDataset(next);
-    if (next.school.id) {
-      if (next.school.environment === 'testing') {
-        setTestingSchools((prev) =>
-          prev.map((s) => (s.id === next.school.id ? next.school : s))
-        );
-      } else {
-        setLiveSchools((prev) =>
-          prev.map((s) => (s.id === next.school.id ? next.school : s))
-        );
+    const applyState = () => {
+      setActiveDataset(next);
+      if (next.school.id) {
+        if (next.school.environment === 'testing') {
+          setTestingSchools((prev) =>
+            prev.map((s) => (s.id === next.school.id ? next.school : s))
+          );
+        } else {
+          setLiveSchools((prev) =>
+            prev.map((s) => (s.id === next.school.id ? next.school : s))
+          );
+        }
       }
+    };
+
+    if (!firebaseUser || !options?.commitBeforeOptimistic) {
+      applyState();
     }
+
     if (firebaseUser) {
       try {
         if (schoolPatch) {
@@ -1132,27 +1141,17 @@ function SmartReportApp() {
           const memberOps = persistOps.filter((op) => op.sub === 'members');
           const otherOps = persistOps.filter((op) => op.sub !== 'members');
           if (memberOps.length > 0) {
-            await Promise.all(
-              memberOps.map((op) =>
-                persistSchoolDoc(
-                  next.school.environment,
-                  next.school.id,
-                  op.sub,
-                  op.doc
-                )
-              )
+            await persistSchoolDocsBatch(
+              next.school.environment,
+              next.school.id,
+              memberOps
             );
           }
           if (otherOps.length > 0) {
-            await Promise.all(
-              otherOps.map((op) =>
-                persistSchoolDoc(
-                  next.school.environment,
-                  next.school.id,
-                  op.sub,
-                  op.doc
-                )
-              )
+            await persistSchoolDocsBatch(
+              next.school.environment,
+              next.school.id,
+              otherOps
             );
           }
         }
@@ -1168,16 +1167,23 @@ function SmartReportApp() {
             )
           );
         }
+        if (options?.commitBeforeOptimistic) {
+          applyState();
+        }
         return true;
       } catch (err) {
         logSafeDiagnostic('dataset_mutation', err);
-        if (previousDataset) setActiveDataset(previousDataset);
-        setLiveSchools(previousLiveSchools);
-        setTestingSchools(previousTestingSchools);
-        setWorkspaceNotice({
-          message: toUserFriendlyMessage(err, 'general'),
-          kind: 'error',
-        });
+        if (!options?.commitBeforeOptimistic) {
+          if (previousDataset) setActiveDataset(previousDataset);
+          setLiveSchools(previousLiveSchools);
+          setTestingSchools(previousTestingSchools);
+        }
+        const message = toUserFriendlyMessage(err, 'general');
+        if (options?.onError) {
+          options.onError(message);
+        } else {
+          setWorkspaceNotice({ message, kind: 'error' });
+        }
         return false;
       }
     }

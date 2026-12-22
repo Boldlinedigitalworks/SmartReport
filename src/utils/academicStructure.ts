@@ -159,13 +159,16 @@ export interface HistoricalDependencyReport {
   assessmentCount: number;
   reportCardCount: number;
   assignmentCount: number;
+  examScheduleCount?: number;
+  timetableCount?: number;
 }
 
 export function getHistoricalDependencies(
   dataset: Pick<
     SchoolDataset,
     'classes' | 'students' | 'assessments' | 'reportCards' | 'subjectAssignments'
-  >,
+  > &
+    Partial<Pick<SchoolDataset, 'examSchedules' | 'timetables'>>,
   entityType: 'department' | 'arm' | 'class' | 'subject',
   entityId: string
 ): HistoricalDependencyReport {
@@ -175,6 +178,8 @@ export function getHistoricalDependencies(
   let assessmentCount = 0;
   let reportCardCount = 0;
   let assignmentCount = 0;
+  let examScheduleCount = 0;
+  let timetableCount = 0;
 
   if (entityType === 'department') {
     const linkedClasses = dataset.classes.filter((c) => c.departmentId === entityId);
@@ -199,10 +204,16 @@ export function getHistoricalDependencies(
     assessmentCount = dataset.assessments.filter((a) => a.classId === entityId).length;
     reportCardCount = dataset.reportCards.filter((rc) => rc.classId === entityId).length;
     assignmentCount = dataset.subjectAssignments.filter((a) => a.classId === entityId).length;
+    examScheduleCount = (dataset.examSchedules ?? []).filter((e) => e.classId === entityId).length;
+    timetableCount = (dataset.timetables ?? []).filter((tt) =>
+      tt.entries?.some((entry) => entry.classId === entityId)
+    ).length;
     if (studentCount > 0) reasons.push(`${studentCount} student record(s)`);
     if (assessmentCount > 0) reasons.push(`${assessmentCount} assessment record(s)`);
     if (reportCardCount > 0) reasons.push(`${reportCardCount} report card snapshot(s)`);
     if (assignmentCount > 0) reasons.push(`${assignmentCount} subject assignment(s)`);
+    if (examScheduleCount > 0) reasons.push(`${examScheduleCount} exam schedule(s)`);
+    if (timetableCount > 0) reasons.push(`${timetableCount} timetable(s) referencing this class`);
   } else if (entityType === 'subject') {
     classCount = dataset.classes.filter((c) => c.subjectIds.includes(entityId)).length;
     assessmentCount = dataset.assessments.filter((a) => a.subjectId === entityId).length;
@@ -224,6 +235,93 @@ export function getHistoricalDependencies(
     assessmentCount,
     reportCardCount,
     assignmentCount,
+    examScheduleCount,
+    timetableCount,
+  };
+}
+
+export interface SafeClassArchivalPlan {
+  impact: HistoricalDependencyReport;
+  archivedClass: SchoolClass;
+  updatedAssignments: SubjectTeacherAssignment[];
+  updatedMembers: SchoolMember[];
+  auditSummary: string;
+}
+
+/**
+ * Plans safe archival/deactivation of an entire class without destroying any
+ * student records, assessments, report cards, or historical references.
+ */
+export function planSafeClassArchival(
+  dataset: Pick<
+    SchoolDataset,
+    'classes' | 'members' | 'students' | 'assessments' | 'reportCards' | 'subjectAssignments'
+  > &
+    Partial<Pick<SchoolDataset, 'examSchedules' | 'timetables'>>,
+  classId: string,
+  actor: { uid: string; displayName: string },
+  reason: string,
+  now = new Date().toISOString()
+): SafeClassArchivalPlan | null {
+  const target = dataset.classes.find((c) => c.id === classId);
+  if (!target) return null;
+
+  const impact = getHistoricalDependencies(dataset, 'class', classId);
+  const trimmedReason = reason.trim() || 'Archived from All Classes management';
+
+  const archivedClass: SchoolClass = {
+    ...target,
+    isActive: false,
+    isArchived: true,
+    archivedAt: now,
+    archivedByUid: actor.uid,
+    archivedByName: actor.displayName,
+    archiveReason: trimmedReason,
+    classMasterUid: undefined,
+    updatedAt: now,
+  };
+
+  const updatedAssignments = dataset.subjectAssignments
+    .filter((a) => a.classId === classId && a.isActive)
+    .map((a) => ({
+      ...a,
+      isActive: false,
+      revokedAt: now,
+      revokedByUid: actor.uid,
+      revokedByName: actor.displayName,
+      revokeReason: `Class archived: ${trimmedReason}`,
+      updatedAt: now,
+    }));
+
+  const updatedMembers = dataset.members
+    .filter(
+      (m) =>
+        (m.classMasterClassIds ?? []).includes(classId) ||
+        m.assignedClassIds.includes(classId)
+    )
+    .map((m) => ({
+      ...m,
+      classMasterClassIds: (m.classMasterClassIds ?? []).filter((id) => id !== classId),
+      assignedClassIds: m.assignedClassIds.filter((id) => id !== classId),
+      updatedAt: now,
+    }));
+
+  const summaryParts = [
+    `Students preserved: ${impact.studentCount}`,
+    `Assessments preserved: ${impact.assessmentCount}`,
+    `Report cards preserved: ${impact.reportCardCount}`,
+    `Subject assignments deactivated: ${updatedAssignments.length}`,
+    `Timetables referencing class: ${impact.timetableCount ?? 0}`,
+    `Exam schedules referencing class: ${impact.examScheduleCount ?? 0}`,
+    `Reason: ${trimmedReason}`,
+  ];
+
+  return {
+    impact,
+    archivedClass,
+    updatedAssignments,
+    updatedMembers,
+    auditSummary: summaryParts.join(' · '),
   };
 }
 

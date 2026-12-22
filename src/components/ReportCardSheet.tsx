@@ -166,7 +166,7 @@ function SingleCardArticle({
                     {formatReportCardUpper(line.grade)}
                   </td>
                   <td className="py-2.5 px-3 border border-slate-400 text-slate-800 whitespace-nowrap">
-                    {formatReportCardUpper(line.gradeDescription)}
+                    {formatReportCardUpper(line.gradeRemark ?? line.gradeDescription)}
                   </td>
                 </tr>
               ))}

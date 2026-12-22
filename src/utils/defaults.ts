@@ -9,12 +9,12 @@ import type {
 import { MAINTENANCE_MODULES } from './permissions';
 
 export const DEFAULT_GRADE_BANDS: GradeBand[] = [
-  { label: 'A', minScore: 70, maxScore: 100, description: 'Distinction' },
-  { label: 'B', minScore: 60, maxScore: 69, description: 'Very Good' },
-  { label: 'C', minScore: 50, maxScore: 59, description: 'Credit' },
-  { label: 'D', minScore: 45, maxScore: 49, description: 'Pass' },
-  { label: 'E', minScore: 40, maxScore: 44, description: 'Fair' },
-  { label: 'F', minScore: 0, maxScore: 39, description: 'Needs Improvement' },
+  { label: 'A', minScore: 70, maxScore: 100, description: 'Distinction', remark: 'Distinction' },
+  { label: 'B', minScore: 60, maxScore: 69, description: 'Very Good', remark: 'Very Good' },
+  { label: 'C', minScore: 50, maxScore: 59, description: 'Credit', remark: 'Credit' },
+  { label: 'D', minScore: 45, maxScore: 49, description: 'Pass', remark: 'Pass' },
+  { label: 'E', minScore: 40, maxScore: 44, description: 'Fair', remark: 'Fair' },
+  { label: 'F', minScore: 0, maxScore: 39, description: 'Needs Improvement', remark: 'Needs Improvement' },
 ];
 
 export const DEFAULT_REMARK_BANDS: RemarkBand[] = [

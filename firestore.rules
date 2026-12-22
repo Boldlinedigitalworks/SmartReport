@@ -113,8 +113,18 @@ service cloud.firestore {
           || hasSchoolPermission(env, schoolId, 'enter_exam')
           || hasSchoolPermission(env, schoolId, 'submit_assessments')
         )
-        && exists(assignmentPath(env, schoolId, classId, subjectId, request.auth.uid))
-        && get(assignmentPath(env, schoolId, classId, subjectId, request.auth.uid)).data.isActive == true;
+        && (
+          (
+            exists(assignmentPath(env, schoolId, classId, subjectId, request.auth.uid))
+            && get(assignmentPath(env, schoolId, classId, subjectId, request.auth.uid)).data.isActive == true
+          )
+          || (
+            !exists(assignmentPath(env, schoolId, classId, subjectId, request.auth.uid))
+            && 'assignedSubjectAssignments' in get(memberPath(env, schoolId, request.auth.uid)).data
+            && get(memberPath(env, schoolId, request.auth.uid)).data.assignedSubjectAssignments is list
+            && ({'classId': classId, 'subjectId': subjectId} in get(memberPath(env, schoolId, request.auth.uid)).data.assignedSubjectAssignments)
+          )
+        );
     }
 
     function isValidSubjectAssignment(data, schoolId, assignmentId) {

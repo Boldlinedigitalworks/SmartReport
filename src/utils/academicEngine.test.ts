@@ -372,6 +372,104 @@ test('sortReportCardLines preserves English, Mathematics, 4 core order using opt
   assert.deepEqual(ordered, ['ENG', 'MTH', 'ARB', 'BIO', 'GEO']);
 });
 
+test('Grade Remarks (A–F) apply per subject while overall remarks stay driven by overall average', () => {
+  const customGradeBands = [
+    { label: 'A', minScore: 70, maxScore: 100, description: 'Distinction', remark: 'Outstanding Mastery' },
+    { label: 'B', minScore: 60, maxScore: 69, description: 'Very Good', remark: 'Strong Understanding' },
+    { label: 'C', minScore: 50, maxScore: 59, description: 'Credit', remark: 'Solid Progress' },
+    { label: 'D', minScore: 45, maxScore: 49, description: 'Pass', remark: 'Satisfactory' },
+    { label: 'E', minScore: 40, maxScore: 44, description: 'Fair', remark: 'Needs Extra Practice' },
+    { label: 'F', minScore: 0, maxScore: 39, description: 'Needs Improvement', remark: 'Urgent Revision Needed' },
+  ];
+  const remarkBands = [
+    {
+      minAverage: 70,
+      maxAverage: 100,
+      teacherRemark: 'Consistently brilliant overall performance across all 9 subjects.',
+      principalRemark: 'An exemplary term result. Keep soaring.',
+    },
+    {
+      minAverage: 0,
+      maxAverage: 69,
+      teacherRemark: 'Needs improvement overall.',
+      principalRemark: 'Aim higher next term.',
+    },
+  ];
+  const subjects: Subject[] = Array.from({ length: 9 }, (_, i) => ({
+    id: `sub-${i + 1}`,
+    schoolId: 'sch-1',
+    name: `Subject ${i + 1}`,
+    code: `S0${i + 1}`,
+    createdAt: '2026-01-01T00:00:00Z',
+  }));
+  const schoolClass = {
+    id: 'cls-1',
+    schoolId: 'sch-1',
+    name: 'SS 1',
+    level: 'SS 1',
+    subjectIds: subjects.map((s) => s.id),
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  const student = {
+    id: 'stu-1',
+    schoolId: 'sch-1',
+    studentNumber: 'SMR-001',
+    fullName: 'Zainab Musa',
+    gender: 'Female' as const,
+    classId: 'cls-1',
+    status: 'Active' as const,
+    createdAt: '2026-01-01T00:00:00Z',
+    updatedAt: '2026-01-01T00:00:00Z',
+  };
+  const assessments = subjects.map((s) => ({
+    id: `as-${s.id}`,
+    schoolId: 'sch-1',
+    sessionId: 'ses-1',
+    termId: 'trm-1',
+    classId: 'cls-1',
+    subjectId: s.id,
+    studentId: 'stu-1',
+    teacherUid: 't-1',
+    ca1: 18,
+    ca2: 17,
+    exam: 50,
+    maxCa1: 20,
+    maxCa2: 20,
+    maxExam: 60,
+    combinedCa: 35,
+    totalScore: 85,
+    grade: 'A',
+    gradeDescription: 'Distinction',
+    status: 'Approved' as const,
+    updatedBy: 't-1',
+    updatedAt: '2026-01-01T00:00:00Z',
+  }));
 
-
-
+  const summary = buildClassResultSummaries({
+    schoolClass,
+    students: [student],
+    subjects,
+    assessments,
+    sessionId: 'ses-1',
+    termId: 'trm-1',
+    gradeBands: customGradeBands,
+    remarkBands,
+  });
+  assert.equal(summary.length, 1);
+  assert.equal(summary[0].lines.length, 9);
+  for (const line of summary[0].lines) {
+    assert.equal(line.grade, 'A');
+    assert.equal(line.gradeRemark, 'Outstanding Mastery');
+  }
+  // Overall remarks remain strictly driven by overall average, distinct from subject grade remark
+  assert.equal(
+    summary[0].teacherRemark,
+    'Consistently brilliant overall performance across all 9 subjects.'
+  );
+  assert.equal(
+    summary[0].principalRemark,
+    'An exemplary term result. Keep soaring.'
+  );
+  assert.notEqual(summary[0].teacherRemark, summary[0].lines[0].gradeRemark);
+  assert.notEqual(summary[0].principalRemark, summary[0].lines[0].gradeRemark);
+});

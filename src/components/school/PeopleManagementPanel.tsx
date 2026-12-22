@@ -10,7 +10,7 @@ import type {
 } from '../../types/smartreport';
 import {
   ALL_PERMISSIONS,
-  applyCustomRoleTemplatesToMember,
+  APPROVED_ROLE_PRESET_KEYS,
   applyRolePresetToMember,
   canRemoveSchoolMember,
   canToggleMemberStatus,
@@ -606,8 +606,9 @@ export function TeachersAndInvitesPanel({
   const [showInviteForm, setShowInviteForm] = useState(false);
   const [teacherName, setTeacherName] = useState('');
   const [phone, setPhone] = useState('');
-  const [rolePreset, setRolePreset] = useState<StaffRolePresetKey>('subject_teacher');
+  const [rolePreset, setRolePreset] = useState<StaffRolePresetKey>('class_master_teacher');
   const [inviteRoles, setInviteRoles] = useState<Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>[]>([
+    'class_master',
     'subject_teacher',
   ]);
   const [isPrincipalTakeover, setIsPrincipalTakeover] = useState(false);
@@ -637,38 +638,6 @@ export function TeachersAndInvitesPanel({
     setRolePreset(preset);
     setInviteRoles(nextTemplates);
     if (preset !== 'principal') setIsPrincipalTakeover(false);
-  };
-
-  const toggleInviteRole = (role: 'exam_officer' | 'class_master' | 'subject_teacher') => {
-    const adding = !inviteRoles.includes(role);
-    const next = adding
-      ? [...inviteRoles.filter((r) => r !== 'principal'), role]
-      : inviteRoles.filter((r) => r !== role);
-    const effective = next.length > 0 ? next : [role];
-    if (adding && role === 'exam_officer') {
-      const eoCheck = validateExamOfficerAssignment({
-        members: dataset.members,
-        invitations: dataset.invitations,
-        nextRoleTemplates: effective,
-      });
-      if (!eoCheck.allowed) {
-        setFeedback('');
-        setErrorMsg(eoCheck.reason ?? 'Only one Exam Officer is permitted per school.');
-        return;
-      }
-    }
-    setErrorMsg('');
-    setInviteRoles(effective);
-    const hasE = effective.includes('exam_officer');
-    const hasC = effective.includes('class_master');
-    const hasS = effective.includes('subject_teacher');
-    if (hasE && hasC && hasS) setRolePreset('exam_officer_class_master_teacher');
-    else if (hasE && hasC) setRolePreset('exam_officer_class_master');
-    else if (hasE && hasS) setRolePreset('exam_officer_teacher');
-    else if (hasE) setRolePreset('exam_officer');
-    else if (hasC && hasS) setRolePreset('class_master_teacher');
-    else if (hasC) setRolePreset('class_master');
-    else setRolePreset('subject_teacher');
   };
 
   const existingStaffIds = useMemo(
@@ -1080,7 +1049,7 @@ export function TeachersAndInvitesPanel({
     setTeacherName('');
     setPhone('');
     setSelectedSubjectIds([]);
-    selectInvitePreset('subject_teacher');
+    selectInvitePreset('class_master_teacher');
     setIsPrincipalTakeover(false);
     setShowInviteForm(false);
     showSuccess(`Created invitation for ${inv.teacherName} (${inv.staffId}) — Code: ${activationCode}`);
@@ -1214,44 +1183,6 @@ export function TeachersAndInvitesPanel({
       permissions: prev.permissions.includes(perm)
         ? prev.permissions.filter((p) => p !== perm)
         : [...prev.permissions, perm],
-    }));
-  };
-
-  const toggleEditorAdditionalRole = (
-    member: SchoolMember,
-    role: 'exam_officer' | 'class_master' | 'subject_teacher'
-  ) => {
-    if (!editorDraft) return;
-    const base = editorDraft.roleTemplates.filter(
-      (r) => r !== 'platform_owner' && r !== 'school_admin' && r !== 'principal'
-    );
-    const hasRole = base.includes(role);
-    const nextTemplates = hasRole ? base.filter((r) => r !== role) : [...base, role];
-    if (nextTemplates.length === 0) {
-      setEditorError('Keep at least one active role assigned, or choose Unassigned (No Role).');
-      return;
-    }
-    if (!hasRole && role === 'exam_officer') {
-      const eoCheck = validateExamOfficerAssignment({
-        members: dataset.members,
-        invitations: dataset.invitations,
-        targetUid: member.uid,
-        nextRoleTemplates: nextTemplates,
-      });
-      if (!eoCheck.allowed) {
-        setEditorError(eoCheck.reason ?? 'Only one Exam Officer is permitted per school.');
-        return;
-      }
-    }
-    const preview = applyCustomRoleTemplatesToMember(member, nextTemplates);
-    mutateEditorDraft((prev) => ({
-      ...prev,
-      roleTemplates: [...preview.roleTemplates],
-      roleLabel: preview.roleLabel,
-      permissions: [...preview.permissions],
-      isApprovedPrincipal: Boolean(preview.isApprovedPrincipal),
-      classMasterClassIds:
-        role === 'class_master' && hasRole ? [] : prev.classMasterClassIds,
     }));
   };
 
@@ -1763,48 +1694,33 @@ export function TeachersAndInvitesPanel({
             </div>
           </div>
 
-          {!inviteRoles.includes('principal') && (
-            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-2">
-              <p className="text-xs font-semibold text-slate-800">
-                Mix Responsibilities (combine roles as needed — only one Exam Officer is permitted per school):
-              </p>
-              <div className="flex flex-wrap gap-4 text-xs text-slate-700">
-                {(['exam_officer', 'class_master', 'subject_teacher'] as const).map((r) => {
-                  const eoBlocked =
-                    r === 'exam_officer' &&
-                    !inviteRoles.includes('exam_officer') &&
-                    Boolean(currentExamOfficerHolder || pendingExamOfficerInvite);
-                  return (
-                    <label
-                      key={r}
-                      className={`inline-flex items-center gap-2 ${
-                        eoBlocked ? 'cursor-not-allowed text-slate-400' : 'cursor-pointer'
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={inviteRoles.includes(r)}
-                        disabled={eoBlocked}
-                        onChange={() => toggleInviteRole(r)}
-                      />
-                      <span className={eoBlocked ? 'font-medium text-slate-500' : 'font-medium text-slate-900'}>
-                        {ROLE_TEMPLATE_LABELS[r]}
-                        {eoBlocked ? ' (Already assigned)' : ''}
-                      </span>
-                    </label>
-                  );
-                })}
-              </div>
-              <p className="text-[11px] text-slate-500">
-                Assigned role label: <strong className="text-slate-800">{formatRoleTemplatesLabel(inviteRoles)}</strong>
-                {(currentExamOfficerHolder || pendingExamOfficerInvite) && !inviteRoles.includes('exam_officer') && (
-                  <span className="ml-2 text-amber-800">
-                    · Exam Officer held by {currentExamOfficerHolder ? `${currentExamOfficerHolder.displayName} (${currentExamOfficerHolder.staffId})` : `${pendingExamOfficerInvite?.teacherName} (pending invite)`}
-                  </span>
-                )}
-              </p>
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-1.5">
+            <p className="text-xs font-semibold text-slate-800">
+              Included Responsibilities for {formatRoleTemplatesLabel(inviteRoles)}
+            </p>
+            <div className="flex flex-wrap gap-2 text-xs text-slate-700">
+              {inviteRoles.map((r) => (
+                <span
+                  key={r}
+                  className="px-2 py-0.5 bg-white border border-slate-300 rounded text-slate-800 font-medium"
+                >
+                  {ROLE_TEMPLATE_LABELS[r]}
+                </span>
+              ))}
             </div>
-          )}
+            <p className="text-[11px] text-slate-500">
+              One Staff ID supports all responsibilities included in this role combination.
+              {(currentExamOfficerHolder || pendingExamOfficerInvite) && (
+                <span className="ml-1.5 text-amber-800">
+                  · Exam Officer currently held by{' '}
+                  {currentExamOfficerHolder
+                    ? `${currentExamOfficerHolder.displayName} (${currentExamOfficerHolder.staffId})`
+                    : `${pendingExamOfficerInvite?.teacherName} (pending invite)`}
+                  .
+                </span>
+              )}
+            </p>
+          </div>
 
           {inviteRoles.includes('principal') && (
             <label className="inline-flex items-center gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-3 py-2">
@@ -2011,6 +1927,11 @@ export function TeachersAndInvitesPanel({
                             }
                             className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white text-slate-900 disabled:bg-slate-100 disabled:text-slate-500"
                           >
+                            {!APPROVED_ROLE_PRESET_KEYS.includes(currentPreset) && (
+                              <option value={currentPreset} disabled>
+                                {resolveStaffDisplayRole(m)} (Current legacy role)
+                              </option>
+                            )}
                             {STAFF_ROLE_ASSIGN_OPTIONS.map((opt) => {
                               const needsEo = ROLE_PRESET_TEMPLATES[opt.key].includes('exam_officer');
                               const eoBlocked =
@@ -2251,94 +2172,77 @@ export function TeachersAndInvitesPanel({
               </div>
             )}
 
-            <div className="flex flex-wrap gap-1.5">
-              {STAFF_ROLE_ASSIGN_OPTIONS.filter((opt) =>
-                opt.key === 'unassigned' ||
-                opt.key === 'principal' ||
-                opt.key === 'exam_officer' ||
-                opt.key === 'class_master' ||
-                opt.key === 'subject_teacher'
-              ).map((opt) => {
-                const isActivePreset =
-                  opt.key === 'unassigned'
-                    ? editorDraft.roleTemplates.length === 0
-                    : editorDraft.roleTemplates.length === 1 &&
-                      editorDraft.roleTemplates[0] === opt.key;
-                return (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => handleEditorPresetClick(editingMember, opt.key)}
-                    className={`px-2.5 py-1.5 text-xs font-medium border rounded ${
-                      isActivePreset
-                        ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
-                        : 'border-slate-300 hover:bg-slate-50 text-slate-800'
-                    }`}
-                  >
-                    {opt.key === 'principal' ? 'Assign as Approved Principal' : opt.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {!editorDraft.roleTemplates.includes('principal') &&
-              !editorDraft.roleTemplates.includes('school_admin') && (
-                <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
-                  <div className="text-xs text-slate-700">
-                    <p className="font-semibold text-slate-900">
-                      Multi-Role Assignment (Combine Responsibilities Anytime)
-                    </p>
-                    <p className="mt-0.5">
-                      Combine Exam Officer, Class Master (one class maximum), and Subject Teacher (multiple subjects allowed) on the same account.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-4 text-xs">
-                    {(['exam_officer', 'class_master', 'subject_teacher'] as const).map((r) => {
-                      const eoBlocked =
-                        r === 'exam_officer' &&
-                        !editorDraft.roleTemplates.includes('exam_officer') &&
-                        Boolean(
-                          (currentExamOfficerHolder &&
-                            currentExamOfficerHolder.uid !== editingMember.uid) ||
-                            pendingExamOfficerInvite
-                        );
-                      return (
-                        <label
-                          key={r}
-                          className={`inline-flex items-center gap-2 font-medium ${
-                            eoBlocked
-                              ? 'text-slate-400 cursor-not-allowed'
-                              : 'text-slate-900 cursor-pointer'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={editorDraft.roleTemplates.includes(r)}
-                            disabled={eoBlocked}
-                            onChange={() => toggleEditorAdditionalRole(editingMember, r)}
-                          />
-                          {ROLE_TEMPLATE_LABELS[r]}
-                          {eoBlocked ? ' (Already assigned)' : ''}
-                        </label>
-                      );
-                    })}
-                  </div>
-                  {(currentExamOfficerHolder &&
-                    currentExamOfficerHolder.uid !== editingMember.uid) ||
-                  pendingExamOfficerInvite ? (
-                    <p className="text-[11px] text-amber-800">
-                      Only one Exam Officer is allowed per school. Currently assigned to{' '}
-                      <strong>
-                        {currentExamOfficerHolder &&
-                        currentExamOfficerHolder.uid !== editingMember.uid
-                          ? `${currentExamOfficerHolder.displayName} (${currentExamOfficerHolder.staffId})`
-                          : `${pendingExamOfficerInvite?.teacherName} (pending invite)`}
-                      </strong>
-                      .
-                    </p>
-                  ) : null}
-                </div>
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-900">
+                Approved Role Combination
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {STAFF_ROLE_ASSIGN_OPTIONS.map((opt) => {
+                  const activeKey = resolveRolePresetKey({
+                    roleTemplates: editorDraft.roleTemplates,
+                    permissions: editorDraft.permissions,
+                  });
+                  const isActivePreset = activeKey === opt.key;
+                  const needsEo = ROLE_PRESET_TEMPLATES[opt.key].includes('exam_officer');
+                  const eoBlocked =
+                    needsEo &&
+                    !editorDraft.roleTemplates.includes('exam_officer') &&
+                    Boolean(
+                      (currentExamOfficerHolder &&
+                        currentExamOfficerHolder.uid !== editingMember.uid) ||
+                        pendingExamOfficerInvite
+                    );
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      disabled={eoBlocked}
+                      onClick={() => handleEditorPresetClick(editingMember, opt.key)}
+                      className={`px-3 py-1.5 text-xs font-medium border rounded disabled:opacity-50 disabled:cursor-not-allowed ${
+                        isActivePreset
+                          ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
+                          : 'border-slate-300 hover:bg-slate-50 text-slate-800'
+                      }`}
+                    >
+                      {opt.label}
+                      {eoBlocked ? ' (Exam Officer taken)' : ''}
+                    </button>
+                  );
+                })}
+              </div>
+              {!APPROVED_ROLE_PRESET_KEYS.includes(
+                resolveRolePresetKey({
+                  roleTemplates: editorDraft.roleTemplates,
+                  permissions: editorDraft.permissions,
+                })
+              ) && (
+                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                  Current account holds legacy role{' '}
+                  <strong>{formatRoleTemplatesLabel(editorDraft.roleTemplates)}</strong>. All existing permissions and assignments are preserved unless you select one of the four approved role combinations above.
+                </p>
               )}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-1">
+                <p className="text-xs text-slate-700">
+                  Separate responsibilities active under Staff ID{' '}
+                  <strong className="font-mono">{editingMember.staffId}</strong>:{' '}
+                  <strong>{formatRoleTemplatesLabel(editorDraft.roleTemplates)}</strong>
+                </p>
+                {(currentExamOfficerHolder &&
+                  currentExamOfficerHolder.uid !== editingMember.uid) ||
+                pendingExamOfficerInvite ? (
+                  <p className="text-[11px] text-amber-800">
+                    Only one Exam Officer is allowed per school. Currently assigned to{' '}
+                    <strong>
+                      {currentExamOfficerHolder &&
+                      currentExamOfficerHolder.uid !== editingMember.uid
+                        ? `${currentExamOfficerHolder.displayName} (${currentExamOfficerHolder.staffId})`
+                        : `${pendingExamOfficerInvite?.teacherName} (pending invite)`}
+                    </strong>
+                    .
+                  </p>
+                ) : null}
+              </div>
+            </div>
 
             {/* Class & Subject Assignments */}
             {dataset.classes.length > 0 && (

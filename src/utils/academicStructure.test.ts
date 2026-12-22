@@ -13,6 +13,7 @@ import {
   isDuplicateSubject,
   makeSubjectAssignmentId,
   planBulkClassSubjectAssignments,
+  planSafeClassArchival,
   syncClassMasterMembership,
   validateClassMasterAssignment,
   validateSubjectTeacherAssignment,
@@ -519,4 +520,85 @@ test('planBulkClassSubjectAssignments rejects empty approved subjects or empty s
   assert.equal(noStaff.valid, false);
 });
 
+test('planSafeClassArchival preserves students, assessments, and report cards while unlinking active roles', () => {
+  const activeAssign: SubjectTeacherAssignment = {
+    id: 'cls-sci-m1__sub-eng__tch-a',
+    schoolId: 'sch-1',
+    classId: 'cls-sci-m1',
+    subjectId: 'sub-eng',
+    teacherUid: teacherA.uid,
+    teacherName: teacherA.displayName,
+    assignedByUid: principal.uid,
+    assignedByName: principal.displayName,
+    isActive: true,
+    assignedAt: now,
+    updatedAt: now,
+  };
+  const plan = planSafeClassArchival(
+    {
+      classes,
+      members: [cmSci, teacherA],
+      students: [
+        {
+          id: 'stu-1',
+          schoolId: 'sch-1',
+          studentNumber: 'MDL-001',
+          fullName: 'Amina Bello',
+          gender: 'Female',
+          classId: 'cls-sci-m1',
+          status: 'Active',
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      assessments: [
+        {
+          id: 'as-1',
+          schoolId: 'sch-1',
+          sessionId: 'ses-1',
+          termId: 'trm-1',
+          classId: 'cls-sci-m1',
+          subjectId: 'sub-eng',
+          studentId: 'stu-1',
+          teacherUid: teacherA.uid,
+          ca1: 15,
+          ca2: 15,
+          exam: 50,
+          maxCa1: 20,
+          maxCa2: 20,
+          maxExam: 60,
+          combinedCa: 30,
+          totalScore: 80,
+          grade: 'A',
+          gradeDescription: 'Distinction',
+          status: 'Approved',
+          updatedBy: teacherA.uid,
+          updatedAt: now,
+        },
+      ],
+      reportCards: [],
+      subjectAssignments: [activeAssign],
+    },
+    'cls-sci-m1',
+    { uid: principal.uid, displayName: principal.displayName },
+    'Class merged into SS 1A',
+    now
+  );
 
+  assert.ok(plan);
+  assert.equal(plan.archivedClass.isActive, false);
+  assert.equal(plan.archivedClass.isArchived, true);
+  assert.equal(plan.archivedClass.classMasterUid, undefined);
+  assert.equal(plan.archivedClass.archivedByUid, principal.uid);
+  assert.equal(plan.archivedClass.archiveReason, 'Class merged into SS 1A');
+  assert.equal(plan.impact.studentCount, 1);
+  assert.equal(plan.impact.assessmentCount, 1);
+  assert.equal(plan.updatedAssignments.length, 1);
+  assert.equal(plan.updatedAssignments[0].isActive, false);
+  assert.deepEqual(
+    plan.updatedMembers.find((m) => m.uid === cmSci.uid)?.classMasterClassIds,
+    []
+  );
+  assert.equal(plan.auditSummary.includes('Students preserved: 1'), true);
+  assert.equal(plan.auditSummary.includes('Assessments preserved: 1'), true);
+});

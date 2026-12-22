@@ -71,6 +71,7 @@ import {
   getEffectiveTeacherAssignments,
   makeSubjectAssignmentId,
   planBulkClassSubjectAssignments,
+  planSafeClassArchival,
   syncClassMasterMembership,
   validateClassMasterAssignment,
 } from '../utils/academicStructure';
@@ -167,7 +168,8 @@ export function SchoolWorkspace({
     next: SchoolDataset,
     persistOps?: Array<{ sub: string; doc: { id?: string; uid?: string } }>,
     schoolPatch?: Partial<SchoolType>,
-    deleteOps?: Array<{ sub: string; id: string }>
+    deleteOps?: Array<{ sub: string; id: string }>,
+    options?: { commitBeforeOptimistic?: boolean; onError?: (message: string) => void }
   ) => Promise<boolean> | void;
   onBackToOwner?: () => void;
   onRefresh?: () => void;
@@ -333,7 +335,13 @@ export function SchoolWorkspace({
     );
   };
 
-  const handleSaveAssessments = (records: AssessmentRecord[], actionLabel: string) => {
+  const handleSaveAssessments = async (
+    records: AssessmentRecord[],
+    actionLabel: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (records.length === 0) {
+      return { ok: false, error: 'No assessment records to save.' };
+    }
     let nextAssessments = [...dataset.assessments];
     for (const r of records) {
       nextAssessments = upsertById(nextAssessments, r);
@@ -363,15 +371,33 @@ export function SchoolWorkspace({
       nextNotifications = [ntf, ...nextNotifications];
       ops.push({ sub: 'notifications', doc: ntf });
     }
-    onMutateDataset(
+    let errorMsg = '';
+    const result = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
         notifications: nextNotifications,
         auditLogs: [aud, ...dataset.auditLogs],
       },
-      ops
+      ops,
+      undefined,
+      undefined,
+      {
+        commitBeforeOptimistic: true,
+        onError: (msg) => {
+          errorMsg = msg;
+        },
+      }
     );
+    if (result === false) {
+      return {
+        ok: false,
+        error:
+          errorMsg ||
+          'Scores could not be saved. Your entered values are still kept on screen — please try again.',
+      };
+    }
+    return { ok: true };
   };
 
   const handleSubmitClassForVerification = (classId: string) => {
@@ -952,6 +978,58 @@ export function SchoolWorkspace({
       [{ sub: 'arms', doc: arm }, { sub: 'audit_logs', doc: aud }],
       { configuredArms: activeArmNames }
     );
+  };
+
+  const handleArchiveClass = async (classId: string, reason: string): Promise<boolean> => {
+    const plan = planSafeClassArchival(
+      dataset,
+      classId,
+      { uid: currentMember.uid, displayName: currentMember.displayName },
+      reason
+    );
+    if (!plan) return false;
+    const prevCls = dataset.classes.find((c) => c.id === classId);
+    const label = prevCls
+      ? formatClassFullLabel(prevCls.name, prevCls.arm, prevCls.departmentCode)
+      : classId;
+    const aud = makeAudit(
+      'Archived Class',
+      'class',
+      classId,
+      label,
+      prevCls ? `${label} · ${prevCls.isActive !== false ? 'Active' : 'Inactive'}` : undefined,
+      `Archived · ${plan.auditSummary}`
+    );
+
+    const nextClasses = upsertById(dataset.classes, plan.archivedClass);
+    let nextAssignments = [...dataset.subjectAssignments];
+    for (const a of plan.updatedAssignments) {
+      nextAssignments = upsertById(nextAssignments, a);
+    }
+    let nextMembers = [...dataset.members];
+    for (const m of plan.updatedMembers) {
+      nextMembers = nextMembers.map((cur) => (cur.uid === m.uid ? m : cur));
+    }
+    const ops: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [
+      { sub: 'classes', doc: plan.archivedClass },
+      ...plan.updatedAssignments.map((a) => ({ sub: 'subject_assignments', doc: a })),
+      ...plan.updatedMembers.map((m) => ({ sub: 'members', doc: m })),
+      { sub: 'audit_logs', doc: aud },
+    ];
+    const ok = await onMutateDataset(
+      {
+        ...dataset,
+        classes: nextClasses,
+        subjectAssignments: nextAssignments,
+        members: nextMembers,
+        auditLogs: [aud, ...dataset.auditLogs],
+      },
+      ops,
+      undefined,
+      undefined,
+      { commitBeforeOptimistic: true }
+    );
+    return ok !== false;
   };
 
   const handleSaveClass = (cls: SchoolClass, previous?: SchoolClass) => {
@@ -1938,6 +2016,7 @@ export function SchoolWorkspace({
               }
               onSaveClass={handleSaveClass}
               onSaveClassesBulk={handleSaveClassesBulk}
+              onArchiveClass={isPrincipalOrOwnerRole ? handleArchiveClass : undefined}
               onRevokeAssignment={isPrincipalOrOwnerRole || hasPermission(perms, 'manage_classes_subjects') ? handleRevokeSubjectAssignment : undefined}
             />
           )}

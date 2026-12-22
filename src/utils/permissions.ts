@@ -418,19 +418,21 @@ export type StaffRolePresetKey =
   | 'subject_teacher'
   | 'unassigned';
 
+export const APPROVED_ROLE_PRESET_KEYS: StaffRolePresetKey[] = [
+  'principal',
+  'exam_officer_teacher',
+  'exam_officer_class_master_teacher',
+  'class_master_teacher',
+];
+
 export const STAFF_ROLE_PRESET_OPTIONS: { key: StaffRolePresetKey; label: string }[] = [
   { key: 'principal', label: 'Principal' },
-  { key: 'exam_officer', label: 'Exam Officer' },
-  { key: 'exam_officer_class_master', label: 'Exam Officer & Class Master' },
-  { key: 'exam_officer_teacher', label: 'Exam Officer & Subject Teacher' },
-  { key: 'exam_officer_class_master_teacher', label: 'Exam Officer, Class Master & Subject Teacher' },
-  { key: 'class_master', label: 'Class Master' },
-  { key: 'class_master_teacher', label: 'Class Master & Subject Teacher' },
-  { key: 'subject_teacher', label: 'Subject Teacher' },
+  { key: 'exam_officer_teacher', label: 'Exam Officer + Subject Teacher' },
+  { key: 'exam_officer_class_master_teacher', label: 'Exam Officer + Subject Teacher + Class Master' },
+  { key: 'class_master_teacher', label: 'Subject Teacher + Class Master' },
 ];
 
 export const STAFF_ROLE_ASSIGN_OPTIONS: { key: StaffRolePresetKey; label: string }[] = [
-  { key: 'unassigned', label: 'Unassigned (No Role)' },
   ...STAFF_ROLE_PRESET_OPTIONS,
 ];
 
@@ -451,6 +453,13 @@ const ROLE_ORDER: Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>[] = [
   'exam_officer',
   'class_master',
   'subject_teacher',
+];
+
+const ROLE_DISPLAY_ORDER: Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>[] = [
+  'principal',
+  'exam_officer',
+  'subject_teacher',
+  'class_master',
 ];
 
 export function sortAndDedupeRoleTemplates(
@@ -475,16 +484,10 @@ export function mergeRoleTemplatesPermissions(templates: RoleTemplate[]): School
 }
 
 export function formatRoleTemplatesLabel(templates: RoleTemplate[]): string {
-  const cleaned = sortAndDedupeRoleTemplates(templates);
-  if (cleaned.length === 0) return 'Unassigned';
-  if (cleaned.length === 1) return ROLE_TEMPLATE_LABELS[cleaned[0]];
-  if (cleaned.length === 2) {
-    return `${ROLE_TEMPLATE_LABELS[cleaned[0]]} & ${ROLE_TEMPLATE_LABELS[cleaned[1]]}`;
-  }
-  return `${cleaned
-    .slice(0, -1)
-    .map((t) => ROLE_TEMPLATE_LABELS[t])
-    .join(', ')} & ${ROLE_TEMPLATE_LABELS[cleaned[cleaned.length - 1]]}`;
+  const cleanedSet = new Set(sortAndDedupeRoleTemplates(templates));
+  if (cleanedSet.size === 0) return 'Unassigned';
+  const ordered = ROLE_DISPLAY_ORDER.filter((r) => cleanedSet.has(r));
+  return ordered.map((t) => ROLE_TEMPLATE_LABELS[t]).join(' + ');
 }
 
 export function resolveStaffDisplayRole(

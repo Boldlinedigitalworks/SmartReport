@@ -195,7 +195,7 @@ test('resolveStaffDisplayRole strips System Owner and Class Teacher labels insid
   );
   assert.equal(
     formatRoleTemplatesLabel(['exam_officer', 'subject_teacher']),
-    'Exam Officer & Subject Teacher'
+    'Exam Officer + Subject Teacher'
   );
 });
 
@@ -206,7 +206,7 @@ test('applyRolePresetToMember updates role, permissions, and flags cleanly', () 
     'exam_officer_teacher',
     '2026-02-01T00:00:00Z'
   );
-  assert.equal(examCombo.roleLabel, 'Exam Officer & Subject Teacher');
+  assert.equal(examCombo.roleLabel, 'Exam Officer + Subject Teacher');
   assert.deepEqual(examCombo.roleTemplates, ['exam_officer', 'subject_teacher']);
   assert.equal(resolveRolePresetKey(examCombo), 'exam_officer_teacher');
   assert.equal(examCombo.permissions.includes('print_download_report_cards'), true);
@@ -229,7 +229,7 @@ test('applyRolePresetToMember updates role, permissions, and flags cleanly', () 
     '2026-02-03T00:00:00Z'
   );
   assert.deepEqual(tripleRole.roleTemplates, ['exam_officer', 'class_master', 'subject_teacher']);
-  assert.equal(tripleRole.roleLabel, 'Exam Officer, Class Master & Subject Teacher');
+  assert.equal(tripleRole.roleLabel, 'Exam Officer + Subject Teacher + Class Master');
   assert.equal(resolveRolePresetKey(tripleRole), 'exam_officer_class_master_teacher');
   assert.equal(tripleRole.permissions.includes('verify_results'), true);
   assert.equal(tripleRole.permissions.includes('manage_students'), true);
@@ -238,7 +238,7 @@ test('applyRolePresetToMember updates role, permissions, and flags cleanly', () 
   assert.equal(tripleRole.permissions.includes('approve_results'), false);
 
   const doubleExamMaster = applyRolePresetToMember(teacher, 'exam_officer_class_master');
-  assert.equal(doubleExamMaster.roleLabel, 'Exam Officer & Class Master');
+  assert.equal(doubleExamMaster.roleLabel, 'Exam Officer + Class Master');
   assert.equal(resolveRolePresetKey(doubleExamMaster), 'exam_officer_class_master');
   assert.equal(doubleExamMaster.permissions.includes('approve_results'), false);
 });
@@ -388,6 +388,18 @@ test('validateExamOfficerAssignment strictly allows at most one Exam Officer per
   });
   assert.equal(blockedByPending.allowed, false);
   assert.equal(blockedByPending.holderName, 'Halima Yusuf');
+
+  // Only the 4 approved school-level role combinations appear in dropdowns
+  assert.deepEqual(
+    STAFF_ROLE_PRESET_OPTIONS.map((o) => o.label),
+    [
+      'Principal',
+      'Exam Officer + Subject Teacher',
+      'Exam Officer + Subject Teacher + Class Master',
+      'Subject Teacher + Class Master',
+    ]
+  );
+  assert.equal(STAFF_ROLE_ASSIGN_OPTIONS.length, 4);
 
   // System Owner never appears in school-level role selectors
   for (const opt of [...STAFF_ROLE_PRESET_OPTIONS, ...STAFF_ROLE_ASSIGN_OPTIONS]) {
