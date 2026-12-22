@@ -43,6 +43,7 @@ import { downloadExamTimetablePdf } from '../../utils/pdfReportCard';
 import { resolveStaffDisplayRole } from '../../utils/permissions';
 import { escapeCsvCell, makeUniqueId } from '../../utils/security';
 import { formatPersonName } from '../../utils/formatting';
+import { logSafeDiagnostic, toUserFriendlyMessage } from '../../utils/userMessages';
 
 /* ========================= MY PROFILE PANEL ========================= */
 export function MyProfilePanel(props: {
@@ -127,14 +128,8 @@ export function MyProfilePanel(props: {
       setConfirmPassword('');
       setPwMsg('Password updated securely.');
     } catch (error) {
-      const text = error instanceof Error ? error.message : '';
-      if (/recent-login|reauth/i.test(text)) {
-        setPwErr('Please enter your current password (or sign out and sign back in) before updating your password.');
-      } else if (/wrong-password|invalid-credential/i.test(text)) {
-        setPwErr('Current password is incorrect.');
-      } else {
-        setPwErr('Unable to update password. Please verify your current password and try again.');
-      }
+      logSafeDiagnostic('profile_password_change', error);
+      setPwErr(toUserFriendlyMessage(error, 'password_change'));
     } finally {
       setPwSaving(false);
     }

@@ -56,8 +56,7 @@ export function PlatformOwnerView({
   onToggleSchoolStatus,
   onApproveRegistration,
   onRejectRegistration,
-  onCreateDemoTestSchool,
-  onPopulateTestingRoster,
+  onCreateManualTestSchool,
   onResetTestingSchool,
   onCreateRelease,
   onUpdateRelease,
@@ -97,13 +96,14 @@ export function PlatformOwnerView({
     req: SchoolRegistrationRequest,
     reviewNote: string
   ) => Promise<void>;
-  onCreateDemoTestSchool: () => Promise<void>;
-  onPopulateTestingRoster?: (schoolId: string) => Promise<{
-    addedStaff: number;
-    addedStudents: number;
-    totalUnassignedStaff: number;
-    classCount: number;
-  }>;
+  onCreateManualTestSchool: (payload: {
+    name: string;
+    code: string;
+    address: string;
+    contactPhone: string;
+    contactEmail: string;
+    motto: string;
+  }) => Promise<void>;
   onResetTestingSchool: (schoolId: string) => Promise<void>;
   onCreateRelease: (release: SoftwareRelease) => void;
   onUpdateRelease: (release: SoftwareRelease, auditAction: string) => void;
@@ -135,8 +135,14 @@ export function PlatformOwnerView({
   const [reqError, setReqError] = useState('');
 
   // Test environment state
-  const [seedingTest, setSeedingTest] = useState(false);
-  const [populatingSchoolId, setPopulatingSchoolId] = useState<string | null>(null);
+  const [showCreateTestForm, setShowCreateTestForm] = useState(false);
+  const [creatingTestSchool, setCreatingTestSchool] = useState(false);
+  const [testSchoolName, setTestSchoolName] = useState('');
+  const [testSchoolCode, setTestSchoolCode] = useState('');
+  const [testSchoolAddress, setTestSchoolAddress] = useState('');
+  const [testSchoolPhone, setTestSchoolPhone] = useState('');
+  const [testSchoolEmail, setTestSchoolEmail] = useState('');
+  const [testSchoolMotto, setTestSchoolMotto] = useState('');
   const [testError, setTestError] = useState('');
   const [resetTargetId, setResetTargetId] = useState<string | null>(null);
   const [resetConfirmText, setResetConfirmText] = useState('');
@@ -938,38 +944,28 @@ export function PlatformOwnerView({
             </section>
           )}
 
-          {/* === TEST ENVIRONMENT SANDBOX === */}
+          {/* === TEST ENVIRONMENT === */}
           {section === 'testing' && (
             <section className="space-y-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
                   <h1 className="text-2xl font-bold text-slate-950">
-                    Test Environment Sandbox
+                    Test Environment
                   </h1>
                   <p className="text-sm text-slate-600 mt-1">
-                    Isolated under the Firestore <code className="font-mono text-xs bg-slate-200 px-1 rounded">testing</code> path prefix so live school data is never touched during QA or release verification.
+                    Isolated workspace for manual verification. Live school records are completely separate and never affected by changes made here.
                   </p>
                 </div>
                 <button
                   type="button"
-                  disabled={seedingTest}
-                  onClick={async () => {
-                    setSeedingTest(true);
-                    try {
-                      await onCreateDemoTestSchool();
-                      notify(
-                        'Demo test school (Kano Model Grammar College) created in the testing environment.'
-                      );
-                    } finally {
-                      setSeedingTest(false);
-                    }
+                  onClick={() => {
+                    setShowCreateTestForm((v) => !v);
+                    setTestError('');
                   }}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-amber-600 text-white rounded-md hover:bg-amber-700 disabled:opacity-60"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900"
                 >
                   <FlaskConical className="w-4 h-4" aria-hidden="true" />
-                  {seedingTest
-                    ? 'Seeding Sandbox...'
-                    : 'Seed Demo Test School'}
+                  {showCreateTestForm ? 'Close Form' : 'Create Test School'}
                 </button>
               </div>
 
@@ -981,68 +977,174 @@ export function PlatformOwnerView({
                 className="rounded-md"
               />
 
-              <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
-                <h2 className="text-sm font-bold text-slate-950">
-                  Test Role Scenarios (Seeded Sandbox)
-                </h2>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-left font-semibold text-slate-600">
-                      <tr>
-                        <th className="py-2 px-3 w-10">S/N</th>
-                        <th className="py-2 px-3">Role</th>
-                        <th className="py-2 px-3">Sample Staff</th>
-                        <th className="py-2 px-3">Staff ID</th>
-                        <th className="py-2 px-3">Key Separation-of-Duties Check</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      <tr>
-                        <td className="py-2 px-3 font-mono text-slate-500">1</td>
-                        <td className="py-2 px-3 font-medium">Principal</td>
-                        <td className="py-2 px-3">Alh. Isyaku Ibrahim Tofa</td>
-                        <td className="py-2 px-3 font-mono">KMG-001</td>
-                        <td className="py-2 px-3 text-slate-600">
-                          Approves verified results &amp; manages school; cannot verify, generate, publish, or print cards.
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="py-2 px-3 font-mono text-slate-500">2</td>
-                        <td className="py-2 px-3 font-medium">Exam Officer</td>
-                        <td className="py-2 px-3">Mal. Sadiq Abdullahi</td>
-                        <td className="py-2 px-3 font-mono">KMG-002</td>
-                        <td className="py-2 px-3 text-slate-600">
-                          Verifies results, generates, publishes &amp; prints report cards; cannot approve final results.
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="py-2 px-3 font-mono text-slate-500">3</td>
-                        <td className="py-2 px-3 font-medium">Class Master</td>
-                        <td className="py-2 px-3">Mal. Musa Garba</td>
-                        <td className="py-2 px-3 font-mono">KMG-003</td>
-                        <td className="py-2 px-3 text-slate-600">
-                          Supervises assigned class and submits results for Exam Officer verification.
-                        </td>
-                      </tr>
-                      <tr>
-                        <td className="py-2 px-3 font-mono text-slate-500">4</td>
-                        <td className="py-2 px-3 font-medium">Unassigned (No Role)</td>
-                        <td className="py-2 px-3">10 Staff Members (no role or job assigned yet)</td>
-                        <td className="py-2 px-3 font-mono">KMGC-STF-001–010</td>
-                        <td className="py-2 px-3 text-slate-600">
-                          Ready for the Principal to assign roles, classes, and subjects manually (5+ students per class).
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              {showCreateTestForm && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setTestError('');
+                    if (testSchoolName.trim().length < 3 || testSchoolCode.trim().length < 2) {
+                      setTestError('Enter a valid school name and code (at least 2 characters).');
+                      return;
+                    }
+                    setCreatingTestSchool(true);
+                    try {
+                      await onCreateManualTestSchool({
+                        name: testSchoolName.trim(),
+                        code: testSchoolCode.trim().toUpperCase(),
+                        address: testSchoolAddress.trim(),
+                        contactPhone: testSchoolPhone.trim(),
+                        contactEmail: testSchoolEmail.trim() || ownerEmail,
+                        motto: testSchoolMotto.trim(),
+                      });
+                      notify(
+                        `Created clean test school "${testSchoolName.trim()}". No sample staff, students, classes, subjects, or scores were added.`
+                      );
+                      setTestSchoolName('');
+                      setTestSchoolCode('');
+                      setTestSchoolAddress('');
+                      setTestSchoolPhone('');
+                      setTestSchoolEmail('');
+                      setTestSchoolMotto('');
+                      setShowCreateTestForm(false);
+                    } catch (err) {
+                      setTestError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Unable to create test school. Please try again.'
+                      );
+                    } finally {
+                      setCreatingTestSchool(false);
+                    }
+                  }}
+                  className="bg-white border border-slate-300 rounded-lg p-5 space-y-4 shadow-sm"
+                >
+                  <div className="border-b border-slate-100 pb-3">
+                    <h2 className="text-base font-bold text-slate-950">
+                      Register a Test School Manually
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Creates an empty test school workspace with zero pre-created staff, students, classes, subjects, invitations, or academic scores. You can configure and test every workflow manually.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="sm:col-span-2">
+                      <label htmlFor="test-sch-name" className="block text-xs font-semibold text-slate-700 mb-1">
+                        School Name
+                      </label>
+                      <input
+                        id="test-sch-name"
+                        required
+                        value={testSchoolName}
+                        onChange={(e) => setTestSchoolName(e.target.value)}
+                        placeholder="Enter test school name"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="test-sch-code" className="block text-xs font-semibold text-slate-700 mb-1">
+                        School Code
+                      </label>
+                      <input
+                        id="test-sch-code"
+                        required
+                        maxLength={20}
+                        value={testSchoolCode}
+                        onChange={(e) => setTestSchoolCode(e.target.value.toUpperCase())}
+                        placeholder="e.g. TST"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm font-mono"
+                      />
+                    </div>
+                    <div className="sm:col-span-3">
+                      <label htmlFor="test-sch-addr" className="block text-xs font-semibold text-slate-700 mb-1">
+                        School Address
+                      </label>
+                      <input
+                        id="test-sch-addr"
+                        required
+                        value={testSchoolAddress}
+                        onChange={(e) => setTestSchoolAddress(e.target.value)}
+                        placeholder="Enter school address"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="test-sch-phone" className="block text-xs font-semibold text-slate-700 mb-1">
+                        Contact Phone
+                      </label>
+                      <input
+                        id="test-sch-phone"
+                        required
+                        value={testSchoolPhone}
+                        onChange={(e) => setTestSchoolPhone(e.target.value)}
+                        placeholder="Enter contact phone"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="test-sch-email" className="block text-xs font-semibold text-slate-700 mb-1">
+                        Contact Email (Optional)
+                      </label>
+                      <input
+                        id="test-sch-email"
+                        type="email"
+                        value={testSchoolEmail}
+                        onChange={(e) => setTestSchoolEmail(e.target.value)}
+                        placeholder="Defaults to owner email"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="test-sch-motto" className="block text-xs font-semibold text-slate-700 mb-1">
+                        Motto (Optional)
+                      </label>
+                      <input
+                        id="test-sch-motto"
+                        value={testSchoolMotto}
+                        onChange={(e) => setTestSchoolMotto(e.target.value)}
+                        placeholder="Optional school motto"
+                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="submit"
+                      disabled={creatingTestSchool}
+                      className="px-4 py-2 text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900 disabled:opacity-60"
+                    >
+                      {creatingTestSchool ? 'Creating Test School...' : 'Create Clean Test School'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateTestForm(false)}
+                      className="px-4 py-2 text-sm font-medium border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {testingSchools.length === 0 ? (
-                <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-600">
-                  No testing sandbox school exists yet. Click{' '}
-                  <strong>Seed Demo Test School</strong> above to create one safely under the{' '}
-                  <code className="font-mono text-xs">testing</code> environment.
+                <div className="bg-white border border-slate-200 rounded-lg p-10 text-center space-y-3">
+                  <FlaskConical className="w-8 h-8 text-slate-400 mx-auto" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold text-slate-900">
+                      No schools registered yet
+                    </h2>
+                    <p className="text-sm text-slate-600 max-w-md mx-auto">
+                      The Test Environment is completely empty and ready for manual testing. Create a test school to begin configuring staff, departments, classes, subjects, and assessments manually.
+                    </p>
+                  </div>
+                  {!showCreateTestForm && (
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateTestForm(true)}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900"
+                    >
+                      Create First Test School
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -1055,7 +1157,7 @@ export function PlatformOwnerView({
                         <div>
                           <div className="flex items-center gap-2">
                             <span className="px-2 py-0.5 text-[11px] font-bold bg-amber-100 text-amber-900 rounded">
-                              TESTING ENV
+                              TEST ENV
                             </span>
                             <h3 className="text-base font-bold text-slate-950">
                               {sch.name}
@@ -1064,8 +1166,8 @@ export function PlatformOwnerView({
                               {sch.code}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-500 mt-1 font-mono">
-                            ID: {sch.id}
+                          <p className="text-xs text-slate-500 mt-1">
+                            {sch.address || 'Test school workspace'}
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -1077,37 +1179,9 @@ export function PlatformOwnerView({
                           >
                             {openingSchoolId === sch.id
                               ? 'Opening...'
-                              : 'Open as System Owner'}
+                              : 'Open Workspace'}
                             <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
-                          {onPopulateTestingRoster && (
-                            <button
-                              type="button"
-                              disabled={populatingSchoolId === sch.id}
-                              onClick={async () => {
-                                setPopulatingSchoolId(sch.id);
-                                try {
-                                  const res = await onPopulateTestingRoster(sch.id);
-                                  notify(
-                                    `Testing roster ready: added ${res.addedStaff} unassigned staff member(s) (${res.totalUnassignedStaff} total with no roles) and ${res.addedStudents} student(s) across ${res.classCount} class(es).`
-                                  );
-                                } catch (err) {
-                                  setTestError(
-                                    err instanceof Error
-                                      ? err.message
-                                      : 'Could not populate testing roster.'
-                                  );
-                                } finally {
-                                  setPopulatingSchoolId(null);
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold border border-emerald-300 bg-emerald-50 text-emerald-900 rounded hover:bg-emerald-100 disabled:opacity-50"
-                            >
-                              {populatingSchoolId === sch.id
-                                ? 'Populating...'
-                                : 'Add 10 Unassigned Staff & 5+ Students'}
-                            </button>
-                          )}
                           <button
                             type="button"
                             onClick={() => {

@@ -98,7 +98,7 @@ export async function testConnection(): Promise<{ ok: boolean; message?: string 
     return { ok: true };
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      return { ok: false, message: 'Firebase client is offline. Verify configuration.' };
+      return { ok: false, message: 'Unable to connect right now. Please check your internet connection.' };
     }
     return { ok: true };
   }

@@ -6,10 +6,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
+  linkWithCredential,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
   updateProfile,
   type User,
 } from 'firebase/auth';
@@ -23,7 +26,6 @@ import {
 } from './lib/firebase';
 import {
   appendPlatformAuditLog,
-  buildDemoTestingSchoolDataset,
   deleteSchoolDoc,
   fetchPlatformAuditLogs,
   fetchPlatformReleases,
@@ -36,7 +38,6 @@ import {
   lookupInvitationByToken,
   lookupStaffAuthEmailByStaffId,
   persistSchoolDoc,
-  persistTestingDataset,
   provisionNewSchool,
   redeemStaffInvitation,
   resetTestingSchool,
@@ -44,10 +45,15 @@ import {
   savePlatformSettings,
   submitSchoolRegistrationRequest,
   subscribeToSchoolDataset,
-  topUpTestingSchoolRoster,
   updateRegistrationRequest,
   updateSchoolRoot,
 } from './lib/dataService';
+import { SetPasswordGate } from './components/SetPasswordGate';
+import {
+  getInvitationStatusMessage,
+  logSafeDiagnostic,
+  toUserFriendlyMessage,
+} from './utils/userMessages';
 import type {
   AuditLogEntry,
   MaintenanceModuleKey,
@@ -463,8 +469,8 @@ function SmartReportApp() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setAuthError(`Sign-in failed: ${msg}`);
+      logSafeDiagnostic('google_sign_in', err);
+      setAuthError(toUserFriendlyMessage(err, 'google_sign_in'));
     } finally {
       setAuthLoading(false);
     }
@@ -479,11 +485,11 @@ function SmartReportApp() {
     try {
       let authEmail = rawIdentifier.trim();
       if (!authEmail.includes('@')) {
-        // Resolve Staff ID -> synthetic or real auth email via hashed get-only index
+        // Resolve Staff ID -> auth email via hashed get-only index
         const idx = await lookupStaffAuthEmailByStaffId(authEmail);
         if (!idx?.authEmail) {
           setAuthError(
-            'Staff ID not found. Confirm your Staff ID with your Principal or activate your invitation first.'
+            'Staff ID not found. Confirm your Staff ID with your school Principal or activate your invitation first.'
           );
           return;
         }
@@ -491,22 +497,8 @@ function SmartReportApp() {
       }
       await signInWithEmailAndPassword(auth, authEmail, password);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('operation-not-allowed')) {
-        setAuthError(
-          'Email/Password sign-in is not yet enabled in Firebase Console. Use Google Sign-In or enable Email/Password under Firebase Authentication → Sign-in method.'
-        );
-      } else if (
-        msg.includes('invalid-credential') ||
-        msg.includes('wrong-password') ||
-        msg.includes('user-not-found')
-      ) {
-        setAuthError(
-          'Invalid Staff ID/Email or Password. Please double-check your credentials.'
-        );
-      } else {
-        setAuthError(`Sign-in failed: ${msg}`);
-      }
+      logSafeDiagnostic('identifier_sign_in', err);
+      setAuthError(toUserFriendlyMessage(err, 'sign_in'));
     } finally {
       setAuthLoading(false);
     }
@@ -551,9 +543,8 @@ function SmartReportApp() {
       await submitSchoolRegistrationRequest(req);
       return null;
     } catch (err) {
-      return err instanceof Error
-        ? err.message
-        : 'Unable to submit registration request right now.';
+      logSafeDiagnostic('school_registration', err);
+      return toUserFriendlyMessage(err, 'school_registration');
     }
   };
 
@@ -570,33 +561,39 @@ function SmartReportApp() {
         if (!record) {
           return {
             record: null,
-            error:
-              mode === 'code'
-                ? 'Activation code not found. Double-check the code from your Principal.'
-                : 'Invitation token not found. Make sure you opened the complete QR link.',
+            error: getInvitationStatusMessage('NotFound'),
+          };
+        }
+        if (record.status === 'Used') {
+          return {
+            record: null,
+            error: getInvitationStatusMessage('Used'),
+          };
+        }
+        if (record.status === 'Revoked') {
+          return {
+            record: null,
+            error: getInvitationStatusMessage('Revoked'),
           };
         }
         if (record.status !== 'Pending') {
           return {
             record: null,
-            error: `This invitation is already ${record.status.toLowerCase()}. Ask your Principal for a new invitation.`,
+            error: getInvitationStatusMessage('Invalid'),
           };
         }
         if (new Date(record.expiresAt).getTime() < Date.now()) {
           return {
             record: null,
-            error:
-              'This invitation has expired. Ask your Principal to generate a new one.',
+            error: getInvitationStatusMessage('Expired'),
           };
         }
         return { record };
       } catch (err) {
+        logSafeDiagnostic('invite_lookup', err);
         return {
           record: null,
-          error:
-            err instanceof Error
-              ? err.message
-              : 'Unable to verify invitation right now.',
+          error: toUserFriendlyMessage(err, 'invite_lookup'),
         };
       }
     },
@@ -642,6 +639,7 @@ function SmartReportApp() {
         optionalDisplayEmail: optionalEmail.trim(),
         phone,
         activationMethod: 'qr_invite',
+        passwordSetupRequired: false,
       });
 
       // Clear ?invite= query string cleanly
@@ -663,14 +661,14 @@ function SmartReportApp() {
       }
       return null;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('operation-not-allowed')) {
-        return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method).';
-      }
-      if (msg.includes('email-already-in-use')) {
-        return 'An account using that email or Staff ID already exists. Sign in via Central Login instead.';
-      }
-      return `Activation failed: ${msg}`;
+      const raw = err instanceof Error ? err.message : '';
+      if (raw === 'INVITATION_USED') return getInvitationStatusMessage('Used');
+      if (raw === 'INVITATION_REVOKED') return getInvitationStatusMessage('Revoked');
+      if (raw === 'INVITATION_EXPIRED') return getInvitationStatusMessage('Expired');
+      if (raw === 'INVITATION_NOT_FOUND') return getInvitationStatusMessage('NotFound');
+      if (raw === 'INVITATION_INVALID') return getInvitationStatusMessage('Invalid');
+      logSafeDiagnostic('invite_activation', err);
+      return toUserFriendlyMessage(err, 'invite_activation');
     } finally {
       activatingInviteRef.current = false;
     }
@@ -694,6 +692,9 @@ function SmartReportApp() {
         cred.user.email?.trim().toLowerCase() ||
         optionalEmail.trim().toLowerCase() ||
         `${record.staffId.toLowerCase().replace(/[^a-z0-9]/g, '')}@staff.smartreport.local`;
+      const hasPasswordMethod = cred.user.providerData.some(
+        (p) => p.providerId === 'password'
+      );
 
       await redeemStaffInvitation({
         record,
@@ -702,6 +703,7 @@ function SmartReportApp() {
         optionalDisplayEmail: optionalEmail.trim() || cred.user.email || '',
         phone,
         activationMethod: 'qr_invite',
+        passwordSetupRequired: !hasPasswordMethod,
       });
 
       if (window.location.search.includes('invite=')) {
@@ -722,11 +724,14 @@ function SmartReportApp() {
       }
       return null;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('popup-closed-by-user')) {
-        return 'Google sign-in popup was closed before completing activation.';
-      }
-      return `Google activation failed: ${msg}`;
+      const raw = err instanceof Error ? err.message : '';
+      if (raw === 'INVITATION_USED') return getInvitationStatusMessage('Used');
+      if (raw === 'INVITATION_REVOKED') return getInvitationStatusMessage('Revoked');
+      if (raw === 'INVITATION_EXPIRED') return getInvitationStatusMessage('Expired');
+      if (raw === 'INVITATION_NOT_FOUND') return getInvitationStatusMessage('NotFound');
+      if (raw === 'INVITATION_INVALID') return getInvitationStatusMessage('Invalid');
+      logSafeDiagnostic('invite_google_activation', err);
+      return toUserFriendlyMessage(err, 'invite_activation');
     } finally {
       activatingInviteRef.current = false;
     }
@@ -884,17 +889,33 @@ function SmartReportApp() {
     );
   };
 
-  const handleCreateDemoTestSchool = async () => {
-    if (!firebaseUser) return;
-    const ds = buildDemoTestingSchoolDataset(
-      firebaseUser.uid,
-      firebaseUser.displayName || 'Alh. Isyaku Ibrahim Tofa',
-      firebaseUser.email || PLATFORM_OWNER_EMAIL
-    );
-    await persistTestingDataset(ds);
+  const handleCreateManualTestSchool = async (payload: {
+    name: string;
+    code: string;
+    address: string;
+    contactPhone: string;
+    contactEmail: string;
+    motto: string;
+  }) => {
+    if (!firebaseUser) {
+      throw new Error('Please sign in as the System Owner first.');
+    }
+    const ds = await provisionNewSchool({
+      env: 'testing',
+      ownerUid: firebaseUser.uid,
+      ownerName: firebaseUser.displayName || 'System Owner',
+      ownerEmail: firebaseUser.email || PLATFORM_OWNER_EMAIL,
+      name: payload.name,
+      code: payload.code,
+      address: payload.address,
+      contactEmail: payload.contactEmail || firebaseUser.email || PLATFORM_OWNER_EMAIL,
+      contactPhone: payload.contactPhone,
+      motto: payload.motto,
+      isCommonStaffOnboarding: false,
+    });
     setTestingSchools((prev) => [ds.school, ...prev.filter((s) => s.id !== ds.school.id)]);
     await appendOwnerAudit(
-      'Seeded Testing Sandbox',
+      'Created Manual Test School',
       'testing_school',
       ds.school.id,
       `${ds.school.name} (${ds.school.code})`
@@ -908,29 +929,11 @@ function SmartReportApp() {
       setActiveDataset(null);
     }
     await appendOwnerAudit(
-      'Reset Testing Sandbox',
+      'Reset Testing Environment School',
       'testing_school',
       schoolId,
       'Wiped testing environment records cleanly'
     );
-  };
-
-  const handlePopulateTestingRoster = async (schoolId: string) => {
-    if (!firebaseUser) {
-      throw new Error('Sign in as the System Owner first.');
-    }
-    const res = await topUpTestingSchoolRoster(
-      schoolId,
-      firebaseUser.uid,
-      firebaseUser.displayName || 'Principal'
-    );
-    await appendOwnerAudit(
-      'Populated Testing Roster',
-      'testing_school',
-      schoolId,
-      `Added ${res.addedStaff} unassigned staff member(s) (no roles) and ${res.addedStudents} student(s) across ${res.classCount} class(es)`
-    );
-    return res;
   };
 
   const handleOpenSchool = async (
@@ -1108,8 +1111,7 @@ function SmartReportApp() {
         onToggleSchoolStatus={handleToggleSchoolStatus}
         onApproveRegistration={handleApproveRegistration}
         onRejectRegistration={handleRejectRegistration}
-        onCreateDemoTestSchool={handleCreateDemoTestSchool}
-        onPopulateTestingRoster={handlePopulateTestingRoster}
+        onCreateManualTestSchool={handleCreateManualTestSchool}
         onResetTestingSchool={handleResetTestingSchool}
         onToggleRegistration={(open, reason) =>
           handleUpdateSettings(
@@ -1388,6 +1390,66 @@ function SmartReportApp() {
             </div>
           </div>
         </div>
+      );
+    }
+
+    if (
+      !isImpersonatingTestRole &&
+      !isVerifiedOwner &&
+      currentMember.passwordSetupRequired === true &&
+      auth.currentUser
+    ) {
+      return (
+        <SetPasswordGate
+          displayName={currentMember.displayName}
+          staffId={currentMember.staffId}
+          schoolName={activeDataset.school.name}
+          onSignOut={handleSignOut}
+          onComplete={async (newPassword) => {
+            const user = auth.currentUser;
+            if (!user) return 'Please sign in again to complete password setup.';
+            try {
+              const hasPwProvider = user.providerData.some(
+                (p) => p.providerId === 'password'
+              );
+              if (hasPwProvider) {
+                await updatePassword(user, newPassword);
+              } else if (user.email) {
+                const cred = EmailAuthProvider.credential(user.email, newPassword);
+                await linkWithCredential(user, cred);
+              } else {
+                return 'No email is attached to this sign-in session. Please contact your school Principal.';
+              }
+              const completedAt = new Date().toISOString();
+              const updatedMember: SchoolMember = {
+                ...currentMember,
+                passwordSetupRequired: false,
+                passwordSetupCompletedAt: completedAt,
+                updatedAt: completedAt,
+              };
+              await persistSchoolDoc(
+                activeDataset.school.environment,
+                activeDataset.school.id,
+                'members',
+                updatedMember
+              );
+              setActiveDataset((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      members: prev.members.map((m) =>
+                        m.uid === updatedMember.uid ? updatedMember : m
+                      ),
+                    }
+                  : prev
+              );
+              return null;
+            } catch (err) {
+              logSafeDiagnostic('first_login_password_setup', err);
+              return toUserFriendlyMessage(err, 'password_setup');
+            }
+          }}
+        />
       );
     }
 

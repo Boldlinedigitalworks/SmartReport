@@ -12,6 +12,7 @@ import {
   isDuplicateDepartment,
   isDuplicateSubject,
   makeSubjectAssignmentId,
+  planBulkClassSubjectAssignments,
   syncClassMasterMembership,
   validateClassMasterAssignment,
   validateSubjectTeacherAssignment,
@@ -428,4 +429,94 @@ test('one Subject Teacher can be assigned multiple subjects in the same class an
   assert.equal(canTeacherAccessClassSubject(ds, teacherA, clsSciM1.id, 'sub-eng'), true);
   assert.equal(canTeacherAccessClassSubject(ds, teacherA, clsSciM1.id, 'sub-bio'), true);
 });
+
+test('planBulkClassSubjectAssignments assigns multiple staff to one class and subjects without duplicating Class Master', () => {
+  const unassignedList = Array.from({ length: 10 }, (_, idx) =>
+    makeMember({
+      uid: `stf-${idx + 1}`,
+      displayName: `Staff ${idx + 1}`,
+      staffId: `TST-STF-${String(idx + 1).padStart(3, '0')}`,
+      roleLabel: 'Unassigned',
+      roleTemplates: [],
+      permissions: [],
+      assignedClassIds: [],
+      assignedSubjectAssignments: [],
+      classMasterClassIds: [],
+    })
+  );
+
+  const plan = planBulkClassSubjectAssignments({
+    dataset: {
+      school,
+      classes,
+      subjects,
+      members: [cmSci, ...unassignedList],
+      subjectAssignments: [],
+    },
+    classId: 'cls-sci-m1',
+    subjectIds: ['sub-eng', 'sub-bio', 'sub-unused'], // sub-unused is NOT approved for cls-sci-m1
+    teacherUids: ['cm-sci', ...unassignedList.map((u) => u.uid)],
+    actorUid: principal.uid,
+    actorName: principal.displayName,
+    nowIso: now,
+  });
+
+  assert.equal(plan.valid, true);
+  assert.deepEqual(plan.approvedSubjectIds, ['sub-eng', 'sub-bio']);
+  assert.equal(plan.updatedMembers.length, 11);
+  assert.equal(plan.createdOrReactivatedAssignments.length, 22); // 11 staff * 2 approved subjects
+
+  // Class Master role on cmSci stays strictly intact and unassigned staff do NOT become Class Master
+  const updatedCm = plan.nextMembers.find((m) => m.uid === 'cm-sci');
+  assert.ok(updatedCm?.roleTemplates.includes('class_master'));
+  assert.ok(updatedCm?.roleTemplates.includes('subject_teacher'));
+  assert.deepEqual(updatedCm?.classMasterClassIds, ['cls-sci-m1']);
+
+  const firstUnassigned = plan.nextMembers.find((m) => m.uid === 'stf-1');
+  assert.deepEqual(firstUnassigned?.roleTemplates, ['subject_teacher']);
+  assert.deepEqual(firstUnassigned?.classMasterClassIds, []);
+  assert.equal(firstUnassigned?.assignedSubjectAssignments.length, 2);
+
+  // Re-running with identical selections is idempotent (0 new pairs created)
+  const rerun = planBulkClassSubjectAssignments({
+    dataset: {
+      school,
+      classes,
+      subjects,
+      members: plan.nextMembers,
+      subjectAssignments: plan.nextAssignments,
+    },
+    classId: 'cls-sci-m1',
+    subjectIds: ['sub-eng', 'sub-bio'],
+    teacherUids: unassignedList.map((u) => u.uid),
+    actorUid: principal.uid,
+    actorName: principal.displayName,
+    nowIso: now,
+  });
+  assert.equal(rerun.valid, true);
+  assert.equal(rerun.newPairsCount, 0);
+});
+
+test('planBulkClassSubjectAssignments rejects empty approved subjects or empty staff list', () => {
+  const noSubject = planBulkClassSubjectAssignments({
+    dataset: { school, classes, subjects, members: [teacherA], subjectAssignments: [] },
+    classId: 'cls-sci-m1',
+    subjectIds: ['sub-unused'],
+    teacherUids: [teacherA.uid],
+    actorUid: principal.uid,
+    actorName: principal.displayName,
+  });
+  assert.equal(noSubject.valid, false);
+
+  const noStaff = planBulkClassSubjectAssignments({
+    dataset: { school, classes, subjects, members: [teacherA], subjectAssignments: [] },
+    classId: 'cls-sci-m1',
+    subjectIds: ['sub-eng'],
+    teacherUids: [],
+    actorUid: principal.uid,
+    actorName: principal.displayName,
+  });
+  assert.equal(noStaff.valid, false);
+});
+
 

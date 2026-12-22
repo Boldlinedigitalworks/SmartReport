@@ -1,27 +1,26 @@
 import React from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
-import { getQuotaHelpUrl, isQuotaExceededError } from '../lib/firebase';
+import { isQuotaExceededError } from '../lib/firebase';
+import { logSafeDiagnostic } from '../utils/userMessages';
 
 interface State {
   hasError: boolean;
-  errorMessage: string;
   isQuota: boolean;
 }
 
 export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {
-  state: State = { hasError: false, errorMessage: '', isQuota: false };
+  state: State = { hasError: false, isQuota: false };
 
   static getDerivedStateFromError(error: Error): State {
     const quota = isQuotaExceededError(error);
     return {
       hasError: true,
-      errorMessage: error.message || 'An unexpected application error occurred.',
       isQuota: quota,
     };
   }
 
   componentDidCatch(error: Error): void {
-    console.error('SmartReport ErrorBoundary caught:', error);
+    logSafeDiagnostic('error_boundary', error);
   }
 
   render(): React.ReactNode {
@@ -34,27 +33,14 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <div className="space-y-3 min-w-0">
               <h1 className="text-lg font-semibold text-slate-900">
                 {this.state.isQuota
-                  ? 'Free-Tier Daily Quota Reached'
+                  ? 'Daily Service Limit Reached'
                   : 'Unable to Complete Request'}
               </h1>
               <p className="text-sm text-slate-600 leading-relaxed">
                 {this.state.isQuota
-                  ? 'Your Firebase Spark daily free-tier read/write quota has been reached. Existing school data remains safely preserved. Quotas reset automatically at midnight Pacific time.'
-                  : 'SmartReport caught an error while communicating with the database. Please review your permissions or try again.'}
+                  ? 'The daily service limit has been reached. All school records remain safely preserved. Please try again later.'
+                  : 'SmartReport encountered an unexpected issue while loading this page. Please refresh the page or contact your System Administrator if the problem continues.'}
               </p>
-              {this.state.isQuota && (
-                <a
-                  href={getQuotaHelpUrl()}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-block text-sm font-medium text-blue-800 underline"
-                >
-                  Open Firebase Database Console
-                </a>
-              )}
-              <pre className="text-xs font-mono bg-slate-50 border border-slate-200 rounded p-3 overflow-x-auto text-slate-700 max-h-40">
-                {this.state.errorMessage}
-              </pre>
               <button
                 type="button"
                 onClick={() => window.location.reload()}

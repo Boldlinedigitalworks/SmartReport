@@ -22,6 +22,7 @@ import { isSafeDataImageUrl } from '../utils/security';
 import { MaintenanceNotice } from './StatusText';
 import { PasswordInput } from './PasswordInput';
 import { PWAInstallButton } from './PWAInstallButton';
+import { validateNewPassword } from '../utils/userMessages';
 
 export type LoginPortal = 'login' | 'register' | 'activate';
 
@@ -184,12 +185,9 @@ export function AuthLandingView({
     e.preventDefault();
     setInviteError('');
     if (!inviteRecord) return;
-    if (invitePassword.length < 8) {
-      setInviteError('Password must be at least 8 characters long.');
-      return;
-    }
-    if (invitePassword !== invitePasswordConfirm) {
-      setInviteError('Password and confirmation do not match.');
+    const pwCheck = validateNewPassword(invitePassword, invitePasswordConfirm);
+    if (!pwCheck.valid) {
+      setInviteError(pwCheck.error || 'Please choose a stronger password.');
       return;
     }
     setActivating(true);
@@ -516,20 +514,6 @@ export function AuthLandingView({
                   className="mb-5 p-3.5 border border-red-200 bg-red-50 rounded-md text-sm text-red-800 space-y-1"
                 >
                   <p>{authError}</p>
-                  {authError.includes('Firebase Console') && (
-                    <p className="text-xs text-red-700">
-                      Click <strong>Continue with Google Account</strong> below to sign in right away, or ask the System Owner to turn on Email/Password in{' '}
-                      <a
-                        href="https://console.firebase.google.com/project/gen-lang-client-0887905128/authentication/providers"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="underline font-semibold"
-                      >
-                        Firebase Authentication Providers
-                      </a>
-                      .
-                    </p>
-                  )}
                 </div>
               )}
 
@@ -659,20 +643,6 @@ export function AuthLandingView({
                       className="p-3 border border-red-200 bg-red-50 rounded-md text-sm text-red-800 space-y-1"
                     >
                       <p>{inviteError}</p>
-                      {inviteError.includes('Firebase Console') && (
-                        <p className="text-xs text-red-700">
-                          You can activate immediately using the <strong>Activate with Google Account</strong> button below, or have the System Owner toggle on Email/Password in{' '}
-                          <a
-                            href="https://console.firebase.google.com/project/gen-lang-client-0887905128/authentication/providers"
-                            target="_blank"
-                            rel="noreferrer"
-                            className="underline font-semibold"
-                          >
-                            Firebase Authentication Providers
-                          </a>
-                          .
-                        </p>
-                      )}
                     </div>
                   )}
 
@@ -899,7 +869,7 @@ export function AuthLandingView({
                         <span className="font-mono font-semibold text-slate-900">
                           {inviteRecord.staffId}
                         </span>{' '}
-                        and your password. (Requires <strong>Email/Password</strong> enabled once in Firebase Authentication → Sign-in method.)
+                        and your password.
                       </p>
 
                       <button
@@ -1299,13 +1269,13 @@ export function AuthLandingView({
             {legalModal === 'privacy' ? (
               <div className="space-y-3 text-sm text-slate-700 leading-relaxed">
                 <p>
-                  SmartReport stores school records, staff profiles, student lists, assessments, and audit logs strictly inside each school&apos;s isolated Cloud Firestore workspace.
+                  SmartReport stores school records, staff profiles, student lists, assessments, and audit logs strictly inside each school&apos;s isolated workspace.
                 </p>
                 <p>
                   Staff onboarding does not require passport photographs or compulsory email addresses. Optional contact details (phone and email) are stored solely for school communication and password recovery.
                 </p>
                 <p>
-                  Invitation tokens, activation codes, and Staff ID lookup keys are stored using SHA-256 hashes with single-record lookup access only to prevent account enumeration.
+                  Invitation links, activation codes, and Staff ID lookup keys are protected using cryptographic hashing so only single-record verification is permitted.
                 </p>
                 <p>
                   Each school&apos;s Principal manages staff access within that school. Only the verified System Owner accesses platform-level controls and registration approvals.

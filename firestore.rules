@@ -421,6 +421,7 @@ service cloud.firestore {
                 'roleTemplates', 'permissions', 'assignedClassIds',
                 'assignedSubjectAssignments', 'classMasterClassIds', 'status',
                 'isInitialRegistrant', 'isApprovedPrincipal', 'isCommonStaff',
+                'passwordSetupRequired', 'passwordSetupCompletedAt',
                 'revokedAt', 'revokedReason', 'updatedAt'
               ]))
             // Approved Principal takeover automatically suspends temporary Common Staff accounts
@@ -428,9 +429,13 @@ service cloud.firestore {
               && existing().isCommonStaff == true
               && incoming().status == 'Suspended'
               && incoming().permissions.size() == 0)
-            // Staff member can update own displayName/phone/email only (never permissions, role, status, or school!)
+            // Staff member can update own displayName/phone/email or mark own password setup complete (never permissions, role, status, or school!)
             || (request.auth.uid == memberUid
-              && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phone', 'email', 'emailVerified', 'updatedAt']))
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'displayName', 'phone', 'email', 'emailVerified',
+                'passwordSetupRequired', 'passwordSetupCompletedAt', 'updatedAt'
+              ])
+              && (!('passwordSetupRequired' in incoming().diff(existing()).affectedKeys()) || incoming().passwordSetupRequired == false))
           );
         allow delete: if (isPlatformOwner() && isValidId(memberUid))
           || (isValidEnv(env) && isValidId(schoolId) && isValidId(memberUid)

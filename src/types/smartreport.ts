@@ -142,6 +142,8 @@ export interface SchoolMember {
   isInitialRegistrant?: boolean;
   isApprovedPrincipal?: boolean;
   isCommonStaff?: boolean;
+  passwordSetupRequired?: boolean;
+  passwordSetupCompletedAt?: string;
   revokedAt?: string;
   revokedReason?: string;
   createdAt: string;

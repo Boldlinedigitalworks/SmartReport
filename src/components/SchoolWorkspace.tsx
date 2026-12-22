@@ -69,6 +69,7 @@ import {
 import {
   getEffectiveTeacherAssignments,
   makeSubjectAssignmentId,
+  planBulkClassSubjectAssignments,
   syncClassMasterMembership,
   validateClassMasterAssignment,
 } from '../utils/academicStructure';
@@ -1952,6 +1953,92 @@ export function SchoolWorkspace({
               onAssignSubjectTeacher={isPrincipalOrOwnerRole || hasPermission(perms, 'manage_classes_subjects') ? handleAssignSubjectTeacher : undefined}
               onRevokeSubjectAssignment={isPrincipalOrOwnerRole || hasPermission(perms, 'manage_classes_subjects') ? handleRevokeSubjectAssignment : undefined}
               onToggleClassMasterDelegation={isPrincipalOrOwnerRole || hasPermission(perms, 'manage_permissions') ? handleToggleClassMasterDelegation : undefined}
+              onBulkAssignTeachersToClass={
+                isPrincipalOrOwnerRole || hasPermission(perms, 'manage_permissions')
+                  ? ({ classId, subjectIds, teacherUids }) => {
+                      const plan = planBulkClassSubjectAssignments({
+                        dataset,
+                        classId,
+                        subjectIds,
+                        teacherUids,
+                        actorUid: currentMember.uid,
+                        actorName: currentMember.displayName,
+                      });
+                      if (!plan.valid || !plan.targetClass) {
+                        return {
+                          ok: false,
+                          message: plan.error || 'Unable to apply bulk staff assignment.',
+                        };
+                      }
+                      const clsLabel = formatClassFullLabel(
+                        plan.targetClass.name,
+                        plan.targetClass.arm,
+                        plan.targetClass.departmentCode
+                      );
+                      const subLabels = plan.approvedSubjectIds
+                        .map((sid) => dataset.subjects.find((s) => s.id === sid)?.code || sid)
+                        .join(', ');
+                      const aud = makeAudit(
+                        'Bulk Assigned Staff to Class',
+                        'class',
+                        plan.targetClass.id,
+                        `Assigned ${plan.affectedTeacherUids.length} staff member(s) to ${clsLabel} for ${subLabels} (${plan.newPairsCount} new assignment(s)).`
+                      );
+                      const targetUidsForNotify = plan.affectedTeacherUids.filter(
+                        (uid) => uid !== currentMember.uid
+                      );
+                      const notifyDocs: AppNotification[] = [];
+                      if (targetUidsForNotify.length > 0) {
+                        notifyDocs.push(
+                          makeNotification(
+                            'New Class & Subject Assignment',
+                            `You have been assigned to teach ${subLabels} in ${clsLabel}.`,
+                            'staff',
+                            ['subject_teacher'],
+                            'assessments',
+                            undefined,
+                            targetUidsForNotify,
+                            'class',
+                            plan.targetClass.id
+                          )
+                        );
+                      }
+                      const baseNextDataset: SchoolDataset = {
+                        ...dataset,
+                        members: plan.nextMembers,
+                        subjectAssignments: plan.nextAssignments,
+                        notifications: [...notifyDocs, ...dataset.notifications],
+                        auditLogs: [aud, ...dataset.auditLogs],
+                      };
+                      const baseOps: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [
+                        ...plan.updatedMembers.map((m) => ({ sub: 'members', doc: m })),
+                        ...plan.createdOrReactivatedAssignments.map((a) => ({
+                          sub: 'subject_assignments',
+                          doc: a,
+                        })),
+                        ...notifyDocs.map((n) => ({ sub: 'notifications', doc: n })),
+                        { sub: 'audit_logs', doc: aud },
+                      ];
+                      if (plan.newPairsCount > 0) {
+                        const { nextDataset, ops } = applyRevalidation(
+                          baseNextDataset,
+                          `Bulk assigned staff to ${clsLabel} (${subLabels})`,
+                          baseOps
+                        );
+                        onMutateDataset(nextDataset, ops);
+                      } else {
+                        onMutateDataset(baseNextDataset, baseOps);
+                      }
+                      return {
+                        ok: true,
+                        message:
+                          plan.newPairsCount > 0
+                            ? `Assigned ${plan.affectedTeacherUids.length} staff member(s) to ${clsLabel} for ${subLabels} (${plan.newPairsCount} new assignment(s)).`
+                            : `All selected staff are already assigned to ${clsLabel} for ${subLabels}.`,
+                      };
+                    }
+                  : undefined
+              }
               onCreateInvite={(inv: TeacherInvitation) => {
                 const aud = makeAudit('Created Staff Invitation', 'invitation', inv.id, `${inv.teacherName} (${inv.staffId})`);
                 const ntf = makeNotification(

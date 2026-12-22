@@ -577,6 +577,7 @@ export function TeachersAndInvitesPanel({
   onAssignSubjectTeacher,
   onRevokeSubjectAssignment,
   onToggleClassMasterDelegation,
+  onBulkAssignTeachersToClass,
 }: {
   dataset: SchoolDataset;
   actor: SchoolMember;
@@ -593,6 +594,11 @@ export function TeachersAndInvitesPanel({
   onAssignSubjectTeacher?: (params: { classId: string; subjectId: string; teacher: SchoolMember }) => void;
   onRevokeSubjectAssignment?: (assignmentId: string, reason: string) => void;
   onToggleClassMasterDelegation?: (allowed: boolean) => void;
+  onBulkAssignTeachersToClass?: (params: {
+    classId: string;
+    subjectIds: string[];
+    teacherUids: string[];
+  }) => { ok: boolean; message: string };
 }) {
   const [showInviteForm, setShowInviteForm] = useState(false);
   const [teacherName, setTeacherName] = useState('');
@@ -667,6 +673,160 @@ export function TeachersAndInvitesPanel({
   const [feedback, setFeedback] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const editorRef = useRef<HTMLElement | null>(null);
+
+  // Bulk Assign Staff to Class state (with local draft support)
+  const bulkDraftKey = `smartreport:bulk_assign_draft:${dataset.school.id}`;
+  interface BulkAssignDraft {
+    classId: string;
+    subjectIds: string[];
+    teacherUids: string[];
+    savedAt?: string;
+  }
+  const readBulkDraft = (): BulkAssignDraft | null => {
+    try {
+      const raw = globalThis.localStorage?.getItem(bulkDraftKey);
+      return raw ? (JSON.parse(raw) as BulkAssignDraft) : null;
+    } catch {
+      return null;
+    }
+  };
+  const writeBulkDraft = (draft: BulkAssignDraft) => {
+    try {
+      globalThis.localStorage?.setItem(
+        bulkDraftKey,
+        JSON.stringify({ ...draft, savedAt: new Date().toISOString() })
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  };
+  const clearBulkDraft = () => {
+    try {
+      globalThis.localStorage?.removeItem(bulkDraftKey);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+  const [showBulkAssign, setShowBulkAssign] = useState(false);
+  const [bulkClassId, setBulkClassId] = useState(dataset.classes[0]?.id ?? '');
+  const [bulkSubjectIds, setBulkSubjectIds] = useState<string[]>([]);
+  const [bulkTeacherUids, setBulkTeacherUids] = useState<string[]>([]);
+  const [bulkStaffSearch, setBulkStaffSearch] = useState('');
+  const [bulkDirty, setBulkDirty] = useState(false);
+  const [bulkSavedState, setBulkSavedState] = useState<'idle' | 'draft' | 'saved'>('idle');
+  const [bulkError, setBulkError] = useState('');
+  const [bulkNotice, setBulkNotice] = useState('');
+  const [bulkDraftVersion, setBulkDraftVersion] = useState(0);
+  const bulkGuard = useUnsavedGuard(Boolean(showBulkAssign && bulkDirty));
+  const hasBulkDraft = useMemo(() => {
+    void bulkDraftVersion;
+    return readBulkDraft() !== null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bulkDraftVersion, dataset.school.id]);
+
+  const activeAssignableStaff = useMemo(() => {
+    const q = bulkStaffSearch.trim().toLowerCase();
+    return dataset.members
+      .filter((m) => m.status === 'Active' && !m.isCommonStaff)
+      .filter((m) => {
+        if (!q) return true;
+        return (
+          m.displayName.toLowerCase().includes(q) ||
+          m.staffId.toLowerCase().includes(q) ||
+          resolveStaffDisplayRole(m).toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => compareByName(a.displayName, b.displayName));
+  }, [dataset.members, bulkStaffSearch]);
+
+  const openBulkAssignPanel = () => {
+    const draft = readBulkDraft();
+    const defaultClassId =
+      draft?.classId && dataset.classes.some((c) => c.id === draft.classId)
+        ? draft.classId
+        : dataset.classes[0]?.id ?? '';
+    setBulkClassId(defaultClassId);
+    setBulkSubjectIds(draft?.subjectIds ?? []);
+    setBulkTeacherUids(draft?.teacherUids ?? []);
+    setBulkStaffSearch('');
+    setBulkDirty(false);
+    setBulkError('');
+    setBulkNotice(draft ? 'Loaded saved draft. Review and click Save to apply assignments.' : '');
+    setBulkSavedState(draft ? 'draft' : 'idle');
+    setShowBulkAssign(true);
+  };
+
+  const closeBulkAssignImmediately = () => {
+    setShowBulkAssign(false);
+    setBulkDirty(false);
+    setBulkError('');
+    setBulkNotice('');
+  };
+
+  const requestCloseBulkAssign = () => {
+    if (bulkDirty) {
+      bulkGuard.requestClose(closeBulkAssignImmediately);
+      return;
+    }
+    closeBulkAssignImmediately();
+  };
+
+  const handleSaveBulkDraft = () => {
+    writeBulkDraft({
+      classId: bulkClassId,
+      subjectIds: bulkSubjectIds,
+      teacherUids: bulkTeacherUids,
+    });
+    setBulkDraftVersion((v) => v + 1);
+    setBulkDirty(false);
+    setBulkError('');
+    setBulkSavedState('draft');
+    setBulkNotice('Draft saved locally. Click Save to apply assignments, or Close to finish later.');
+  };
+
+  const handleDiscardBulkDraft = () => {
+    clearBulkDraft();
+    setBulkDraftVersion((v) => v + 1);
+    setBulkSubjectIds([]);
+    setBulkTeacherUids([]);
+    setBulkDirty(false);
+    setBulkSavedState('idle');
+    setBulkError('');
+    setBulkNotice('Saved draft discarded.');
+  };
+
+  const handleCommitBulkAssign = () => {
+    if (!onBulkAssignTeachersToClass) return;
+    setBulkError('');
+    setBulkNotice('');
+    if (!bulkClassId) {
+      setBulkError('Select a class first.');
+      return;
+    }
+    if (bulkSubjectIds.length === 0) {
+      setBulkError('Select at least one approved subject linked to this class.');
+      return;
+    }
+    if (bulkTeacherUids.length === 0) {
+      setBulkError('Select at least one staff member using the checkboxes.');
+      return;
+    }
+    const result = onBulkAssignTeachersToClass({
+      classId: bulkClassId,
+      subjectIds: bulkSubjectIds,
+      teacherUids: bulkTeacherUids,
+    });
+    if (!result.ok) {
+      setBulkError(result.message);
+      return;
+    }
+    clearBulkDraft();
+    setBulkDraftVersion((v) => v + 1);
+    setBulkDirty(false);
+    setBulkSavedState('saved');
+    setBulkNotice(`${result.message} You can now press Close.`);
+    showSuccess(result.message);
+  };
 
   interface StaffEditorDraft {
     roleTemplates: RoleTemplate[];
@@ -1154,6 +1314,15 @@ export function TeachersAndInvitesPanel({
               Allow Class Master Subject Assignment
             </label>
           )}
+          {canManagePermissions && onBulkAssignTeachersToClass && dataset.classes.length > 0 && !maintenance?.underMaintenance && (
+            <button
+              type="button"
+              onClick={() => (showBulkAssign ? requestCloseBulkAssign() : openBulkAssignPanel())}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-white border border-blue-900 text-blue-900 rounded-md hover:bg-blue-50 whitespace-nowrap"
+            >
+              {showBulkAssign ? 'Close Bulk Assign' : 'Bulk Assign Staff to Class'}
+            </button>
+          )}
           {canManageTeachers && !maintenance?.underMaintenance && (
             <button
               type="button"
@@ -1211,6 +1380,248 @@ export function TeachersAndInvitesPanel({
       )}
       <ActionNotice message={errorMsg} kind="error" duration="6s" onDismiss={() => setErrorMsg('')} />
       <ActionNotice message={feedback} kind="success" duration="4s" onDismiss={() => setFeedback('')} />
+
+      {/* Bulk Multi-Staff-to-Class Assignment Panel */}
+      {canManagePermissions && showBulkAssign && onBulkAssignTeachersToClass && !maintenance?.underMaintenance && (() => {
+        const selectedBulkClass = dataset.classes.find((c) => c.id === bulkClassId);
+        const approvedSet = new Set(selectedBulkClass?.subjectIds ?? []);
+        const approvedBulkSubjects = dataset.subjects.filter(
+          (s) => approvedSet.has(s.id) && s.isActive !== false
+        );
+        const allVisibleChecked =
+          activeAssignableStaff.length > 0 &&
+          activeAssignableStaff.every((m) => bulkTeacherUids.includes(m.uid));
+
+        return (
+          <section className="bg-white border border-blue-200 rounded-lg p-5 space-y-4 shadow-sm">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-semibold text-slate-950">
+                    Bulk Assign Staff to Class
+                  </h3>
+                  {bulkSavedState === 'saved' && !bulkDirty && (
+                    <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5">
+                      Saved
+                    </span>
+                  )}
+                  {bulkSavedState === 'draft' && (
+                    <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">
+                      Draft saved
+                    </span>
+                  )}
+                  {bulkDirty && bulkSavedState !== 'draft' && (
+                    <span className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">
+                      Unsaved changes
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Choose a class, pick its approved teaching subject(s), and select multiple staff members to assign together. Existing roles are preserved, and Class Master uniqueness is never altered here.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {hasBulkDraft && (
+                  <button
+                    type="button"
+                    onClick={handleDiscardBulkDraft}
+                    className="text-xs font-medium text-red-700 border border-red-200 bg-red-50 rounded px-2.5 py-1.5 hover:bg-red-100"
+                  >
+                    Discard Draft
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveBulkDraft}
+                  className="text-xs font-semibold text-amber-900 border border-amber-300 bg-amber-50 rounded px-3 py-1.5 hover:bg-amber-100"
+                >
+                  Save Draft
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCommitBulkAssign}
+                  className="text-xs font-semibold bg-[#0F2A44] text-white rounded px-3.5 py-1.5 hover:bg-blue-900"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={requestCloseBulkAssign}
+                  className="text-xs font-medium text-slate-700 border border-slate-300 bg-white rounded px-3 py-1.5 hover:bg-slate-50"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+
+            {bulkError && (
+              <div role="alert" className="text-xs text-red-800 bg-red-50 border border-red-200 rounded-md px-3 py-2">
+                {bulkError}
+              </div>
+            )}
+            {bulkNotice && (
+              <div role="status" className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2">
+                {bulkNotice}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label htmlFor="bulk-assign-class" className="block text-xs font-semibold text-slate-700 mb-1">
+                  1. Target Class
+                </label>
+                <select
+                  id="bulk-assign-class"
+                  value={bulkClassId}
+                  onChange={(e) => {
+                    setBulkClassId(e.target.value);
+                    setBulkSubjectIds([]);
+                    setBulkDirty(true);
+                    setBulkSavedState('idle');
+                    setBulkError('');
+                  }}
+                  className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                >
+                  {dataset.classes.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-2">
+                <p className="text-xs font-semibold text-slate-700 mb-1">
+                  2. Approved Teaching Subject(s) ({bulkSubjectIds.length} selected)
+                </p>
+                {approvedBulkSubjects.length === 0 ? (
+                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                    No approved subjects are linked to this class yet. Configure them in <strong>Class Subject Setup</strong> first.
+                  </p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5 text-xs">
+                    {approvedBulkSubjects.map((sub) => {
+                      const active = bulkSubjectIds.includes(sub.id);
+                      return (
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => {
+                            setBulkSubjectIds((prev) =>
+                              active ? prev.filter((id) => id !== sub.id) : [...prev, sub.id]
+                            );
+                            setBulkDirty(true);
+                            setBulkSavedState('idle');
+                            setBulkError('');
+                          }}
+                          className={`px-2.5 py-1.5 rounded border transition-colors ${
+                            active
+                              ? 'bg-blue-900 text-white border-blue-900'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {sub.code} | {sub.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-700">
+                  3. Select Staff Members ({bulkTeacherUids.length} selected)
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="search"
+                    value={bulkStaffSearch}
+                    onChange={(e) => setBulkStaffSearch(e.target.value)}
+                    placeholder="Filter staff..."
+                    aria-label="Filter staff for bulk assignment"
+                    className="px-2.5 py-1 border border-slate-300 rounded text-xs bg-white w-44"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const visibleIds = activeAssignableStaff.map((m) => m.uid);
+                      setBulkTeacherUids((prev) =>
+                        allVisibleChecked
+                          ? prev.filter((id) => !visibleIds.includes(id))
+                          : Array.from(new Set([...prev, ...visibleIds]))
+                      );
+                      setBulkDirty(true);
+                      setBulkSavedState('idle');
+                    }}
+                    className="text-xs font-medium text-blue-900 hover:underline px-1.5 py-1"
+                  >
+                    {allVisibleChecked ? 'Unselect Visible' : 'Select All Visible'}
+                  </button>
+                  {bulkTeacherUids.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBulkTeacherUids([]);
+                        setBulkDirty(true);
+                        setBulkSavedState('idle');
+                      }}
+                      className="text-xs font-medium text-slate-600 hover:underline px-1.5 py-1"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {activeAssignableStaff.length === 0 ? (
+                <p className="text-xs text-slate-500 py-3">
+                  No active staff members match your search.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-1">
+                  {activeAssignableStaff.map((m) => {
+                    const checked = bulkTeacherUids.includes(m.uid);
+                    return (
+                      <label
+                        key={m.uid}
+                        className={`flex items-start gap-2 p-2.5 rounded border text-xs cursor-pointer transition-colors ${
+                          checked
+                            ? 'bg-blue-50 border-blue-400'
+                            : 'bg-white border-slate-200 hover:bg-slate-50'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            setBulkTeacherUids((prev) =>
+                              checked ? prev.filter((id) => id !== m.uid) : [...prev, m.uid]
+                            );
+                            setBulkDirty(true);
+                            setBulkSavedState('idle');
+                            setBulkError('');
+                          }}
+                          className="mt-0.5"
+                        />
+                        <span className="min-w-0">
+                          <span className="font-semibold text-slate-900 block truncate">
+                            {formatPersonName(m.displayName)}
+                          </span>
+                          <span className="text-[11px] text-slate-500 block truncate">
+                            <span className="font-mono">{m.staffId}</span> · {resolveStaffDisplayRole(m)}
+                          </span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+        );
+      })()}
 
       {canManageTeachers && showInviteForm && !maintenance?.underMaintenance && (
         <form onSubmit={handleGenerateInvite} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
@@ -2045,6 +2456,14 @@ export function TeachersAndInvitesPanel({
         message="You have entered staff invitation details that have not been generated yet. Discard them?"
         onConfirmDiscard={inviteGuard.handleConfirmDiscard}
         onContinueEditing={inviteGuard.handleContinueEditing}
+      />
+
+      <ConfirmDiscardModal
+        open={bulkGuard.confirmOpen}
+        title="Discard unsaved bulk assignment?"
+        message="You have unsaved bulk class and subject selections. Click Save or Save Draft to keep them, or Discard to close without saving."
+        onConfirmDiscard={bulkGuard.handleConfirmDiscard}
+        onContinueEditing={bulkGuard.handleContinueEditing}
       />
     </div>
   );

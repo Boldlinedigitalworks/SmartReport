@@ -8,6 +8,7 @@ import type {
   SubjectTeacherAssignment,
 } from '../types/smartreport';
 import { compareByName, formatClassFullLabel } from './academicEngine';
+import { formatRoleTemplatesLabel, ROLE_TEMPLATE_PERMISSIONS } from './permissions';
 
 export function normalizeCode(raw: string): string {
   return raw.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
@@ -556,3 +557,197 @@ export function getClassesUsingSubject(classes: SchoolClass[], subjectId: string
     .filter((c) => c.subjectIds.includes(subjectId))
     .sort((a, b) => compareByName(a.name, b.name));
 }
+
+export interface BulkAssignmentPlanResult {
+  valid: boolean;
+  error?: string;
+  targetClass?: SchoolClass;
+  approvedSubjectIds: string[];
+  updatedMembers: SchoolMember[];
+  createdOrReactivatedAssignments: SubjectTeacherAssignment[];
+  nextMembers: SchoolMember[];
+  nextAssignments: SubjectTeacherAssignment[];
+  affectedTeacherUids: string[];
+  newPairsCount: number;
+}
+
+/**
+ * Plans an atomic bulk assignment of multiple staff members to one class and one or more
+ * approved teaching subjects. Never touches Class Master assignments so Class Master
+ * uniqueness is always preserved. Grants `subject_teacher` role/permissions only when a
+ * selected staff member does not already hold score-entry permissions.
+ */
+export function planBulkClassSubjectAssignments(params: {
+  dataset: Pick<SchoolDataset, 'school' | 'classes' | 'subjects' | 'members' | 'subjectAssignments'>;
+  classId: string;
+  subjectIds: string[];
+  teacherUids: string[];
+  actorUid: string;
+  actorName: string;
+  nowIso?: string;
+}): BulkAssignmentPlanResult {
+  const { dataset, classId, actorUid, actorName } = params;
+  const now = params.nowIso ?? new Date().toISOString();
+
+  const targetClass = dataset.classes.find((c) => c.id === classId);
+  if (!targetClass || targetClass.schoolId !== dataset.school.id || !isEntityActive(targetClass)) {
+    return {
+      valid: false,
+      error: 'Select an active class belonging to this school.',
+      approvedSubjectIds: [],
+      updatedMembers: [],
+      createdOrReactivatedAssignments: [],
+      nextMembers: dataset.members,
+      nextAssignments: dataset.subjectAssignments,
+      affectedTeacherUids: [],
+      newPairsCount: 0,
+    };
+  }
+
+  const classApprovedSet = new Set(targetClass.subjectIds ?? []);
+  const activeSubjectIds = new Set(
+    dataset.subjects.filter((s) => s.schoolId === dataset.school.id && isEntityActive(s)).map((s) => s.id)
+  );
+  const approvedSubjectIds = Array.from(new Set(params.subjectIds)).filter(
+    (id) => classApprovedSet.has(id) && activeSubjectIds.has(id)
+  );
+  if (approvedSubjectIds.length === 0) {
+    return {
+      valid: false,
+      error: 'Select at least one approved subject linked to this class in Class Subject Setup.',
+      targetClass,
+      approvedSubjectIds: [],
+      updatedMembers: [],
+      createdOrReactivatedAssignments: [],
+      nextMembers: dataset.members,
+      nextAssignments: dataset.subjectAssignments,
+      affectedTeacherUids: [],
+      newPairsCount: 0,
+    };
+  }
+
+  const uniqueTeacherUids = Array.from(new Set(params.teacherUids));
+  const selectedMembers = uniqueTeacherUids
+    .map((uid) => dataset.members.find((m) => m.uid === uid))
+    .filter(
+      (m): m is SchoolMember =>
+        Boolean(m && m.schoolId === dataset.school.id && m.status === 'Active' && !m.isCommonStaff)
+    );
+
+  if (selectedMembers.length === 0) {
+    return {
+      valid: false,
+      error: 'Select at least one active staff member to assign.',
+      targetClass,
+      approvedSubjectIds,
+      updatedMembers: [],
+      createdOrReactivatedAssignments: [],
+      nextMembers: dataset.members,
+      nextAssignments: dataset.subjectAssignments,
+      affectedTeacherUids: [],
+      newPairsCount: 0,
+    };
+  }
+
+  const assignmentsById = new Map(dataset.subjectAssignments.map((a) => [a.id, a]));
+  const updatedMembers: SchoolMember[] = [];
+  const updatedMemberMap = new Map<string, SchoolMember>();
+  const createdOrReactivatedAssignments: SubjectTeacherAssignment[] = [];
+  const affectedTeacherUids: string[] = [];
+  let newPairsCount = 0;
+
+  for (const member of selectedMembers) {
+    const existingEffective = getEffectiveTeacherAssignments(
+      {
+        subjectAssignments: dataset.subjectAssignments,
+        classes: dataset.classes,
+        subjects: dataset.subjects,
+      },
+      member
+    );
+    const pairKeySet = new Set(existingEffective.map((p) => `${p.classId}__${p.subjectId}`));
+    let memberAssignmentsAdded = false;
+
+    for (const subjectId of approvedSubjectIds) {
+      const pairKey = `${classId}__${subjectId}`;
+      const assignmentId = makeSubjectAssignmentId(classId, subjectId, member.uid);
+      const existingRec = assignmentsById.get(assignmentId);
+      if (!existingRec || !existingRec.isActive) {
+        const nextRec: SubjectTeacherAssignment = {
+          id: assignmentId,
+          schoolId: dataset.school.id,
+          classId,
+          subjectId,
+          teacherUid: member.uid,
+          teacherName: member.displayName,
+          assignedByUid: actorUid,
+          assignedByName: actorName,
+          isActive: true,
+          assignedAt: existingRec?.assignedAt ?? now,
+          updatedAt: now,
+        };
+        assignmentsById.set(assignmentId, nextRec);
+        createdOrReactivatedAssignments.push(nextRec);
+        newPairsCount += 1;
+        memberAssignmentsAdded = true;
+      }
+      pairKeySet.add(pairKey);
+    }
+
+    const nextPairs = [...pairKeySet].map((key) => {
+      const [cid, sid] = key.split('__');
+      return { classId: cid, subjectId: sid };
+    });
+    const nextClassIds = Array.from(new Set(nextPairs.map((p) => p.classId)));
+
+    // Grant Subject Teacher role/permissions only if missing, preserving any other roles
+    const hasTeachingRole =
+      member.roleTemplates.includes('subject_teacher') ||
+      (member.permissions.includes('enter_ca') && member.permissions.includes('enter_exam'));
+    const nextRoleTemplates = hasTeachingRole
+      ? member.roleTemplates
+      : Array.from(new Set([...member.roleTemplates, 'subject_teacher' as const]));
+    const nextPermissions = hasTeachingRole
+      ? member.permissions
+      : Array.from(
+          new Set([...member.permissions, ...ROLE_TEMPLATE_PERMISSIONS.subject_teacher])
+        );
+    const nextRoleLabel = hasTeachingRole
+      ? member.roleLabel
+      : formatRoleTemplatesLabel(nextRoleTemplates);
+
+    const updatedMember: SchoolMember = {
+      ...member,
+      roleTemplates: nextRoleTemplates,
+      permissions: nextPermissions,
+      roleLabel: nextRoleLabel,
+      assignedSubjectAssignments: nextPairs,
+      assignedClassIds: nextClassIds,
+      updatedAt: now,
+    };
+
+    const roleChanged = !hasTeachingRole;
+    const mirrorChanged =
+      nextPairs.length !== (member.assignedSubjectAssignments?.length ?? 0) ||
+      nextClassIds.length !== (member.assignedClassIds?.length ?? 0);
+
+    if (memberAssignmentsAdded || roleChanged || mirrorChanged) {
+      updatedMembers.push(updatedMember);
+      updatedMemberMap.set(updatedMember.uid, updatedMember);
+      affectedTeacherUids.push(updatedMember.uid);
+    }
+  }
+
+  return {
+    valid: true,
+    targetClass,
+    approvedSubjectIds,
+    updatedMembers,
+    createdOrReactivatedAssignments,
+    nextMembers: dataset.members.map((m) => updatedMemberMap.get(m.uid) ?? m),
+    nextAssignments: [...assignmentsById.values()],
+    affectedTeacherUids,
+    newPairsCount,
+  };
+}
+

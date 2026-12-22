@@ -60,7 +60,6 @@ import {
   DEFAULT_REMARK_BANDS,
   mergePlatformSettingsDefaults,
 } from '../utils/defaults';
-import { generateNextStudentIds } from '../utils/academicEngine';
 import { ROLE_TEMPLATE_PERMISSIONS } from '../utils/permissions';
 import { buildTargetedNotification } from '../utils/notifications';
 import { makeUniqueId, sha256Hex } from '../utils/security';
@@ -347,75 +346,105 @@ export async function redeemStaffInvitation(params: {
   optionalDisplayEmail?: string;
   phone?: string;
   activationMethod: 'email_password' | 'google' | 'qr_invite';
+  passwordSetupRequired?: boolean;
 }): Promise<SchoolMember> {
-  const { record, uid, authEmail, optionalDisplayEmail, phone, activationMethod } = params;
+  const {
+    record,
+    uid,
+    authEmail,
+    optionalDisplayEmail,
+    phone,
+    activationMethod,
+    passwordSetupRequired = false,
+  } = params;
   const now = new Date().toISOString();
   const root = schoolRootPath(record.environment, record.schoolId);
 
+  // Re-verify live invitation status immediately prior to redemption (strict single-use)
+  const latestInvSnap = await getDoc(doc(db, 'staff_invitations', record.tokenHash));
+  if (!latestInvSnap.exists()) {
+    throw new Error('INVITATION_NOT_FOUND');
+  }
+  const latestInv = latestInvSnap.data() as StaffInvitationPublicRecord;
+  if (latestInv.status === 'Used') {
+    throw new Error('INVITATION_USED');
+  }
+  if (latestInv.status === 'Revoked') {
+    throw new Error('INVITATION_REVOKED');
+  }
+  if (latestInv.status !== 'Pending') {
+    throw new Error('INVITATION_INVALID');
+  }
+  if (new Date(latestInv.expiresAt).getTime() < Date.now()) {
+    throw new Error('INVITATION_EXPIRED');
+  }
+
   const member: SchoolMember = {
     uid,
-    schoolId: record.schoolId,
-    displayName: record.teacherName,
-    staffId: record.staffId,
+    schoolId: latestInv.schoolId,
+    displayName: latestInv.teacherName,
+    staffId: latestInv.staffId,
     phone: phone?.trim() || '',
     email: optionalDisplayEmail?.trim() || '',
     emailVerified: false,
-    roleLabel: record.roleLabel,
-    roleTemplates: record.roleTemplates.length ? record.roleTemplates : ['subject_teacher'],
-    permissions: record.permissions,
-    assignedClassIds: [...new Set(record.assignedSubjectAssignments.map((a) => a.classId))],
-    assignedSubjectAssignments: record.assignedSubjectAssignments,
-    classMasterClassIds: record.classMasterClassIds,
+    roleLabel: latestInv.roleLabel,
+    roleTemplates: latestInv.roleTemplates.length ? latestInv.roleTemplates : ['subject_teacher'],
+    permissions: latestInv.permissions,
+    assignedClassIds: [...new Set(latestInv.assignedSubjectAssignments.map((a) => a.classId))],
+    assignedSubjectAssignments: latestInv.assignedSubjectAssignments,
+    classMasterClassIds: latestInv.classMasterClassIds,
     status: 'Active',
     activationMethod,
-    isApprovedPrincipal: Boolean(record.isPrincipalTakeover || record.roleTemplates.includes('principal')),
+    isApprovedPrincipal: Boolean(latestInv.isPrincipalTakeover || latestInv.roleTemplates.includes('principal')),
     isInitialRegistrant: false,
     isCommonStaff: false,
+    passwordSetupRequired,
+    ...(passwordSetupRequired ? {} : { passwordSetupCompletedAt: now }),
     createdAt: now,
     updatedAt: now,
   };
 
   try {
     // 1. Create active member record using verified invitation pointer
-    await setDoc(doc(db, `${root}/members`, uid), member);
+    await setDoc(doc(db, `${root}/members`, uid), stripUndefined(member));
 
     // 2. Link authenticated user to school
     await setDoc(doc(db, 'user_school_links', uid), {
       uid,
-      schoolId: record.schoolId,
-      environment: record.environment,
-      schoolName: record.schoolName,
+      schoolId: latestInv.schoolId,
+      environment: latestInv.environment,
+      schoolName: latestInv.schoolName,
       updatedAt: now,
     });
 
     // 3. Index Staff ID -> auth email for central Staff ID login
     await upsertStaffIdIndex({
-      staffId: record.staffId,
+      staffId: latestInv.staffId,
       authEmail,
-      schoolId: record.schoolId,
-      environment: record.environment,
+      schoolId: latestInv.schoolId,
+      environment: latestInv.environment,
       uid,
     });
 
-    // 4. Mark public & school invitations Used
-    await updateDoc(doc(db, 'staff_invitations', record.tokenHash), {
+    // 4. Permanently mark public & school invitations Used
+    await updateDoc(doc(db, 'staff_invitations', latestInv.tokenHash), {
       status: 'Used',
       usedAt: now,
       usedByUid: uid,
     });
-    if (record.activationCodeHash) {
-      await updateDoc(doc(db, 'activation_codes', record.activationCodeHash), {
+    if (latestInv.activationCodeHash) {
+      await updateDoc(doc(db, 'activation_codes', latestInv.activationCodeHash), {
         status: 'Used',
       });
     }
-    await updateDoc(doc(db, `${root}/invitations`, record.inviteId), {
+    await updateDoc(doc(db, `${root}/invitations`, latestInv.inviteId), {
       status: 'Used',
       usedAt: now,
       usedByUid: uid,
     }).catch(() => {});
 
     // 5. Principal takeover: automatically revoke temporary Common Staff account(s)
-    if (record.isPrincipalTakeover) {
+    if (latestInv.isPrincipalTakeover) {
       const membersSnap = await getDocs(query(collection(db, `${root}/members`), limit(100)));
       for (const mDoc of membersSnap.docs) {
         const m = mDoc.data() as SchoolMember;
@@ -427,11 +456,12 @@ export async function redeemStaffInvitation(params: {
             revokedReason: `Automatically revoked upon approved Principal (${member.displayName} / ${member.staffId}) takeover.`,
             updatedAt: now,
           });
-          await setDoc(doc(db, `${root}/audit_logs`, makeUniqueId('aud')), {
-            id: makeUniqueId('aud'),
+          const takeoverAudId = makeUniqueId('aud');
+          await setDoc(doc(db, `${root}/audit_logs`, takeoverAudId), {
+            id: takeoverAudId,
             scope: 'school',
-            environment: record.environment,
-            schoolId: record.schoolId,
+            environment: latestInv.environment,
+            schoolId: latestInv.schoolId,
             actorUid: uid,
             actorName: member.displayName,
             action: 'Common Staff Account Revoked on Principal Takeover',
@@ -446,14 +476,15 @@ export async function redeemStaffInvitation(params: {
     }
 
     // 6. Audit log & Principal notification
-    await setDoc(doc(db, `${root}/audit_logs`, makeUniqueId('aud')), {
-      id: makeUniqueId('aud'),
+    const activationAudId = makeUniqueId('aud');
+    await setDoc(doc(db, `${root}/audit_logs`, activationAudId), {
+      id: activationAudId,
       scope: 'school',
-      environment: record.environment,
-      schoolId: record.schoolId,
+      environment: latestInv.environment,
+      schoolId: latestInv.schoolId,
       actorUid: uid,
       actorName: member.displayName,
-      action: record.isPrincipalTakeover ? 'Approved Principal Activated' : 'Staff Account Activated',
+      action: latestInv.isPrincipalTakeover ? 'Approved Principal Activated' : 'Staff Account Activated',
       targetType: 'member',
       targetId: uid,
       newValue: `${member.staffId} (${member.roleLabel})`,
@@ -462,8 +493,8 @@ export async function redeemStaffInvitation(params: {
 
     const activationNtf = buildTargetedNotification({
       id: makeUniqueId('ntf'),
-      schoolId: record.schoolId,
-      title: record.isPrincipalTakeover ? 'Approved Principal Activated' : 'New Staff Account Activated',
+      schoolId: latestInv.schoolId,
+      title: latestInv.isPrincipalTakeover ? 'Approved Principal Activated' : 'New Staff Account Activated',
       message: `${member.displayName} (${member.staffId}) activated their ${member.roleLabel} account.`,
       category: 'staff',
       targetRoles: ['principal'],
@@ -955,497 +986,6 @@ export async function provisionNewSchool(params: {
   };
 }
 
-const DEMO_UNASSIGNED_STAFF_PROFILES = [
-  { uid: 'demo_staff_01', displayName: 'Isyaku Ibrahim Tofa', staffId: 'KMGC-STF-001', phone: '0813 555 0104' },
-  { uid: 'demo_staff_02', displayName: 'Fatima Garba Lawal', staffId: 'KMGC-STF-002', phone: '0806 555 0105' },
-  { uid: 'demo_staff_03', displayName: 'Chukwuemeka Okafor', staffId: 'KMGC-STF-003', phone: '0803 555 0106' },
-  { uid: 'demo_staff_04', displayName: 'Aisha Abubakar Sani', staffId: 'KMGC-STF-004', phone: '0809 555 0107' },
-  { uid: 'demo_staff_05', displayName: 'Umar Farouk Danjuma', staffId: 'KMGC-STF-005', phone: '0812 555 0108' },
-  { uid: 'demo_staff_06', displayName: 'Ngozi Blessing Eze', staffId: 'KMGC-STF-006', phone: '0805 555 0109' },
-  { uid: 'demo_staff_07', displayName: 'Bello Haliru Katsina', staffId: 'KMGC-STF-007', phone: '0807 555 0110' },
-  { uid: 'demo_staff_08', displayName: 'Zainab Musa Dutse', staffId: 'KMGC-STF-008', phone: '0814 555 0111' },
-  { uid: 'demo_staff_09', displayName: 'Tunde Adeyemi Balogun', staffId: 'KMGC-STF-009', phone: '0816 555 0112' },
-  { uid: 'demo_staff_10', displayName: 'Hadiza Suleiman Gumel', staffId: 'KMGC-STF-010', phone: '0818 555 0113' },
-] as const;
-
-const DEMO_STUDENT_ROSTER_POOL: Array<{ fullName: string; gender: 'Male' | 'Female' }> = [
-  { fullName: 'Abubakar Ibrahim Danladi', gender: 'Male' },
-  { fullName: 'Hauwa Sani Mohammed', gender: 'Female' },
-  { fullName: 'Zainab Usman Abdullahi', gender: 'Female' },
-  { fullName: 'Mustapha Bello Yakubu', gender: 'Male' },
-  { fullName: 'Sadiq Aliyu Kurfi', gender: 'Male' },
-  { fullName: 'Khadija Musa Idris', gender: 'Female' },
-  { fullName: 'Bashir Lawan Gambo', gender: 'Male' },
-  { fullName: 'Maryam Kabir Shehu', gender: 'Female' },
-  { fullName: 'Yusuf Tijjani Haruna', gender: 'Male' },
-  { fullName: 'Rukayya Haliru Bala', gender: 'Female' },
-  { fullName: 'Ibrahim Nura Sale', gender: 'Male' },
-  { fullName: 'Halima Garba Datti', gender: 'Female' },
-  { fullName: 'Usman Suleiman Adamu', gender: 'Male' },
-  { fullName: 'Safiya Rabiu Tanko', gender: 'Female' },
-  { fullName: 'Aminu Dauda Maikudi', gender: 'Male' },
-];
-
-export function buildDemoTestingSchoolDataset(ownerUid: string, ownerName: string, ownerEmail: string): SchoolDataset {
-  const now = new Date().toISOString();
-  const schoolId = 'test_sch_kano_demo';
-  const sessionId = 'ses_test_2025';
-  const termId = 'trm_test_first';
-  const depGenId = 'dep_test_gen';
-  const depSciId = 'dep_test_sci';
-  const depArtId = 'dep_test_art';
-  const clsSs2Sci = 'cls_test_ss2_sci';
-  const clsSs2Art = 'cls_test_ss2_art';
-  const subEng = 'sub_test_eng';
-  const subMth = 'sub_test_mth';
-  const subBio = 'sub_test_bio';
-  const subChm = 'sub_test_chm';
-  const subPhy = 'sub_test_phy';
-  const subEco = 'sub_test_eco';
-  const subGov = 'sub_test_gov';
-
-  const school: School = {
-    id: schoolId,
-    name: 'Kano Model Grammar College (Test Sandbox)',
-    code: 'KMGC',
-    address: 'No. 14 Zaria Road, Tarauni, Kano State',
-    contactEmail: ownerEmail,
-    contactPhone: '0803 123 4567',
-    motto: 'Knowledge, Discipline and Service',
-    configuredArms: [...DEFAULT_CLASS_ARMS],
-    environment: 'testing',
-    status: 'Active',
-    activeSessionId: sessionId,
-    activeTermId: termId,
-    ownerUid,
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  const sciSubjects = [subEng, subMth, subBio, subChm, subPhy, subEco];
-  const artSubjects = [subEng, subMth, subEco, subGov];
-
-  // 10 staff members intentionally created with NO role and NO class/subject assignments
-  const unassignedStaffMembers: SchoolMember[] = DEMO_UNASSIGNED_STAFF_PROFILES.map((s) => ({
-    uid: s.uid,
-    schoolId,
-    displayName: s.displayName,
-    staffId: s.staffId,
-    phone: s.phone,
-    roleLabel: 'Unassigned',
-    roleTemplates: [],
-    permissions: [],
-    assignedClassIds: [],
-    assignedSubjectAssignments: [],
-    classMasterClassIds: [],
-    status: 'Active',
-    activationMethod: 'qr_invite',
-    createdAt: now,
-    updatedAt: now,
-  }));
-
-  const members: SchoolMember[] = [
-    {
-      uid: ownerUid,
-      schoolId,
-      displayName: ownerName,
-      staffId: 'KMGC-PRN-001',
-      email: ownerEmail,
-      emailVerified: true,
-      roleLabel: 'Principal',
-      roleTemplates: ['principal'],
-      permissions: ROLE_TEMPLATE_PERMISSIONS.principal,
-      assignedClassIds: [],
-      assignedSubjectAssignments: [],
-      classMasterClassIds: [],
-      status: 'Active',
-      activationMethod: 'google',
-      isApprovedPrincipal: true,
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      uid: 'demo_exam_officer',
-      schoolId,
-      displayName: 'Malam Sadiq Musa Garba',
-      staffId: 'KMGC-EXM-001',
-      phone: '0802 555 0102',
-      roleLabel: 'Exam Officer',
-      roleTemplates: ['exam_officer'],
-      permissions: ROLE_TEMPLATE_PERMISSIONS.exam_officer,
-      assignedClassIds: [],
-      assignedSubjectAssignments: [],
-      classMasterClassIds: [],
-      status: 'Active',
-      activationMethod: 'qr_invite',
-      createdAt: now,
-      updatedAt: now,
-    },
-    {
-      uid: 'demo_class_master',
-      schoolId,
-      displayName: 'Hajiya Amina Yusuf Bello',
-      staffId: 'KMGC-CLS-001',
-      phone: '0809 555 0103',
-      roleLabel: 'Class Master',
-      roleTemplates: ['class_master'],
-      permissions: ROLE_TEMPLATE_PERMISSIONS.class_master,
-      assignedClassIds: [],
-      assignedSubjectAssignments: [],
-      classMasterClassIds: [],
-      status: 'Active',
-      activationMethod: 'qr_invite',
-      createdAt: now,
-      updatedAt: now,
-    },
-    ...unassignedStaffMembers,
-  ];
-
-  const departments: Department[] = [
-    { id: depGenId, schoolId, code: 'GEN', name: 'General Studies', isActive: true, createdAt: now },
-    { id: depSciId, schoolId, code: 'SCI', name: 'Sciences', isActive: true, createdAt: now },
-    { id: depArtId, schoolId, code: 'ART', name: 'Arts & Humanities', isActive: true, createdAt: now },
-  ];
-
-  const arms: AcademicArm[] = [
-    { id: 'arm_test_ss1', schoolId, code: 'SS1', name: 'SS 1', isActive: true, createdAt: now },
-    { id: 'arm_test_ss2', schoolId, code: 'SS2', name: 'SS 2', isActive: true, createdAt: now },
-    { id: 'arm_test_ss3', schoolId, code: 'SS3', name: 'SS 3', isActive: true, createdAt: now },
-  ];
-
-  const subjects: Subject[] = [
-    { id: subEng, schoolId, code: 'ENG', name: 'English Language', isShared: true, isCore: true, sortOrder: 1, isActive: true, createdAt: now },
-    { id: subMth, schoolId, code: 'MTH', name: 'Mathematics', isShared: true, isCore: true, sortOrder: 2, isActive: true, createdAt: now },
-    { id: subBio, schoolId, code: 'BIO', name: 'Biology', departmentId: depSciId, departmentIds: [depSciId], isShared: false, isCore: true, sortOrder: 3, isActive: true, createdAt: now },
-    { id: subChm, schoolId, code: 'CHM', name: 'Chemistry', departmentId: depSciId, departmentIds: [depSciId], isShared: false, isCore: true, sortOrder: 4, isActive: true, createdAt: now },
-    { id: subPhy, schoolId, code: 'PHY', name: 'Physics', departmentId: depSciId, departmentIds: [depSciId], isShared: false, isCore: true, sortOrder: 5, isActive: true, createdAt: now },
-    { id: subEco, schoolId, code: 'ECO', name: 'Economics', isShared: true, isCore: true, sortOrder: 6, isActive: true, createdAt: now },
-    { id: subGov, schoolId, code: 'GOV', name: 'Government', departmentId: depArtId, departmentIds: [depArtId], isShared: false, isCore: false, sortOrder: 7, isActive: true, createdAt: now },
-  ];
-
-  const classes: SchoolClass[] = [
-    {
-      id: clsSs2Sci,
-      schoolId,
-      name: 'Model Science',
-      code: 'SCI-S2',
-      armId: 'arm_test_ss2',
-      arm: 'SS 2',
-      level: 'SS 2',
-      departmentId: depSciId,
-      departmentCode: 'SCI',
-      subjectIds: sciSubjects,
-      isActive: true,
-      createdAt: now,
-    },
-    {
-      id: clsSs2Art,
-      schoolId,
-      name: 'Art Humanities',
-      code: 'ART-S2',
-      armId: 'arm_test_ss2',
-      arm: 'SS 2',
-      level: 'SS 2',
-      departmentId: depArtId,
-      departmentCode: 'ART',
-      subjectIds: artSubjects,
-      isActive: true,
-      createdAt: now,
-    },
-  ];
-
-  // No teachers are pre-assigned to any class or subject job in the test environment
-  const subjectAssignments: SubjectTeacherAssignment[] = [];
-
-  // 5 students in Model Science + 5 students in Art Humanities = 10 students total
-  const students: Student[] = DEMO_STUDENT_ROSTER_POOL.slice(0, 10).map((entry, i) => {
-    const num = String(i + 1).padStart(3, '0');
-    const classId = i < 5 ? clsSs2Sci : clsSs2Art;
-    return {
-      id: `stu_t${i + 1}`,
-      schoolId,
-      studentNumber: `KMGC-2026-${num}`,
-      fullName: entry.fullName,
-      gender: entry.gender,
-      classId,
-      status: 'Active',
-      createdAt: now,
-      updatedAt: now,
-    };
-  });
-
-  const assessments: AssessmentRecord[] = [];
-  students.forEach((stu, sIdx) => {
-    const classSubs = stu.classId === clsSs2Sci ? sciSubjects : artSubjects;
-    classSubs.forEach((subjectId, subIdx) => {
-      const ca1 = 12 + ((sIdx * 3 + subIdx * 2) % 8);
-      const ca2 = 12 + ((sIdx * 2 + subIdx * 3) % 8);
-      const exam = 32 + ((sIdx * 7 + subIdx * 5) % 26);
-      const combinedCa = ca1 + ca2;
-      const totalScore = combinedCa + exam;
-      assessments.push({
-        id: `as_${stu.id}_${subjectId}`,
-        schoolId,
-        sessionId,
-        termId,
-        classId: stu.classId,
-        subjectId,
-        studentId: stu.id,
-        teacherUid: ownerUid,
-        ca1,
-        ca2,
-        exam,
-        maxCa1: 20,
-        maxCa2: 20,
-        maxExam: 60,
-        combinedCa,
-        totalScore,
-        grade: totalScore >= 70 ? 'A' : totalScore >= 60 ? 'B' : totalScore >= 50 ? 'C' : totalScore >= 45 ? 'D' : totalScore >= 40 ? 'E' : 'F',
-        gradeDescription: totalScore >= 70 ? 'Distinction' : totalScore >= 60 ? 'Very Good' : totalScore >= 50 ? 'Credit' : totalScore >= 45 ? 'Pass' : totalScore >= 40 ? 'Fair' : 'Fail',
-        status: 'Submitted',
-        updatedBy: ownerName,
-        updatedAt: now,
-        submittedAt: now,
-      });
-    });
-  });
-
-  const sessions: AcademicSession[] = [
-    { id: sessionId, schoolId, name: '2025/2026 Academic Session', startDate: '2025-09-08', endDate: '', isActive: true, isClosed: false, createdAt: now },
-  ];
-  const terms: AcademicTerm[] = [
-    { id: termId, schoolId, sessionId, name: 'First Term', startDate: '2025-09-08', endDate: '2025-12-12', nextTermResumptionDate: '2026-01-12', isActive: true, isClosed: false, createdAt: now },
-  ];
-
-  const examSchedules: ExamScheduleItem[] = [
-    { id: 'exs_test_1', schoolId, sessionId, termId, classId: clsSs2Sci, subjectId: subMth, examDate: '2025-12-01', startTime: '09:00', endTime: '11:00', venue: 'Main Exam Hall', invigilatorName: 'Unassigned', createdBy: 'Malam Sadiq Musa Garba', createdAt: now },
-    { id: 'exs_test_2', schoolId, sessionId, termId, classId: clsSs2Sci, subjectId: subPhy, examDate: '2025-12-02', startTime: '09:00', endTime: '11:00', venue: 'Physics Lab', invigilatorName: 'Unassigned', createdBy: 'Malam Sadiq Musa Garba', createdAt: now },
-    { id: 'exs_test_3', schoolId, sessionId, termId, classId: clsSs2Art, subjectId: subEng, examDate: '2025-12-03', startTime: '09:00', endTime: '11:00', venue: 'Arts Block Hall', invigilatorName: 'Unassigned', createdBy: 'Malam Sadiq Musa Garba', createdAt: now },
-  ];
-
-  const notifications: AppNotification[] = [
-    {
-      id: 'ntf_test_1',
-      schoolId,
-      title: '10 Unassigned Staff Ready for Role Assignment',
-      message: '10 staff members have been seeded with no roles or teaching jobs yet. Open Staffs to assign roles and classes manually.',
-      category: 'staff',
-      targetRoles: ['principal'],
-      targetSection: 'teachers',
-      readByUids: [],
-      createdByUid: ownerUid,
-      createdByName: ownerName,
-      createdAt: now,
-    },
-  ];
-
-  return {
-    school,
-    members,
-    invitations: [],
-    sessions,
-    terms,
-    departments,
-    arms,
-    classes,
-    subjects,
-    subjectAssignments,
-    students,
-    examSchedules,
-    timetableConfigs: [],
-    timetables: [],
-    notifications,
-    assessmentConfigs: [{ id: 'cfg_default', schoolId, scope: 'school_default', maxCa1: 20, maxCa2: 20, maxExam: 60, label: 'Standard 20 / 20 / 60', updatedAt: now, updatedBy: ownerName }],
-    gradingConfigs: [{ id: 'grd_default', schoolId, name: 'Standard Academic Scale', bands: DEFAULT_GRADE_BANDS, updatedAt: now, updatedBy: ownerName }],
-    remarkConfigs: [{ id: 'rmk_default', schoolId, name: 'Overall Average Remarks', bands: DEFAULT_REMARK_BANDS, updatedAt: now, updatedBy: ownerName }],
-    assessments,
-    reportCards: [],
-    corrections: [],
-    signatures: [],
-    auditLogs: [{ id: 'aud_test_init', scope: 'school', environment: 'testing', schoolId, actorUid: ownerUid, actorName: ownerName, action: 'Testing Sandbox Initialized', targetType: 'school', targetId: schoolId, timestamp: now }],
-  };
-}
-
-/**
- * Non-destructively ensures an existing Testing Environment school has at least
- * 10 unassigned staff members with NO role/job and at least 5 active students in
- * every registered class. Never assigns teachers to classes or subjects.
- * Writes strictly under `environments/testing/schools/{schoolId}`.
- */
-export async function topUpTestingSchoolRoster(
-  schoolId: string,
-  actorUid: string,
-  actorName: string
-): Promise<{
-  addedStaff: number;
-  addedStudents: number;
-  totalUnassignedStaff: number;
-  classCount: number;
-}> {
-  const root = schoolRootPath('testing', schoolId);
-  try {
-    const [schoolSnap, membersSnap, classesSnap, studentsSnap] = await Promise.all([
-      getDoc(doc(db, root)),
-      getDocs(query(collection(db, `${root}/members`), limit(200))),
-      getDocs(query(collection(db, `${root}/classes`), limit(100))),
-      getDocs(query(collection(db, `${root}/students`), limit(300))),
-    ]);
-
-    if (!schoolSnap.exists()) {
-      throw new Error('Testing school not found.');
-    }
-    const school = schoolSnap.data() as School;
-    const schoolCode = (school.code || 'TST').toUpperCase().replace(/[^A-Z0-9]/g, '') || 'TST';
-    const existingMembers = membersSnap.docs.map((d) => d.data() as SchoolMember);
-    const existingClasses = classesSnap.docs
-      .map((d) => d.data() as SchoolClass)
-      .filter((c) => c.isActive !== false);
-    const existingStudents = studentsSnap.docs.map((d) => d.data() as Student);
-
-    const now = new Date().toISOString();
-    const existingMemberUids = new Set(existingMembers.map((m) => m.uid));
-    const existingStaffIds = new Set(
-      existingMembers.map((m) => (m.staffId || '').toUpperCase())
-    );
-    const existingUnassignedCount = existingMembers.filter(
-      (m) =>
-        m.status === 'Active' &&
-        (m.roleTemplates?.length ?? 0) === 0 &&
-        (m.permissions?.length ?? 0) === 0
-    ).length;
-
-    const needStaff = Math.max(0, 10 - existingUnassignedCount);
-    const staffToAdd: SchoolMember[] = [];
-    for (const profile of DEMO_UNASSIGNED_STAFF_PROFILES) {
-      if (staffToAdd.length >= needStaff) break;
-      const uid = existingMemberUids.has(profile.uid)
-        ? `demo_stf_${makeUniqueId('s').slice(-8)}`
-        : profile.uid;
-      const staffIdBase = `${schoolCode}-STF-${String(
-        existingMembers.length + staffToAdd.length + 1
-      ).padStart(3, '0')}`;
-      const staffId = existingStaffIds.has(profile.staffId.toUpperCase())
-        ? staffIdBase
-        : profile.staffId;
-      existingMemberUids.add(uid);
-      existingStaffIds.add(staffId.toUpperCase());
-      staffToAdd.push({
-        uid,
-        schoolId,
-        displayName: profile.displayName,
-        staffId,
-        phone: profile.phone,
-        roleLabel: 'Unassigned',
-        roleTemplates: [],
-        permissions: [],
-        assignedClassIds: [],
-        assignedSubjectAssignments: [],
-        classMasterClassIds: [],
-        status: 'Active',
-        activationMethod: 'qr_invite',
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-
-    // Ensure every registered active class has at least 5 active students
-    const existingNames = new Set(
-      existingStudents.map((s) => s.fullName.trim().toLowerCase())
-    );
-    let totalNeededStudents = 0;
-    const perClassNeed = existingClasses.map((cls) => {
-      const activeCount = existingStudents.filter(
-        (s) => s.classId === cls.id && s.status === 'Active'
-      ).length;
-      const need = Math.max(0, 5 - activeCount);
-      totalNeededStudents += need;
-      return { cls, need };
-    });
-
-    const newIds =
-      totalNeededStudents > 0
-        ? generateNextStudentIds(
-            existingStudents.map((s) => s.studentNumber),
-            schoolCode,
-            totalNeededStudents,
-            new Date().getFullYear()
-          )
-        : [];
-
-    const studentsToAdd: Student[] = [];
-    let poolCursor = 0;
-    let idCursor = 0;
-    for (const { cls, need } of perClassNeed) {
-      for (let i = 0; i < need; i += 1) {
-        let pick = DEMO_STUDENT_ROSTER_POOL[poolCursor % DEMO_STUDENT_ROSTER_POOL.length];
-        poolCursor += 1;
-        let fullName = pick.fullName;
-        if (existingNames.has(fullName.trim().toLowerCase())) {
-          const unused = DEMO_STUDENT_ROSTER_POOL.find(
-            (p) => !existingNames.has(p.fullName.trim().toLowerCase())
-          );
-          if (unused) {
-            pick = unused;
-            fullName = unused.fullName;
-          } else {
-            fullName = `${pick.fullName} ${studentsToAdd.length + 1}`;
-          }
-        }
-        existingNames.add(fullName.trim().toLowerCase());
-        const studentNumber = newIds[idCursor++];
-        studentsToAdd.push({
-          id: makeUniqueId('stu'),
-          schoolId,
-          studentNumber,
-          fullName,
-          gender: pick.gender,
-          classId: cls.id,
-          status: 'Active',
-          createdAt: now,
-          updatedAt: now,
-        });
-      }
-    }
-
-    if (staffToAdd.length > 0 || studentsToAdd.length > 0) {
-      const batch = writeBatch(db);
-      for (const m of staffToAdd) {
-        batch.set(doc(db, `${root}/members`, m.uid), stripUndefined(m));
-      }
-      for (const s of studentsToAdd) {
-        batch.set(doc(db, `${root}/students`, s.id), stripUndefined(s));
-      }
-      const auditId = makeUniqueId('aud');
-      batch.set(
-        doc(db, `${root}/audit_logs`, auditId),
-        stripUndefined({
-          id: auditId,
-          scope: 'school',
-          environment: 'testing',
-          schoolId,
-          actorUid,
-          actorName,
-          action: 'Populated Test Roster',
-          targetType: 'school',
-          targetId: schoolId,
-          details: `Added ${staffToAdd.length} unassigned staff member(s) (no roles) and ${studentsToAdd.length} student(s) across ${existingClasses.length} registered class(es).`,
-          timestamp: now,
-        })
-      );
-      await batch.commit();
-    }
-
-    return {
-      addedStaff: staffToAdd.length,
-      addedStudents: studentsToAdd.length,
-      totalUnassignedStaff: existingUnassignedCount + staffToAdd.length,
-      classCount: existingClasses.length,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, root);
-  }
-}
-
 export async function persistSchoolDoc<T extends { id?: string; uid?: string }>(
   env: PlatformEnvironment,
   schoolId: string,
@@ -1495,37 +1035,6 @@ export async function updateSchoolRoot(
   }
 }
 
-export async function persistTestingDataset(dataset: SchoolDataset): Promise<void> {
-  const root = schoolRootPath('testing', dataset.school.id);
-  try {
-    await setDoc(doc(db, root), stripUndefined(dataset.school));
-    for (const member of dataset.members) {
-      await setDoc(doc(db, `${root}/members`, member.uid), stripUndefined(member));
-    }
-    const batch = writeBatch(db);
-    dataset.sessions.forEach((x) => batch.set(doc(db, `${root}/sessions`, x.id), stripUndefined(x)));
-    dataset.terms.forEach((x) => batch.set(doc(db, `${root}/terms`, x.id), stripUndefined(x)));
-    dataset.departments.forEach((x) => batch.set(doc(db, `${root}/departments`, x.id), stripUndefined(x)));
-    dataset.arms.forEach((x) => batch.set(doc(db, `${root}/arms`, x.id), stripUndefined(x)));
-    dataset.classes.forEach((x) => batch.set(doc(db, `${root}/classes`, x.id), stripUndefined(x)));
-    dataset.subjects.forEach((x) => batch.set(doc(db, `${root}/subjects`, x.id), stripUndefined(x)));
-    dataset.subjectAssignments.forEach((x) => batch.set(doc(db, `${root}/subject_assignments`, x.id), stripUndefined(x)));
-    dataset.students.forEach((x) => batch.set(doc(db, `${root}/students`, x.id), stripUndefined(x)));
-    dataset.examSchedules.forEach((x) => batch.set(doc(db, `${root}/exam_schedules`, x.id), stripUndefined(x)));
-    dataset.timetableConfigs.forEach((x) => batch.set(doc(db, `${root}/timetable_configs`, x.id), stripUndefined(x)));
-    dataset.timetables.forEach((x) => batch.set(doc(db, `${root}/timetables`, x.id), stripUndefined(x)));
-    dataset.notifications.forEach((x) => batch.set(doc(db, `${root}/notifications`, x.id), stripUndefined(x)));
-    dataset.assessmentConfigs.forEach((x) => batch.set(doc(db, `${root}/assessment_configs`, x.id), stripUndefined(x)));
-    dataset.gradingConfigs.forEach((x) => batch.set(doc(db, `${root}/grading_configs`, x.id), stripUndefined(x)));
-    dataset.remarkConfigs.forEach((x) => batch.set(doc(db, `${root}/remark_configs`, x.id), stripUndefined(x)));
-    dataset.assessments.forEach((x) => batch.set(doc(db, `${root}/assessments`, x.id), stripUndefined(x)));
-    dataset.auditLogs.forEach((x) => batch.set(doc(db, `${root}/audit_logs`, x.id), stripUndefined(x)));
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, root);
-  }
-}
-
 export async function resetTestingSchool(schoolId: string): Promise<void> {
   const root = schoolRootPath('testing', schoolId);
   const subs = [
@@ -1554,11 +1063,17 @@ export async function resetTestingSchool(schoolId: string): Promise<void> {
   ];
   try {
     for (const sub of subs) {
-      const snap = await getDocs(query(collection(db, `${root}/${sub}`), limit(250)));
-      if (!snap.empty) {
-        const batch = writeBatch(db);
-        snap.docs.forEach((d) => batch.delete(d.ref));
-        await batch.commit();
+      let hasMore = true;
+      while (hasMore) {
+        const snap = await getDocs(query(collection(db, `${root}/${sub}`), limit(250)));
+        if (snap.empty) {
+          hasMore = false;
+        } else {
+          const batch = writeBatch(db);
+          snap.docs.forEach((d) => batch.delete(d.ref));
+          await batch.commit();
+          hasMore = snap.size === 250;
+        }
       }
     }
     await deleteDoc(doc(db, root));
