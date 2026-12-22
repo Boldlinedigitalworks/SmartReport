@@ -42,6 +42,8 @@ export function ScoreEntryPanel({
   canEnterExam,
   canSubmit,
   maintenance,
+  initialClassId,
+  initialSubjectId,
   onSaveAssessments,
 }: {
   dataset: SchoolDataset;
@@ -50,12 +52,13 @@ export function ScoreEntryPanel({
   canEnterExam: boolean;
   canSubmit: boolean;
   maintenance?: { underMaintenance: boolean; reason: string };
+  initialClassId?: string;
+  initialSubjectId?: string;
   onSaveAssessments: (records: AssessmentRecord[], actionLabel: string) => void;
 }) {
   const isAdminOverride =
     actor.roleTemplates.includes('principal') ||
-    actor.roleTemplates.includes('school_admin') ||
-    actor.roleTemplates.includes('platform_owner');
+    actor.roleTemplates.includes('school_admin');
 
   const assignedPairs = useMemo(
     () => getEffectiveTeacherAssignments(dataset, actor),
@@ -68,7 +71,7 @@ export function ScoreEntryPanel({
     return dataset.classes.filter((c) => allowedIds.has(c.id) && c.isActive !== false);
   }, [isAdminOverride, dataset.classes, assignedPairs]);
 
-  const [classId, setClassId] = useState(authorizedClasses[0]?.id ?? '');
+  const [classId, setClassId] = useState(initialClassId || authorizedClasses[0]?.id || '');
   const effectiveClassId = authorizedClasses.some((c) => c.id === classId)
     ? classId
     : authorizedClasses[0]?.id ?? '';
@@ -86,7 +89,7 @@ export function ScoreEntryPanel({
     return classApproved.filter((s) => allowedSubIds.has(s.id));
   }, [dataset.subjects, selectedClass, isAdminOverride, assignedPairs]);
 
-  const [subjectId, setSubjectId] = useState(availableSubjects[0]?.id ?? '');
+  const [subjectId, setSubjectId] = useState(initialSubjectId || availableSubjects[0]?.id || '');
   const effectiveSubjectId = availableSubjects.some((s) => s.id === subjectId)
     ? subjectId
     : availableSubjects[0]?.id ?? '';
@@ -946,7 +949,7 @@ export function ReportCardsAndHistoryPanel({
           <p className="text-sm text-slate-600 mt-0.5">
             {canPrintDownload
               ? 'Select individual students or print and download all approved class report cards at once.'
-              : 'View approved student report cards. Printing and PDF download are reserved strictly for the Exam Officer and System Owner.'}
+              : 'View approved student report cards. Printing and PDF download are reserved strictly for the Exam Officer.'}
           </p>
         </div>
 

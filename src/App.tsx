@@ -49,6 +49,13 @@ import {
   updateSchoolRoot,
 } from './lib/dataService';
 import { SetPasswordGate } from './components/SetPasswordGate';
+import { ActionNotice } from './components/ActionNotice';
+import { isEmailAlreadyInUseError } from './utils/activationRecovery';
+import {
+  canStartManualRefresh,
+  resolveSchoolReadScopes,
+  shouldApplySnapshotPatch,
+} from './utils/syncState';
 import {
   getInvitationStatusMessage,
   logSafeDiagnostic,
@@ -70,7 +77,7 @@ import {
   buildDefaultReleases,
 } from './utils/defaults';
 import {
-  ALL_PERMISSIONS,
+  mergeRoleTemplatesPermissions,
   ROLE_TEMPLATE_PERMISSIONS,
   resolveStaffDisplayRole,
 } from './utils/permissions';
@@ -130,15 +137,23 @@ function SmartReportApp() {
   );
   const [accessDeniedMessage, setAccessDeniedMessage] = useState('');
   const [testRoleView, setTestRoleView] = useState<
-    'platform_owner' | 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher'
+    'principal' | 'exam_officer' | 'class_master' | 'subject_teacher'
   >(() =>
-    initialRouteRef.current.kind === 'school' && initialRouteRef.current.testRole
+    initialRouteRef.current.kind === 'school' &&
+    initialRouteRef.current.testRole &&
+    initialRouteRef.current.testRole !== 'platform_owner'
       ? initialRouteRef.current.testRole
-      : 'platform_owner'
+      : 'principal'
   );
 
   // Prevents onAuthStateChanged from hijacking state during staff activation
   const activatingInviteRef = useRef(false);
+  const refreshingRef = useRef(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [workspaceNotice, setWorkspaceNotice] = useState<{
+    message: string;
+    kind: 'success' | 'error';
+  } | null>(null);
 
   const urlParams = new URLSearchParams(window.location.search);
   const inviteTokenFromUrl = urlParams.get('invite') ?? '';
@@ -241,7 +256,11 @@ function SmartReportApp() {
               if (cancelled) return;
               if (ds) {
                 const nextRole =
-                  route.env === 'testing' && route.testRole ? route.testRole : 'platform_owner';
+                  route.env === 'testing' &&
+                  route.testRole &&
+                  route.testRole !== 'platform_owner'
+                    ? route.testRole
+                    : 'principal';
                 setTestRoleView(nextRole);
                 setSchoolSection(route.section);
                 setActiveDataset(ds);
@@ -272,7 +291,7 @@ function SmartReportApp() {
           if (userLink) {
             if (userLink.environment === 'testing') {
               setAuthError(
-                'The Test Environment sandbox is restricted exclusively to the System Owner account.'
+                'The Test Environment is restricted exclusively to the System Owner account.'
               );
               await signOut(auth).catch(() => undefined);
               setViewMode('auth');
@@ -288,7 +307,7 @@ function SmartReportApp() {
                 route.kind === 'owner'
                   ? 'Access denied. Only the SmartReport System Owner can access the Owner Console.'
                   : route.kind === 'school' && route.env === 'testing'
-                  ? 'Access denied. The Test Environment sandbox is restricted exclusively to the System Owner.'
+                  ? 'Access denied. The Test Environment is restricted exclusively to the System Owner.'
                   : 'Access denied. You do not have permission to open another school workspace.'
               );
             } else {
@@ -373,7 +392,11 @@ function SmartReportApp() {
         ) {
           setSchoolSection(route.section);
           if (route.env === 'testing' && isVerifiedOwner) {
-            setTestRoleView(route.testRole ?? 'platform_owner');
+            setTestRoleView(
+              route.testRole && route.testRole !== 'platform_owner'
+                ? route.testRole
+                : 'principal'
+            );
           }
           setViewMode('school');
           setAccessDeniedMessage('');
@@ -391,33 +414,57 @@ function SmartReportApp() {
   // Targeted realtime Firestore sync while viewing an active school workspace
   const activeEnv = activeDataset?.school.environment;
   const activeSchoolId = activeDataset?.school.id;
-  const currentActorMember = activeDataset?.members.find((m) => m.uid === firebaseUser?.uid);
-  const canViewDraftTimetables = Boolean(
-    (firebaseUser?.emailVerified &&
-      firebaseUser?.email?.toLowerCase() === PLATFORM_OWNER_EMAIL.toLowerCase()) ||
-      (currentActorMember &&
-        (currentActorMember.permissions?.includes('manage_timetable') ||
-          currentActorMember.permissions?.includes('manage_school_profile')))
+  const authUid = firebaseUser?.uid ?? null;
+  const authEmail = firebaseUser?.email ?? null;
+  const authEmailVerified = Boolean(firebaseUser?.emailVerified);
+  const isVerifiedOwnerEmail = Boolean(
+    authEmailVerified &&
+      authEmail?.toLowerCase() === PLATFORM_OWNER_EMAIL.toLowerCase()
   );
+  const currentActorMember = activeDataset?.members.find((m) => m.uid === authUid);
+  const readScopes = resolveSchoolReadScopes({
+    isPlatformOwner: isVerifiedOwnerEmail,
+    member: currentActorMember,
+  });
+  const canViewDraftTimetables = readScopes.canViewAllTimetables;
+  const canViewInvitations = readScopes.canViewInvitations;
   useEffect(() => {
-    if (viewMode !== 'school' || !activeEnv || !activeSchoolId || !firebaseUser) {
+    if (viewMode !== 'school' || !activeEnv || !activeSchoolId || !authUid) {
       return;
     }
-    const currentUid = firebaseUser.uid;
-    const ownerViewing =
-      Boolean(firebaseUser.emailVerified) &&
-      firebaseUser.email?.toLowerCase() === PLATFORM_OWNER_EMAIL.toLowerCase();
+    const ownerViewing = isVerifiedOwnerEmail;
 
     const unsub = subscribeToSchoolDataset(activeEnv, activeSchoolId, {
       canViewDraftTimetables,
-      onPatch: (patch) => {
+      canViewInvitations,
+      onPatch: (patch, meta) => {
         setActiveDataset((prev) => {
           if (!prev || prev.school.id !== activeSchoolId) return prev;
-          return { ...prev, ...patch };
+          const safePatch: Partial<SchoolDataset> = {};
+          for (const [key, value] of Object.entries(patch) as Array<
+            [keyof SchoolDataset, SchoolDataset[keyof SchoolDataset]]
+          >) {
+            if (Array.isArray(value)) {
+              const existingVal = prev[key];
+              const existingCount = Array.isArray(existingVal) ? existingVal.length : 0;
+              if (
+                !shouldApplySnapshotPatch({
+                  fromCache: meta.fromCache,
+                  incomingCount: value.length,
+                  existingCount,
+                })
+              ) {
+                continue;
+              }
+            }
+            (safePatch as Record<string, unknown>)[key] = value;
+          }
+          if (Object.keys(safePatch).length === 0) return prev;
+          return { ...prev, ...safePatch };
         });
 
-        // Immediate school suspension enforcement for non-owner users
-        if (!ownerViewing && patch.school && patch.school.status !== 'Active') {
+        // Immediate school suspension enforcement for non-owner users (server-confirmed only)
+        if (!meta.fromCache && !ownerViewing && patch.school && patch.school.status !== 'Active') {
           setAuthError(
             'Your school workspace has been suspended. Contact the SmartReport System Owner.'
           );
@@ -428,9 +475,9 @@ function SmartReportApp() {
           return;
         }
 
-        // Immediate account suspension / revocation enforcement
-        if (!ownerViewing && patch.members) {
-          const liveSelf = patch.members.find((m) => m.uid === currentUid);
+        // Immediate account suspension / revocation enforcement (server-confirmed only)
+        if (!meta.fromCache && !ownerViewing && patch.members) {
+          const liveSelf = patch.members.find((m) => m.uid === authUid);
           if (liveSelf && liveSelf.status === 'Suspended') {
             setAuthError(
               liveSelf.isCommonStaff
@@ -455,12 +502,32 @@ function SmartReportApp() {
         }
       },
       onError: (err) => {
-        console.warn('Realtime sync listener warning:', err.message);
+        logSafeDiagnostic('realtime_sync', err);
+        const msg = err.message || '';
+        if (/permission[-_ ]denied|missing or insufficient permissions/i.test(msg)) {
+          setWorkspaceNotice({
+            message: 'Some live updates could not be synced right now. Tap Refresh to reload your authorized records.',
+            kind: 'error',
+          });
+        } else if (/resource[-_ ]exhausted|quota exceeded/i.test(msg)) {
+          setWorkspaceNotice({
+            message: toUserFriendlyMessage(err, 'general'),
+            kind: 'error',
+          });
+        }
       },
     });
 
     return () => unsub();
-  }, [viewMode, activeEnv, activeSchoolId, firebaseUser, canViewDraftTimetables]);
+  }, [
+    viewMode,
+    activeEnv,
+    activeSchoolId,
+    authUid,
+    isVerifiedOwnerEmail,
+    canViewDraftTimetables,
+    canViewInvitations,
+  ]);
 
   // --- Auth handlers (Central Role-Based Login) ---
   const handleGoogleSignIn = async () => {
@@ -623,18 +690,39 @@ function SmartReportApp() {
     activatingInviteRef.current = true;
     setAuthError('');
     try {
-      const cred = await createUserWithEmailAndPassword(
-        auth,
-        authEmail,
-        password
-      );
-      await updateProfile(cred.user, {
-        displayName: record.teacherName,
-      }).catch(() => undefined);
+      let user: User;
+      try {
+        const cred = await createUserWithEmailAndPassword(
+          auth,
+          authEmail,
+          password
+        );
+        user = cred.user;
+        await updateProfile(user, {
+          displayName: record.teacherName,
+        }).catch(() => undefined);
+      } catch (authErr) {
+        if (!isEmailAlreadyInUseError(authErr)) {
+          throw authErr;
+        }
+        // Safe recovery for an interrupted prior activation: prove ownership via
+        // the exact same email + password before resuming any school linkage.
+        try {
+          const existingCred = await signInWithEmailAndPassword(
+            auth,
+            authEmail,
+            password
+          );
+          user = existingCred.user;
+        } catch (signInErr) {
+          logSafeDiagnostic('invite_recovery_signin', signInErr);
+          return 'An account is already registered with this email address. Enter the same password you created earlier to complete activation, or contact your school Principal for help.';
+        }
+      }
 
       await redeemStaffInvitation({
         record,
-        uid: cred.user.uid,
+        uid: user.uid,
         authEmail,
         optionalDisplayEmail: optionalEmail.trim(),
         phone,
@@ -648,7 +736,7 @@ function SmartReportApp() {
       }
 
       const ds = await loadSchoolDataset(record.environment, record.schoolId, {
-        actorUid: cred.user.uid,
+        actorUid: user.uid,
         isPlatformOwner: false,
       });
       if (ds) {
@@ -667,6 +755,14 @@ function SmartReportApp() {
       if (raw === 'INVITATION_EXPIRED') return getInvitationStatusMessage('Expired');
       if (raw === 'INVITATION_NOT_FOUND') return getInvitationStatusMessage('NotFound');
       if (raw === 'INVITATION_INVALID') return getInvitationStatusMessage('Invalid');
+      if (raw === 'ACCOUNT_LINKED_OTHER_SCHOOL') {
+        await signOut(auth).catch(() => undefined);
+        return 'This account is already linked to another school and cannot be used for this invitation.';
+      }
+      if (raw === 'STAFF_ID_MISMATCH') {
+        await signOut(auth).catch(() => undefined);
+        return 'This account is already associated with a different Staff ID. Please contact your school Principal.';
+      }
       logSafeDiagnostic('invite_activation', err);
       return toUserFriendlyMessage(err, 'invite_activation');
     } finally {
@@ -730,6 +826,14 @@ function SmartReportApp() {
       if (raw === 'INVITATION_EXPIRED') return getInvitationStatusMessage('Expired');
       if (raw === 'INVITATION_NOT_FOUND') return getInvitationStatusMessage('NotFound');
       if (raw === 'INVITATION_INVALID') return getInvitationStatusMessage('Invalid');
+      if (raw === 'ACCOUNT_LINKED_OTHER_SCHOOL') {
+        await signOut(auth).catch(() => undefined);
+        return 'This Google account is already linked to another school and cannot be used for this invitation.';
+      }
+      if (raw === 'STAFF_ID_MISMATCH') {
+        await signOut(auth).catch(() => undefined);
+        return 'This account is already associated with a different Staff ID. Please contact your school Principal.';
+      }
       logSafeDiagnostic('invite_google_activation', err);
       return toUserFriendlyMessage(err, 'invite_activation');
     } finally {
@@ -743,7 +847,7 @@ function SmartReportApp() {
     setAccessDeniedMessage('');
     setSchoolSection('overview');
     setOwnerSection('overview');
-    setTestRoleView('platform_owner');
+    setTestRoleView('principal');
     setViewMode('auth');
     setAuthError('');
     navigateAppPath('/', true);
@@ -938,7 +1042,7 @@ function SmartReportApp() {
 
   const handleOpenSchool = async (
     school: School,
-    initialRole: 'platform_owner' | 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher' = 'platform_owner'
+    initialRole: 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher' = 'principal'
   ) => {
     setOpeningSchoolId(school.id);
     setAuthError('');
@@ -950,7 +1054,7 @@ function SmartReportApp() {
         setAuthError('Could not load the selected school workspace.');
         return;
       }
-      const nextRole = school.environment === 'testing' ? initialRole : 'platform_owner';
+      const nextRole = school.environment === 'testing' ? initialRole : 'principal';
       setTestRoleView(nextRole);
       setSchoolSection('overview');
       setAccessDeniedMessage('');
@@ -998,7 +1102,7 @@ function SmartReportApp() {
     persistOps?: Array<{ sub: string; doc: { id?: string; uid?: string } }>,
     schoolPatch?: Partial<School>,
     deleteOps?: Array<{ sub: string; id: string }>
-  ) => {
+  ): Promise<boolean> => {
     const previousDataset = activeDataset;
     const previousLiveSchools = liveSchools;
     const previousTestingSchools = testingSchools;
@@ -1064,13 +1168,133 @@ function SmartReportApp() {
             )
           );
         }
+        return true;
       } catch (err) {
-        // Roll back optimistic state if Firestore write fails so UI never fakes persistence
+        logSafeDiagnostic('dataset_mutation', err);
         if (previousDataset) setActiveDataset(previousDataset);
         setLiveSchools(previousLiveSchools);
         setTestingSchools(previousTestingSchools);
-        throw err;
+        setWorkspaceNotice({
+          message: toUserFriendlyMessage(err, 'general'),
+          kind: 'error',
+        });
+        return false;
       }
+    }
+    return true;
+  };
+
+  const handleRefreshOwnerConsole = async () => {
+    const check = canStartManualRefresh({
+      isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      isRefreshing: refreshingRef.current,
+    });
+    if (!check.allowed) {
+      if (check.reason) {
+        setWorkspaceNotice({ message: check.reason, kind: 'error' });
+      }
+      return;
+    }
+    const user = auth.currentUser;
+    if (!user) return;
+    refreshingRef.current = true;
+    setIsRefreshing(true);
+    try {
+      await user.reload().catch(() => undefined);
+      await loadOwnerConsoleData(user);
+      setWorkspaceNotice({
+        message: 'Platform data refreshed.',
+        kind: 'success',
+      });
+    } catch (err) {
+      logSafeDiagnostic('owner_refresh', err);
+      setWorkspaceNotice({
+        message: 'Unable to refresh right now. Showing your last loaded records.',
+        kind: 'error',
+      });
+    } finally {
+      refreshingRef.current = false;
+      setIsRefreshing(false);
+    }
+  };
+
+  const handleRefreshSchoolWorkspace = async () => {
+    const check = canStartManualRefresh({
+      isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+      isRefreshing: refreshingRef.current,
+    });
+    if (!check.allowed) {
+      if (check.reason) {
+        setWorkspaceNotice({ message: check.reason, kind: 'error' });
+      }
+      return;
+    }
+    if (!activeDataset) return;
+    const user = auth.currentUser;
+    if (!user) return;
+    refreshingRef.current = true;
+    setIsRefreshing(true);
+    try {
+      await user.reload().catch(() => undefined);
+      const ownerViewing =
+        Boolean(user.emailVerified) &&
+        user.email?.toLowerCase() === PLATFORM_OWNER_EMAIL.toLowerCase();
+      const [settings, ds] = await Promise.all([
+        fetchPlatformSettings(),
+        loadSchoolDataset(
+          activeDataset.school.environment,
+          activeDataset.school.id,
+          { actorUid: user.uid, isPlatformOwner: ownerViewing }
+        ),
+      ]);
+      setPlatformSettings(settings);
+      if (!ds) {
+        setWorkspaceNotice({
+          message: 'This school workspace could not be found. Please contact your System Owner.',
+          kind: 'error',
+        });
+        return;
+      }
+      if (!ownerViewing && ds.school.status !== 'Active') {
+        setAuthError(
+          'Your school workspace has been suspended. Contact the SmartReport System Owner.'
+        );
+        setActiveDataset(null);
+        setViewMode('auth');
+        navigateAppPath('/', true);
+        await signOut(auth).catch(() => undefined);
+        return;
+      }
+      if (!ownerViewing) {
+        const liveSelf = ds.members.find((m) => m.uid === user.uid);
+        if (liveSelf && liveSelf.status === 'Suspended') {
+          setAuthError(
+            liveSelf.isCommonStaff
+              ? 'This temporary Common Staff account has been revoked.'
+              : 'Your account has been suspended by your school Principal.'
+          );
+          setActiveDataset(null);
+          setViewMode('auth');
+          navigateAppPath('/', true);
+          await signOut(auth).catch(() => undefined);
+          return;
+        }
+      }
+      setActiveDataset(ds);
+      setLinkedSchool(ds.school);
+      setWorkspaceNotice({
+        message: 'Records refreshed.',
+        kind: 'success',
+      });
+    } catch (err) {
+      logSafeDiagnostic('school_refresh', err);
+      setWorkspaceNotice({
+        message: 'Unable to refresh right now. Showing your last loaded records.',
+        kind: 'error',
+      });
+    } finally {
+      refreshingRef.current = false;
+      setIsRefreshing(false);
     }
   };
 
@@ -1091,7 +1315,18 @@ function SmartReportApp() {
 
   if (viewMode === 'owner') {
     return (
-      <PlatformOwnerView
+      <>
+        {workspaceNotice && (
+          <div className="no-print fixed top-16 right-4 z-50 w-full max-w-sm shadow-lg rounded-lg">
+            <ActionNotice
+              message={workspaceNotice.message}
+              kind={workspaceNotice.kind}
+              duration={workspaceNotice.kind === 'error' ? '6s' : '4s'}
+              onDismiss={() => setWorkspaceNotice(null)}
+            />
+          </div>
+        )}
+        <PlatformOwnerView
         ownerName={firebaseUser?.displayName ?? 'System Owner'}
         ownerEmail={firebaseUser?.email ?? PLATFORM_OWNER_EMAIL}
         settings={platformSettings}
@@ -1231,8 +1466,11 @@ function SmartReportApp() {
             patch.displayName
           );
         }}
+        onRefresh={handleRefreshOwnerConsole}
+        isRefreshing={isRefreshing}
         onSignOut={handleSignOut}
       />
+      </>
     );
   }
 
@@ -1257,8 +1495,7 @@ function SmartReportApp() {
 
     const isTestingSandboxOwner =
       isVerifiedOwner && activeDataset.school.environment === 'testing';
-    const isImpersonatingTestRole =
-      isTestingSandboxOwner && testRoleView !== 'platform_owner';
+    const isImpersonatingTestRole = isTestingSandboxOwner;
 
     const impersonatedMember: SchoolMember | undefined = (() => {
       if (!isImpersonatingTestRole) return undefined;
@@ -1266,13 +1503,13 @@ function SmartReportApp() {
         activeDataset.members.find((m) =>
           m.roleTemplates.includes(testRoleView)
         ) ?? null;
-      const fallbackRoleTitles: Record<Exclude<typeof testRoleView, 'platform_owner'>, string> = {
+      const fallbackRoleTitles: Record<typeof testRoleView, string> = {
         principal: 'Principal',
         exam_officer: 'Exam Officer',
         class_master: 'Class Master',
         subject_teacher: 'Subject Teacher',
       };
-      const defaultName: Record<Exclude<typeof testRoleView, 'platform_owner'>, string> = {
+      const defaultName: Record<typeof testRoleView, string> = {
         principal: 'Alh. Isyaku Ibrahim Tofa',
         exam_officer: 'Mal. Sadiq Abdullahi',
         class_master: 'Mal. Musa Garba',
@@ -1340,7 +1577,7 @@ function SmartReportApp() {
             ? resolveStaffDisplayRole(matchedMember)
             : 'Principal',
           roleTemplates: [...safeTemplates],
-          permissions: ALL_PERMISSIONS.map((p) => p.key),
+          permissions: mergeRoleTemplatesPermissions([...safeTemplates]),
         }
       : matchedMember ?? activeDataset.members[0];
 
@@ -1454,7 +1691,18 @@ function SmartReportApp() {
     }
 
     return (
-      <SchoolWorkspace
+      <>
+        {workspaceNotice && (
+          <div className="no-print fixed top-16 right-4 z-50 w-full max-w-sm shadow-lg rounded-lg">
+            <ActionNotice
+              message={workspaceNotice.message}
+              kind={workspaceNotice.kind}
+              duration={workspaceNotice.kind === 'error' ? '6s' : '4s'}
+              onDismiss={() => setWorkspaceNotice(null)}
+            />
+          </div>
+        )}
+        <SchoolWorkspace
         dataset={activeDataset}
         currentMember={currentMember}
         platformSettings={platformSettings}
@@ -1490,7 +1738,7 @@ function SmartReportApp() {
         }
         onMutateDataset={handleMutateDataset}
         onBackToOwner={async () => {
-          setTestRoleView('platform_owner');
+          setTestRoleView('principal');
           setViewMode('owner');
           navigateAppPath(buildOwnerPath(ownerSection));
           if (isVerifiedOwner) {
@@ -1504,8 +1752,11 @@ function SmartReportApp() {
             setRegistrationRequests(reqs);
           }
         }}
+        onRefresh={handleRefreshSchoolWorkspace}
+        isRefreshing={isRefreshing}
         onSignOut={handleSignOut}
       />
+      </>
     );
   }
 

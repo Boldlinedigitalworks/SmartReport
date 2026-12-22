@@ -93,7 +93,7 @@ export function MyProfilePanel(props: {
       });
       setMsg('Profile updated successfully.');
     } catch (error) {
-      setErr(error instanceof Error ? error.message : 'Unable to update profile.');
+      setErr(toUserFriendlyMessage(error, 'general'));
     } finally {
       setSaving(false);
     }

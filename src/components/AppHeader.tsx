@@ -3,6 +3,7 @@ import {
   Bell,
   LogOut,
   Menu,
+  RefreshCw,
   ShieldCheck,
   UserCircle2,
 } from 'lucide-react';
@@ -21,6 +22,8 @@ interface AppHeaderProps {
   onOpenMobileMenu?: () => void;
   onNotificationsClick?: () => void;
   onProfileClick?: () => void;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
   onSignOut: () => void;
   rightExtra?: React.ReactNode;
   badgeText?: string;
@@ -39,6 +42,8 @@ export function AppHeader({
   onOpenMobileMenu,
   onNotificationsClick,
   onProfileClick,
+  onRefresh,
+  isRefreshing = false,
   onSignOut,
   rightExtra,
   badgeText,
@@ -101,6 +106,23 @@ export function AppHeader({
 
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {rightExtra}
+
+        {onRefresh && (
+          <button
+            type="button"
+            onClick={onRefresh}
+            disabled={isRefreshing}
+            className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-60 disabled:cursor-not-allowed transition-colors shrink-0"
+            title="Refresh"
+            aria-label="Refresh"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin text-blue-900' : ''}`}
+              aria-hidden="true"
+            />
+            <span>Refresh</span>
+          </button>
+        )}
 
         {showNotifications && onNotificationsClick && (
           <button

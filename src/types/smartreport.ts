@@ -144,6 +144,7 @@ export interface SchoolMember {
   isCommonStaff?: boolean;
   passwordSetupRequired?: boolean;
   passwordSetupCompletedAt?: string;
+  inviteTokenHash?: string;
   revokedAt?: string;
   revokedReason?: string;
   createdAt: string;

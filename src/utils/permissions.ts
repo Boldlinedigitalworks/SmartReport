@@ -3,6 +3,7 @@ import type {
   RoleTemplate,
   SchoolMember,
   SchoolPermission,
+  TeacherInvitation,
 } from '../types/smartreport';
 
 export type SelectableSchoolRole = Exclude<RoleTemplate, 'platform_owner' | 'school_admin'>;
@@ -299,6 +300,7 @@ export function buildRoleOrderedMenu(
     }
     push('approvals', 'Results & Approvals');
     push('report_cards', 'Report Cards');
+    push('student_history', 'Student Academic History');
     push('corrections', 'Corrections');
     if (hasExamOfficer) {
       push('reports_analytics', 'Reports & Analytics');
@@ -332,7 +334,7 @@ export function buildRoleOrderedMenu(
     }
     push('corrections', 'Corrections');
     push('report_cards', 'Report Cards');
-    if (hasClassMaster) {
+    if (hasClassMaster || hasSubjectTeacher) {
       push('student_history', 'Student Academic History');
     }
     push('reports_analytics', 'Reports & Analytics');
@@ -618,3 +620,78 @@ export function applyRolePresetToMember(
 ): SchoolMember {
   return applyCustomRoleTemplatesToMember(member, ROLE_PRESET_TEMPLATES[preset], nowIso);
 }
+
+/**
+ * Finds the active staff member currently holding the Exam Officer role
+ * (alone or combined with Class Master and/or Subject Teacher).
+ */
+export function getActiveExamOfficer(
+  members: Pick<SchoolMember, 'uid' | 'displayName' | 'staffId' | 'roleTemplates' | 'status'>[],
+  excludeUid?: string
+): Pick<SchoolMember, 'uid' | 'displayName' | 'staffId' | 'roleTemplates' | 'status'> | undefined {
+  return members.find(
+    (m) =>
+      m.uid !== excludeUid &&
+      m.status !== 'Suspended' &&
+      (m.roleTemplates ?? []).includes('exam_officer')
+  );
+}
+
+/**
+ * Finds a pending invitation that already reserves the single Exam Officer role in a school.
+ */
+export function getPendingExamOfficerInvite(
+  invitations:
+    | Pick<TeacherInvitation, 'id' | 'teacherName' | 'staffId' | 'roleTemplates' | 'status'>[]
+    | undefined,
+  excludeInviteId?: string
+):
+  | Pick<TeacherInvitation, 'id' | 'teacherName' | 'staffId' | 'roleTemplates' | 'status'>
+  | undefined {
+  if (!invitations) return undefined;
+  return invitations.find(
+    (inv) =>
+      inv.id !== excludeInviteId &&
+      inv.status === 'Pending' &&
+      (inv.roleTemplates ?? []).includes('exam_officer')
+  );
+}
+
+/**
+ * Enforces the school rule that ONLY ONE Exam Officer may exist at any time,
+ * whether assigned alone or combined with Subject Teacher and/or Class Master.
+ */
+export function validateExamOfficerAssignment(params: {
+  members: Pick<SchoolMember, 'uid' | 'displayName' | 'staffId' | 'roleTemplates' | 'status'>[];
+  invitations?: Pick<
+    TeacherInvitation,
+    'id' | 'teacherName' | 'staffId' | 'roleTemplates' | 'status'
+  >[];
+  targetUid?: string;
+  targetInviteId?: string;
+  nextRoleTemplates: RoleTemplate[];
+}): { allowed: boolean; holderName?: string; holderStaffId?: string; reason?: string } {
+  if (!params.nextRoleTemplates.includes('exam_officer')) {
+    return { allowed: true };
+  }
+  const activeHolder = getActiveExamOfficer(params.members, params.targetUid);
+  if (activeHolder) {
+    return {
+      allowed: false,
+      holderName: activeHolder.displayName,
+      holderStaffId: activeHolder.staffId,
+      reason: `${activeHolder.displayName} (${activeHolder.staffId}) already holds the Exam Officer role in this school. Only one Exam Officer is permitted — remove or change their Exam Officer role before assigning another.`,
+    };
+  }
+  const pendingHolder = getPendingExamOfficerInvite(params.invitations, params.targetInviteId);
+  if (pendingHolder) {
+    return {
+      allowed: false,
+      holderName: pendingHolder.teacherName,
+      holderStaffId: pendingHolder.staffId,
+      reason: `A pending invitation for ${pendingHolder.teacherName} (${pendingHolder.staffId}) already reserves the Exam Officer role. Revoke that invitation before assigning another Exam Officer.`,
+    };
+  }
+  return { allowed: true };
+}
+

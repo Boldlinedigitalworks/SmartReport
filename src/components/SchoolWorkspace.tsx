@@ -59,6 +59,7 @@ import {
   resolvePrimaryRoleTemplate,
   resolveStaffDisplayRole,
   type SchoolNavSectionId,
+  validateExamOfficerAssignment,
 } from '../utils/permissions';
 import {
   buildClassResultSummaries,
@@ -91,6 +92,7 @@ import {
   ReportCardsAndHistoryPanel,
   ScoreEntryPanel,
 } from './school/AssessmentsAndResultsPanel';
+import { MySubmissionsPanel } from './school/MySubmissionsPanel';
 import { SchoolAuditLogsPanel } from './school/TeacherActivityAndAuditPanel';
 import {
   ExamSchedulePanel,
@@ -149,23 +151,27 @@ export function SchoolWorkspace({
   onSwitchTestRole,
   onMutateDataset,
   onBackToOwner,
+  onRefresh,
+  isRefreshing,
   onSignOut,
 }: {
   dataset: SchoolDataset;
   currentMember: SchoolMember;
   platformSettings: PlatformSettings;
   canReturnToOwner: boolean;
-  activeTestRole?: 'platform_owner' | 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher';
+  activeTestRole?: 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher';
   activeSection?: SchoolNavSectionId;
   onNavigateSection?: (sec: SchoolNavSectionId) => void;
-  onSwitchTestRole?: (role: 'platform_owner' | 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher') => void;
+  onSwitchTestRole?: (role: 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher') => void;
   onMutateDataset: (
     next: SchoolDataset,
     persistOps?: Array<{ sub: string; doc: { id?: string; uid?: string } }>,
     schoolPatch?: Partial<SchoolType>,
     deleteOps?: Array<{ sub: string; id: string }>
-  ) => void;
+  ) => Promise<boolean> | void;
   onBackToOwner?: () => void;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
   onSignOut: () => void;
 }) {
   const [localSection, setLocalSection] = useState<SchoolNavSectionId>('overview');
@@ -176,6 +182,7 @@ export function SchoolWorkspace({
   };
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [historyStudentId, setHistoryStudentId] = useState<string>('all');
+  const [entryTarget, setEntryTarget] = useState<{ classId?: string; subjectId?: string; seq: number }>({ seq: 0 });
 
   const perms = currentMember.permissions;
   const canPrintDownload = hasPermission(perms, 'print_download_report_cards');
@@ -220,13 +227,13 @@ export function SchoolWorkspace({
     [dataset.notifications, currentMember, canReturnToOwner, activeTestRole]
   );
 
-  // Exact role-ordered navigation menu (supports multi-responsibility accounts)
+  // Exact role-ordered navigation menu (identical in Live and Test; never injects System Owner overrides)
   const navItems = useMemo(() => {
-    return buildRoleOrderedMenu(currentMember.roleTemplates, perms, canReturnToOwner).map((item) => ({
+    return buildRoleOrderedMenu(currentMember.roleTemplates, perms, false).map((item) => ({
       ...item,
       badgeCount: item.id === 'notifications' && unreadNotifications > 0 ? unreadNotifications : undefined,
     }));
-  }, [currentMember.roleTemplates, perms, canReturnToOwner, unreadNotifications]);
+  }, [currentMember.roleTemplates, perms, unreadNotifications]);
 
   // Reset to Dashboard when switching test roles if active section is unavailable
   useEffect(() => {
@@ -1420,8 +1427,6 @@ export function SchoolWorkspace({
   const isPrincipalOrOwnerRole =
     currentMember.roleTemplates.includes('principal') ||
     currentMember.roleTemplates.includes('school_admin') ||
-    (canReturnToOwner && !activeTestRole) ||
-    activeTestRole === 'platform_owner' ||
     activeTestRole === 'principal';
 
   const isClassMasterRole =
@@ -1452,8 +1457,6 @@ export function SchoolWorkspace({
 
   const classMasterScopedIds = currentMember.roleTemplates.includes('principal') ||
     currentMember.roleTemplates.includes('exam_officer') ||
-    (canReturnToOwner && !activeTestRole) ||
-    activeTestRole === 'platform_owner' ||
     activeTestRole === 'principal' ||
     activeTestRole === 'exam_officer'
       ? undefined
@@ -1462,8 +1465,6 @@ export function SchoolWorkspace({
   const studentScopedClassIds =
     currentMember.roleTemplates.includes('principal') ||
     currentMember.roleTemplates.includes('exam_officer') ||
-    (canReturnToOwner && !activeTestRole) ||
-    activeTestRole === 'platform_owner' ||
     activeTestRole === 'principal' ||
     activeTestRole === 'exam_officer'
       ? undefined
@@ -1471,13 +1472,11 @@ export function SchoolWorkspace({
       ? currentMember.classMasterClassIds
       : Array.from(new Set(activeTeacherAssignments.map((a) => a.classId)));
 
+  // STRICT SEPARATION OF DUTIES: Only Class Masters (or staff with explicit manage_students permission)
+  // may register/import/edit students, scoped strictly to their assigned class(es).
   const studentManageableClassIds =
-    (canReturnToOwner && !activeTestRole) ||
-    activeTestRole === 'platform_owner' ||
-    activeTestRole === 'principal'
-      ? undefined
-      : currentMember.roleTemplates.includes('class_master') ||
-        hasPermission(perms, 'manage_students')
+    currentMember.roleTemplates.includes('class_master') ||
+    hasPermission(perms, 'manage_students')
       ? Array.from(
           new Set([
             ...(currentMember.classMasterClassIds ?? []),
@@ -1600,6 +1599,8 @@ export function SchoolWorkspace({
           onOpenMobileMenu={() => setMobileNavOpen(true)}
           onNotificationsClick={() => setSection('notifications')}
           onProfileClick={() => setSection('profile')}
+          onRefresh={onRefresh}
+          isRefreshing={isRefreshing}
           onSignOut={onSignOut}
         />
 
@@ -1609,17 +1610,16 @@ export function SchoolWorkspace({
             <div className="no-print p-3.5 rounded-lg border border-amber-300 bg-amber-50 flex flex-wrap items-center justify-between gap-3">
               <div className="text-xs text-amber-950">
                 <strong className="uppercase tracking-wide">Test Environment Role Switcher:</strong>{' '}
-                Preview exact menus and permissions for all 5 official roles.
+                Preview exact menus and permissions for each school role.
               </div>
               <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Switch test environment role">
                 {([
-                  ['platform_owner', 'System Owner'],
                   ['principal', 'Principal'],
                   ['exam_officer', 'Exam Officer'],
                   ['class_master', 'Class Master'],
                   ['subject_teacher', 'Subject Teacher'],
                 ] as const).map(([roleKey, roleLabel]) => {
-                  const active = (activeTestRole ?? 'platform_owner') === roleKey;
+                  const active = (activeTestRole ?? 'principal') === roleKey;
                   return (
                     <button
                       key={roleKey}
@@ -2039,7 +2039,17 @@ export function SchoolWorkspace({
                     }
                   : undefined
               }
-              onCreateInvite={(inv: TeacherInvitation) => {
+              onCreateInvite={async (inv: TeacherInvitation): Promise<boolean> => {
+                const eoCheck = validateExamOfficerAssignment({
+                  members: dataset.members,
+                  invitations: dataset.invitations,
+                  targetInviteId: inv.id,
+                  nextRoleTemplates: inv.roleTemplates ?? [],
+                });
+                if (!eoCheck.allowed) {
+                  console.warn('[SmartReport] Blocked duplicate Exam Officer invitation:', eoCheck.reason);
+                  return false;
+                }
                 const aud = makeAudit('Created Staff Invitation', 'invitation', inv.id, `${inv.teacherName} (${inv.staffId})`);
                 const ntf = makeNotification(
                   inv.isPrincipalTakeover ? 'Approved Principal Invitation Issued' : 'Staff Invitation Issued',
@@ -2048,7 +2058,7 @@ export function SchoolWorkspace({
                   ['principal'],
                   'teachers'
                 );
-                onMutateDataset(
+                const saved = await onMutateDataset(
                   {
                     ...dataset,
                     invitations: [inv, ...dataset.invitations],
@@ -2061,12 +2071,17 @@ export function SchoolWorkspace({
                     { sub: 'audit_logs', doc: aud },
                   ]
                 );
-                // Publish hashed lookup record for end-to-end QR / Activation Code redemption
-                void publishPublicInvitation({
-                  invitation: inv,
-                  school: dataset.school,
-                  roleTemplates: inv.roleTemplates ?? ['subject_teacher'],
-                }).catch(() => {});
+                if (saved === false) return false;
+                try {
+                  await publishPublicInvitation({
+                    invitation: inv,
+                    school: dataset.school,
+                    roleTemplates: inv.roleTemplates ?? ['subject_teacher'],
+                  });
+                  return true;
+                } catch {
+                  return false;
+                }
               }}
               onRevokeInvite={(inviteId) => {
                 const updated = dataset.invitations.map((i) =>
@@ -2083,6 +2098,18 @@ export function SchoolWorkspace({
               onUpdateMember={(member, subjectPairs) => {
                 const prev = dataset.members.find((m) => m.uid === member.uid);
                 const now = new Date().toISOString();
+                if (member.status !== 'Suspended') {
+                  const eoCheck = validateExamOfficerAssignment({
+                    members: dataset.members,
+                    invitations: dataset.invitations,
+                    targetUid: member.uid,
+                    nextRoleTemplates: member.roleTemplates ?? [],
+                  });
+                  if (!eoCheck.allowed) {
+                    console.warn('[SmartReport] Blocked duplicate Exam Officer assignment:', eoCheck.reason);
+                    return;
+                  }
+                }
                 const uniqueClassMasterIds = Array.from(new Set(member.classMasterClassIds ?? []));
                 if (uniqueClassMasterIds.length > 1) {
                   console.warn('[SmartReport] Blocked assigning multiple Class Master classes to one teacher.');
@@ -2277,6 +2304,7 @@ export function SchoolWorkspace({
               manageableClassIds={studentManageableClassIds}
               maintenance={platformSettings.maintenanceModules.student_management}
               onSaveStudent={(stu: Student) => {
+                if (!hasPermission(perms, 'manage_students')) return;
                 const aud = makeAudit('Saved Student Record', 'student', stu.studentNumber, stu.fullName);
                 onMutateDataset(
                   { ...dataset, students: upsertById(dataset.students, stu), auditLogs: [aud, ...dataset.auditLogs] },
@@ -2284,6 +2312,7 @@ export function SchoolWorkspace({
                 );
               }}
               onBulkSaveStudents={(newStudents: Student[]) => {
+                if (!hasPermission(perms, 'manage_students')) return;
                 const aud = makeAudit(
                   'Bulk Imported Students',
                   'students',
@@ -2362,10 +2391,7 @@ export function SchoolWorkspace({
           {/* TIMETABLE MANAGEMENT (Principal manage, others strictly read-only) */}
           {section === 'timetable' && (() => {
             const isTestingPrincipal = activeTestRole === 'principal';
-            const isOwnerOversightOnly =
-              ((canReturnToOwner && !activeTestRole) || activeTestRole === 'platform_owner') &&
-              !currentMember.roleTemplates.includes('principal') &&
-              !isTestingPrincipal;
+            const isOwnerOversightOnly = false;
             const isPrincipalManager =
               isTestingPrincipal ||
               (!isOwnerOversightOnly &&
@@ -2431,16 +2457,31 @@ export function SchoolWorkspace({
             <MonitoringPanel dataset={dataset} scopedClassIds={classMasterScopedIds} />
           )}
 
-          {/* CA & EXAM ENTRY / MY SUBMISSIONS */}
-          {(section === 'assessments' || section === 'my_submissions') && (
+          {/* CA & EXAM ENTRY */}
+          {section === 'assessments' && (
             <ScoreEntryPanel
+              key={entryTarget.seq}
               dataset={dataset}
               actor={currentMember}
               canEnterCa={hasPermission(perms, 'enter_ca')}
               canEnterExam={hasPermission(perms, 'enter_exam')}
               canSubmit={hasPermission(perms, 'submit_assessments')}
               maintenance={platformSettings.maintenanceModules.assessment_entry}
+              initialClassId={entryTarget.classId}
+              initialSubjectId={entryTarget.subjectId}
               onSaveAssessments={handleSaveAssessments}
+            />
+          )}
+
+          {/* MY RESULT SUBMISSIONS (Read-only submitted history records) */}
+          {section === 'my_submissions' && (
+            <MySubmissionsPanel
+              dataset={dataset}
+              actor={currentMember}
+              onOpenInEntry={(classId, subjectId) => {
+                setEntryTarget((prev) => ({ classId, subjectId, seq: prev.seq + 1 }));
+                setSection('assessments');
+              }}
             />
           )}
 

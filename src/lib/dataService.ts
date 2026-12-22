@@ -62,6 +62,8 @@ import {
 } from '../utils/defaults';
 import { ROLE_TEMPLATE_PERMISSIONS } from '../utils/permissions';
 import { buildTargetedNotification } from '../utils/notifications';
+import { resolveActivationRecoveryAction } from '../utils/activationRecovery';
+import { resolveSchoolReadScopes, shouldTreatMissingDocAsDeleted } from '../utils/syncState';
 import { makeUniqueId, sha256Hex } from '../utils/security';
 
 const SCHOOL_PAGE_LIMIT = 150;
@@ -281,17 +283,20 @@ export async function publishPublicInvitation(params: {
   };
   const path = `staff_invitations/${invitation.tokenHash}`;
   try {
-    await setDoc(doc(db, 'staff_invitations', invitation.tokenHash), record);
+    await setDoc(doc(db, 'staff_invitations', invitation.tokenHash), stripUndefined(record));
     if (invitation.activationCodeHash) {
-      await setDoc(doc(db, 'activation_codes', invitation.activationCodeHash), {
-        codeHash: invitation.activationCodeHash,
-        tokenHash: invitation.tokenHash,
-        schoolId: school.id,
-        environment: school.environment,
-        status: invitation.status,
-        expiresAt: invitation.expiresAt,
-        createdAt: invitation.createdAt,
-      });
+      await setDoc(
+        doc(db, 'activation_codes', invitation.activationCodeHash),
+        stripUndefined({
+          codeHash: invitation.activationCodeHash,
+          tokenHash: invitation.tokenHash,
+          schoolId: school.id,
+          environment: school.environment,
+          status: invitation.status,
+          expiresAt: invitation.expiresAt,
+          createdAt: invitation.createdAt,
+        })
+      );
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -360,26 +365,63 @@ export async function redeemStaffInvitation(params: {
   const now = new Date().toISOString();
   const root = schoolRootPath(record.environment, record.schoolId);
 
-  // Re-verify live invitation status immediately prior to redemption (strict single-use)
-  const latestInvSnap = await getDoc(doc(db, 'staff_invitations', record.tokenHash));
+  // Re-verify live invitation & existing account state before writing anything.
+  const [latestInvSnap, existingLinkSnap, existingMemberSnap] = await Promise.all([
+    getDoc(doc(db, 'staff_invitations', record.tokenHash)),
+    getDoc(doc(db, 'user_school_links', uid)).catch(() => null),
+    getDoc(doc(db, `${root}/members`, uid)).catch(() => null),
+  ]);
+
   if (!latestInvSnap.exists()) {
     throw new Error('INVITATION_NOT_FOUND');
   }
   const latestInv = latestInvSnap.data() as StaffInvitationPublicRecord;
-  if (latestInv.status === 'Used') {
+  const existingUserLink =
+    existingLinkSnap && existingLinkSnap.exists()
+      ? (existingLinkSnap.data() as { schoolId: string; environment: PlatformEnvironment })
+      : null;
+  const existingMember =
+    existingMemberSnap && existingMemberSnap.exists()
+      ? (existingMemberSnap.data() as SchoolMember)
+      : null;
+
+  const action = resolveActivationRecoveryAction({
+    uid,
+    invitation: latestInv,
+    existingUserLink,
+    existingMember,
+  });
+
+  if (action === 'blocked_other_school') {
+    throw new Error('ACCOUNT_LINKED_OTHER_SCHOOL');
+  }
+  if (action === 'blocked_used_by_other') {
     throw new Error('INVITATION_USED');
   }
+  if (action === 'blocked_staff_id_mismatch') {
+    throw new Error('STAFF_ID_MISMATCH');
+  }
+
+  // If this exact user already completed activation with this invitation, return their member cleanly.
+  if (action === 'already_active' && existingMember) {
+    return existingMember;
+  }
+
   if (latestInv.status === 'Revoked') {
     throw new Error('INVITATION_REVOKED');
   }
-  if (latestInv.status !== 'Pending') {
-    throw new Error('INVITATION_INVALID');
+  if (latestInv.status !== 'Pending' && !(latestInv.status === 'Used' && latestInv.usedByUid === uid)) {
+    throw new Error(latestInv.status === 'Used' ? 'INVITATION_USED' : 'INVITATION_INVALID');
   }
-  if (new Date(latestInv.expiresAt).getTime() < Date.now()) {
+  if (latestInv.status === 'Pending' && new Date(latestInv.expiresAt).getTime() < Date.now()) {
     throw new Error('INVITATION_EXPIRED');
   }
 
-  const member: SchoolMember = {
+  const normalizedStaffId = latestInv.staffId.trim().toLowerCase();
+  const normalizedAuthEmail = authEmail.trim().toLowerCase();
+  const staffIdHash = normalizedStaffId ? await sha256Hex(normalizedStaffId) : '';
+
+  const member: SchoolMember = existingMember ?? {
     uid,
     schoolId: latestInv.schoolId,
     displayName: latestInv.teacherName,
@@ -395,21 +437,28 @@ export async function redeemStaffInvitation(params: {
     classMasterClassIds: latestInv.classMasterClassIds,
     status: 'Active',
     activationMethod,
-    isApprovedPrincipal: Boolean(latestInv.isPrincipalTakeover || latestInv.roleTemplates.includes('principal')),
+    isApprovedPrincipal: Boolean(
+      latestInv.isPrincipalTakeover || latestInv.roleTemplates.includes('principal')
+    ),
     isInitialRegistrant: false,
     isCommonStaff: false,
     passwordSetupRequired,
     ...(passwordSetupRequired ? {} : { passwordSetupCompletedAt: now }),
+    inviteTokenHash: latestInv.tokenHash,
     createdAt: now,
     updatedAt: now,
   };
 
   try {
-    // 1. Create active member record using verified invitation pointer
-    await setDoc(doc(db, `${root}/members`, uid), stripUndefined(member));
+    // Commit core identity & invitation consumption atomically so an interruption
+    // can NEVER leave a half-activated member record without Staff ID login indexing.
+    const batch = writeBatch(db);
 
-    // 2. Link authenticated user to school
-    await setDoc(doc(db, 'user_school_links', uid), {
+    if (action === 'complete_fresh') {
+      batch.set(doc(db, `${root}/members`, uid), stripUndefined(member));
+    }
+
+    batch.set(doc(db, 'user_school_links', uid), {
       uid,
       schoolId: latestInv.schoolId,
       environment: latestInv.environment,
@@ -417,34 +466,44 @@ export async function redeemStaffInvitation(params: {
       updatedAt: now,
     });
 
-    // 3. Index Staff ID -> auth email for central Staff ID login
-    await upsertStaffIdIndex({
-      staffId: latestInv.staffId,
-      authEmail,
-      schoolId: latestInv.schoolId,
-      environment: latestInv.environment,
-      uid,
-    });
-
-    // 4. Permanently mark public & school invitations Used
-    await updateDoc(doc(db, 'staff_invitations', latestInv.tokenHash), {
-      status: 'Used',
-      usedAt: now,
-      usedByUid: uid,
-    });
-    if (latestInv.activationCodeHash) {
-      await updateDoc(doc(db, 'activation_codes', latestInv.activationCodeHash), {
-        status: 'Used',
+    if (staffIdHash && normalizedAuthEmail) {
+      batch.set(doc(db, 'staff_id_index', staffIdHash), {
+        staffIdHash,
+        authEmail: normalizedAuthEmail,
+        schoolId: latestInv.schoolId,
+        environment: latestInv.environment,
+        uid,
+        updatedAt: now,
       });
     }
-    await updateDoc(doc(db, `${root}/invitations`, latestInv.inviteId), {
-      status: 'Used',
-      usedAt: now,
-      usedByUid: uid,
-    }).catch(() => {});
 
-    // 5. Principal takeover: automatically revoke temporary Common Staff account(s)
-    if (latestInv.isPrincipalTakeover) {
+    if (latestInv.status === 'Pending') {
+      batch.update(doc(db, 'staff_invitations', latestInv.tokenHash), {
+        status: 'Used',
+        usedAt: now,
+        usedByUid: uid,
+      });
+      if (latestInv.activationCodeHash) {
+        batch.update(doc(db, 'activation_codes', latestInv.activationCodeHash), {
+          status: 'Used',
+        });
+      }
+    }
+
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, root);
+  }
+
+  // Post-commit non-blocking follow-ups (member is already atomically activated & indexed).
+  await updateDoc(doc(db, `${root}/invitations`, latestInv.inviteId), {
+    status: 'Used',
+    usedAt: now,
+    usedByUid: uid,
+  }).catch(() => undefined);
+
+  if (latestInv.isPrincipalTakeover) {
+    try {
       const membersSnap = await getDocs(query(collection(db, `${root}/members`), limit(100)));
       for (const mDoc of membersSnap.docs) {
         const m = mDoc.data() as SchoolMember;
@@ -470,45 +529,50 @@ export async function redeemStaffInvitation(params: {
             previousValue: m.roleLabel,
             newValue: 'Suspended (permissions cleared)',
             timestamp: now,
-          });
+          }).catch(() => undefined);
         }
       }
+    } catch {
+      // Follow-up revocation failure should not lock out the approved Principal.
     }
-
-    // 6. Audit log & Principal notification
-    const activationAudId = makeUniqueId('aud');
-    await setDoc(doc(db, `${root}/audit_logs`, activationAudId), {
-      id: activationAudId,
-      scope: 'school',
-      environment: latestInv.environment,
-      schoolId: latestInv.schoolId,
-      actorUid: uid,
-      actorName: member.displayName,
-      action: latestInv.isPrincipalTakeover ? 'Approved Principal Activated' : 'Staff Account Activated',
-      targetType: 'member',
-      targetId: uid,
-      newValue: `${member.staffId} (${member.roleLabel})`,
-      timestamp: now,
-    });
-
-    const activationNtf = buildTargetedNotification({
-      id: makeUniqueId('ntf'),
-      schoolId: latestInv.schoolId,
-      title: latestInv.isPrincipalTakeover ? 'Approved Principal Activated' : 'New Staff Account Activated',
-      message: `${member.displayName} (${member.staffId}) activated their ${member.roleLabel} account.`,
-      category: 'staff',
-      targetRoles: ['principal'],
-      targetSection: 'teachers',
-      recordType: 'member',
-      recordId: uid,
-      actorUid: uid,
-      actorName: member.displayName,
-      createdAt: now,
-    });
-    await setDoc(doc(db, `${root}/notifications`, activationNtf.id), activationNtf);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, root);
   }
+
+  const activationAudId = makeUniqueId('aud');
+  await setDoc(doc(db, `${root}/audit_logs`, activationAudId), {
+    id: activationAudId,
+    scope: 'school',
+    environment: latestInv.environment,
+    schoolId: latestInv.schoolId,
+    actorUid: uid,
+    actorName: member.displayName,
+    action: latestInv.isPrincipalTakeover
+      ? 'Approved Principal Activated'
+      : action === 'resume_partial_member'
+      ? 'Staff Account Activation Completed'
+      : 'Staff Account Activated',
+    targetType: 'member',
+    targetId: uid,
+    newValue: `${member.staffId} (${member.roleLabel})`,
+    timestamp: now,
+  }).catch(() => undefined);
+
+  const activationNtf = buildTargetedNotification({
+    id: makeUniqueId('ntf'),
+    schoolId: latestInv.schoolId,
+    title: latestInv.isPrincipalTakeover
+      ? 'Approved Principal Activated'
+      : 'New Staff Account Activated',
+    message: `${member.displayName} (${member.staffId}) activated their ${member.roleLabel} account.`,
+    category: 'staff',
+    targetRoles: ['principal'],
+    targetSection: 'teachers',
+    recordType: 'member',
+    recordId: uid,
+    actorUid: uid,
+    actorName: member.displayName,
+    createdAt: now,
+  });
+  await setDoc(doc(db, `${root}/notifications`, activationNtf.id), activationNtf).catch(() => undefined);
 
   return member;
 }
@@ -534,8 +598,18 @@ export async function loadSchoolDataset(
       return snap.docs.map((d) => d.data() as T);
     };
 
+    const members = await loadSub<SchoolMember>('members', 100);
+    const actorMember = options?.actorUid
+      ? members.find((m) => m.uid === options.actorUid)
+      : undefined;
+    const readScopes = resolveSchoolReadScopes({
+      isPlatformOwner: Boolean(options?.isPlatformOwner),
+      member: actorMember,
+    });
+    const canViewAllTimetables =
+      options?.canViewDraftTimetables ?? readScopes.canViewAllTimetables;
+
     const [
-      members,
       invitations,
       sessions,
       terms,
@@ -556,9 +630,11 @@ export async function loadSchoolDataset(
       corrections,
       signatures,
       auditLogs,
+      timetables,
     ] = await Promise.all([
-      loadSub<SchoolMember>('members', 100),
-      loadSub<TeacherInvitation>('invitations', 100).catch(() => []),
+      readScopes.canViewInvitations
+        ? loadSub<TeacherInvitation>('invitations', 100).catch(() => [])
+        : Promise.resolve([] as TeacherInvitation[]),
       loadSub<AcademicSession>('sessions', 30),
       loadSub<AcademicTerm>('terms', 60),
       loadSub<Department>('departments', 50).catch(() => []),
@@ -577,30 +653,19 @@ export async function loadSchoolDataset(
       loadSub<ReportCardSnapshot>('report_cards', 250),
       loadSub<ResultCorrectionRequest>('corrections', 100),
       loadSub<SignatureVersion>('signatures', 20),
-      loadSub<AuditLogEntry>('audit_logs', 100).catch(() => []),
+      readScopes.canViewAuditLogs
+        ? loadSub<AuditLogEntry>('audit_logs', 100).catch(() => [])
+        : Promise.resolve([] as AuditLogEntry[]),
+      // Non-Principal roles may ONLY list Published timetables per Firestore rules.
+      (async (): Promise<TimetableRecord[]> => {
+        const subPath = `${root}/timetables`;
+        const q = canViewAllTimetables
+          ? query(collection(db, subPath), limit(50))
+          : query(collection(db, subPath), where('status', '==', 'Published'), limit(50));
+        const snap = await getDocs(q);
+        return snap.docs.map((d) => d.data() as TimetableRecord);
+      })().catch(() => [] as TimetableRecord[]),
     ]);
-
-    const actorMember = options?.actorUid
-      ? members.find((m) => m.uid === options.actorUid)
-      : undefined;
-    const canViewAllTimetables =
-      options?.canViewDraftTimetables ??
-      Boolean(
-        options?.isPlatformOwner ||
-          (actorMember &&
-            (actorMember.permissions?.includes('manage_timetable') ||
-              actorMember.permissions?.includes('manage_school_profile')))
-      );
-
-    // Non-Principal roles may ONLY list Published timetables per Firestore rules.
-    const timetables = await (async (): Promise<TimetableRecord[]> => {
-      const subPath = `${root}/timetables`;
-      const q = canViewAllTimetables
-        ? query(collection(db, subPath), limit(50))
-        : query(collection(db, subPath), where('status', '==', 'Published'), limit(50));
-      const snap = await getDocs(q);
-      return snap.docs.map((d) => d.data() as TimetableRecord);
-    })().catch(() => [] as TimetableRecord[]);
 
     timetables.sort((a, b) => b.versionNumber - a.versionNumber);
     auditLogs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
@@ -667,10 +732,11 @@ export function subscribeToSchoolDataset(
   env: PlatformEnvironment,
   schoolId: string,
   callbacks: {
-    onPatch: (patch: Partial<SchoolDataset>) => void;
+    onPatch: (patch: Partial<SchoolDataset>, meta: { fromCache: boolean }) => void;
     onSchoolDeleted?: () => void;
     onError?: (err: Error) => void;
     canViewDraftTimetables?: boolean;
+    canViewInvitations?: boolean;
   }
 ): Unsubscribe {
   const root = schoolRootPath(env, schoolId);
@@ -688,19 +754,23 @@ export function subscribeToSchoolDataset(
       doc(db, root),
       (snap) => {
         if (!active) return;
-        if (!snap.exists()) {
+        if (shouldTreatMissingDocAsDeleted({ fromCache: snap.metadata.fromCache, exists: snap.exists() })) {
           callbacks.onSchoolDeleted?.();
           return;
         }
+        if (!snap.exists()) return;
         const school = snap.data() as School;
-        callbacks.onPatch({
-          school: {
-            ...school,
-            configuredArms: school.configuredArms?.length
-              ? school.configuredArms
-              : [...DEFAULT_CLASS_ARMS],
+        callbacks.onPatch(
+          {
+            school: {
+              ...school,
+              configuredArms: school.configuredArms?.length
+                ? school.configuredArms
+                : [...DEFAULT_CLASS_ARMS],
+            },
           },
-        });
+          { fromCache: snap.metadata.fromCache }
+        );
       },
       safeError
     )
@@ -717,7 +787,7 @@ export function subscribeToSchoolDataset(
         (snap) => {
           if (!active) return;
           const rows = snap.docs.map((d) => d.data() as T);
-          callbacks.onPatch(apply(rows));
+          callbacks.onPatch(apply(rows), { fromCache: snap.metadata.fromCache });
         },
         safeError
       )
@@ -753,7 +823,10 @@ export function subscribeToSchoolDataset(
         .localeCompare((b.fullName ?? '').trim(), undefined, { sensitivity: 'base' })
     ),
   }));
-  watchSub<TeacherInvitation>('invitations', 100, (invitations) => ({ invitations }));
+  // Only Principal / staff managers / Platform Owner may list invitations per Firestore rules.
+  if (callbacks.canViewInvitations) {
+    watchSub<TeacherInvitation>('invitations', 100, (invitations) => ({ invitations }));
+  }
   watchSub<ExamScheduleItem>('exam_schedules', 150, (examSchedules) => ({ examSchedules }));
   watchSub<TimetableConfig>('timetable_configs', 30, (timetableConfigs) => ({ timetableConfigs }));
 
@@ -770,7 +843,7 @@ export function subscribeToSchoolDataset(
         const rows = snap.docs
           .map((d) => d.data() as TimetableRecord)
           .sort((a, b) => b.versionNumber - a.versionNumber);
-        callbacks.onPatch({ timetables: rows });
+        callbacks.onPatch({ timetables: rows }, { fromCache: snap.metadata.fromCache });
       },
       safeError
     )

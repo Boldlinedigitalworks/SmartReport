@@ -8,14 +8,18 @@ import {
   canToggleMemberStatus,
   countApprovedPrincipals,
   formatRoleTemplatesLabel,
+  getActiveExamOfficer,
   MAINTENANCE_MODULES,
   mergeRoleTemplatesPermissions,
   OFFICIAL_FIVE_ROLES,
   resolveRolePresetKey,
   resolveStaffDisplayRole,
   ROLE_TEMPLATE_PERMISSIONS,
+  STAFF_ROLE_ASSIGN_OPTIONS,
+  STAFF_ROLE_PRESET_OPTIONS,
+  validateExamOfficerAssignment,
 } from './permissions';
-import type { SchoolMember } from '../types/smartreport';
+import type { SchoolMember, TeacherInvitation } from '../types/smartreport';
 
 const makeMember = (overrides: Partial<SchoolMember> = {}): SchoolMember => ({
   uid: 'u-1',
@@ -90,6 +94,7 @@ test('buildRoleOrderedMenu returns exact role-ordered menus and merges multi-rol
   assert.equal(principalMenu.some((m) => m.id === 'class_subjects' && m.label === 'Class Subject Setup'), true);
   assert.equal(principalMenu.some((m) => m.id === 'teachers' && m.label === 'Staffs'), true);
   assert.equal(principalMenu.some((m) => m.id === 'approvals'), true);
+  assert.equal(principalMenu.some((m) => m.id === 'student_history'), true);
   assert.equal(principalMenu.some((m) => m.id === 'verification'), false);
   assert.equal(principalMenu.some((m) => m.id === 'signature'), false);
   assert.equal(principalMenu.some((m) => m.id === 'exam_schedule'), true);
@@ -120,7 +125,12 @@ test('buildRoleOrderedMenu returns exact role-ordered menus and merges multi-rol
     false
   );
   assert.equal(mergedMenu.some((m) => m.id === 'verification'), true);
+  assert.equal(mergedMenu.some((m) => m.id === 'exam_schedule'), true);
+  assert.equal(mergedMenu.some((m) => m.id === 'report_cards'), true);
   assert.equal(mergedMenu.some((m) => m.id === 'assessments'), true);
+  assert.equal(mergedMenu.some((m) => m.id === 'my_submissions'), true);
+  assert.equal(mergedMenu.some((m) => m.id === 'corrections'), true);
+  assert.equal(mergedMenu.some((m) => m.id === 'student_history'), true);
   assert.equal(mergedMenu.some((m) => m.id === 'approvals'), false);
 
   const examMasterMenu = buildRoleOrderedMenu(
@@ -133,6 +143,37 @@ test('buildRoleOrderedMenu returns exact role-ordered menus and merges multi-rol
   assert.equal(examMasterMenu.some((m) => m.id === 'verification'), true);
   assert.equal(examMasterMenu.some((m) => m.id === 'approvals' && m.label === 'Class Result Review'), true);
   assert.equal(examMasterMenu.some((m) => m.id === 'student_history'), true);
+
+  const tripleMenu = buildRoleOrderedMenu(
+    ['exam_officer', 'class_master', 'subject_teacher'],
+    mergeRoleTemplatesPermissions(['exam_officer', 'class_master', 'subject_teacher']),
+    false
+  );
+  for (const expectedId of [
+    'classes',
+    'students',
+    'departments',
+    'timetable',
+    'exam_schedule',
+    'monitoring',
+    'verification',
+    'approvals',
+    'assessments',
+    'my_submissions',
+    'corrections',
+    'report_cards',
+    'student_history',
+    'reports_analytics',
+    'audit',
+  ]) {
+    assert.equal(
+      tripleMenu.some((m) => m.id === expectedId),
+      true,
+      `Expected triple role menu to include ${expectedId}`
+    );
+  }
+  assert.equal(tripleMenu.some((m) => m.id === 'teachers'), false);
+  assert.equal(tripleMenu.some((m) => m.id === 'school_profile'), false);
 });
 
 test('resolveStaffDisplayRole strips System Owner and Class Teacher labels inside school views', () => {
@@ -270,4 +311,89 @@ test('zero-role staff resolve as Unassigned and clearing role removes permission
   assert.equal(cleared.isApprovedPrincipal, false);
   assert.equal(resolveRolePresetKey(cleared), 'unassigned');
 });
+
+test('validateExamOfficerAssignment strictly allows at most one Exam Officer per school', () => {
+  const existingEo = makeMember({
+    uid: 'eo-1',
+    displayName: 'Mal. Sadiq Abdullahi',
+    staffId: 'KMG-STF-002',
+    roleLabel: 'Exam Officer, Class Master & Subject Teacher',
+    roleTemplates: ['exam_officer', 'class_master', 'subject_teacher'],
+    permissions: mergeRoleTemplatesPermissions(['exam_officer', 'class_master', 'subject_teacher']),
+  });
+  const secondTeacher = makeMember({
+    uid: 't-2',
+    displayName: 'Mal. Bello Danjuma',
+    staffId: 'KMG-STF-003',
+    roleTemplates: ['subject_teacher'],
+  });
+  const suspendedEo = makeMember({
+    uid: 'eo-old',
+    displayName: 'Old Officer',
+    staffId: 'KMG-STF-009',
+    roleTemplates: ['exam_officer'],
+    status: 'Suspended',
+  });
+
+  // Active holder found ignores suspended
+  assert.equal(getActiveExamOfficer([suspendedEo, existingEo])?.uid, 'eo-1');
+
+  // Assigning Exam Officer + Subject Teacher to a second staff member is blocked
+  const blocked = validateExamOfficerAssignment({
+    members: [existingEo, secondTeacher, suspendedEo],
+    targetUid: 't-2',
+    nextRoleTemplates: ['exam_officer', 'subject_teacher'],
+  });
+  assert.equal(blocked.allowed, false);
+  assert.equal(blocked.holderName, 'Mal. Sadiq Abdullahi');
+  assert.match(blocked.reason ?? '', /only one exam officer/i);
+
+  // Current Exam Officer may change own combined roles (e.g., drop Class Master)
+  const selfUpdate = validateExamOfficerAssignment({
+    members: [existingEo, secondTeacher],
+    targetUid: 'eo-1',
+    nextRoleTemplates: ['exam_officer', 'subject_teacher'],
+  });
+  assert.equal(selfUpdate.allowed, true);
+
+  // Assigning non-Exam-Officer roles to another staff member is always allowed
+  const nonEo = validateExamOfficerAssignment({
+    members: [existingEo, secondTeacher],
+    targetUid: 't-2',
+    nextRoleTemplates: ['class_master', 'subject_teacher'],
+  });
+  assert.equal(nonEo.allowed, true);
+
+  // Once previous Exam Officer is suspended/removed, a new one can be assigned
+  const afterSuspend = validateExamOfficerAssignment({
+    members: [{ ...existingEo, status: 'Suspended' }, secondTeacher],
+    targetUid: 't-2',
+    nextRoleTemplates: ['exam_officer', 'subject_teacher'],
+  });
+  assert.equal(afterSuspend.allowed, true);
+
+  // Pending Exam Officer invitation also blocks assigning a second Exam Officer
+  const pendingInv: Pick<TeacherInvitation, 'id' | 'teacherName' | 'staffId' | 'roleTemplates' | 'status'> = {
+    id: 'inv-1',
+    teacherName: 'Halima Yusuf',
+    staffId: 'KMG-STF-010',
+    roleTemplates: ['exam_officer', 'subject_teacher'],
+    status: 'Pending',
+  };
+  const blockedByPending = validateExamOfficerAssignment({
+    members: [secondTeacher],
+    invitations: [pendingInv],
+    targetUid: 't-2',
+    nextRoleTemplates: ['exam_officer'],
+  });
+  assert.equal(blockedByPending.allowed, false);
+  assert.equal(blockedByPending.holderName, 'Halima Yusuf');
+
+  // System Owner never appears in school-level role selectors
+  for (const opt of [...STAFF_ROLE_PRESET_OPTIONS, ...STAFF_ROLE_ASSIGN_OPTIONS]) {
+    assert.equal(/system owner|platform owner/i.test(opt.label), false);
+    assert.equal((opt.key as string) === 'platform_owner', false);
+  }
+});
+
 

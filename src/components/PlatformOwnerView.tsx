@@ -32,6 +32,7 @@ import { MyProfilePanel } from './school/OperationsAndProfilePanels';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppHeader } from './AppHeader';
 import { isSafeDataImageUrl, makeUniqueId } from '../utils/security';
+import { toUserFriendlyMessage } from '../utils/userMessages';
 import type { OwnerNavSectionId } from '../utils/routing';
 
 type OwnerSection = OwnerNavSectionId;
@@ -62,6 +63,8 @@ export function PlatformOwnerView({
   onUpdateRelease,
   onRollbackLive,
   onSaveOwnerProfile,
+  onRefresh,
+  isRefreshing,
   onSignOut,
 }: {
   ownerName: string;
@@ -85,7 +88,7 @@ export function PlatformOwnerView({
   onUpdateSystemLogo: (dataUrl: string | undefined) => void;
   onOpenSchool: (
     school: SchoolType,
-    initialRole?: 'platform_owner' | 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher'
+    initialRole?: 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher'
   ) => void;
   onToggleSchoolStatus: (school: SchoolType) => void;
   onApproveRegistration: (
@@ -113,6 +116,8 @@ export function PlatformOwnerView({
     phone: string;
     email: string;
   }) => Promise<void>;
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
   onSignOut: () => void;
 }) {
   const [localSection, setLocalSection] = useState<OwnerSection>('overview');
@@ -406,6 +411,8 @@ export function PlatformOwnerView({
           badgeTone="emerald"
           onOpenMobileMenu={() => setMobileNavOpen(true)}
           onProfileClick={() => setSection('profile')}
+          onRefresh={onRefresh}
+          isRefreshing={isRefreshing}
           onSignOut={onSignOut}
         />
 
@@ -425,7 +432,7 @@ export function PlatformOwnerView({
                   Platform Status
                 </h2>
                 <p className="text-sm text-slate-600 mt-1">
-                  Manage system branding, registration approval queue, Test Environment sandbox, selective module maintenance, and production releases.
+                  Manage system branding, registration approval queue, Test Environment, selective module maintenance, and production releases.
                 </p>
               </div>
 
@@ -490,7 +497,7 @@ export function PlatformOwnerView({
                         Quick Access to Registered Schools
                       </h2>
                       <p className="text-xs text-slate-600 mt-0.5">
-                        Open any school workspace directly with full System Owner permissions.
+                        Open any school workspace using the exact Principal role permissions.
                       </p>
                     </div>
                     <button
@@ -831,7 +838,7 @@ export function PlatformOwnerView({
                     All Schools — Full Owner Control
                   </h1>
                   <p className="text-sm text-slate-600 mt-1">
-                    Open any school workspace with full System Owner permissions to issue Principal takeover invites, manage staff, classes, results, and report cards.
+                    Open any school workspace under Principal governance to issue Principal takeover invites, manage staff, classes, settings, and final approvals.
                   </p>
                 </div>
                 <input
@@ -1007,11 +1014,7 @@ export function PlatformOwnerView({
                       setTestSchoolMotto('');
                       setShowCreateTestForm(false);
                     } catch (err) {
-                      setTestError(
-                        err instanceof Error
-                          ? err.message
-                          : 'Unable to create test school. Please try again.'
-                      );
+                      setTestError(toUserFriendlyMessage(err, 'general'));
                     } finally {
                       setCreatingTestSchool(false);
                     }
@@ -1174,7 +1177,7 @@ export function PlatformOwnerView({
                           <button
                             type="button"
                             disabled={openingSchoolId === sch.id}
-                            onClick={() => onOpenSchool(sch, 'platform_owner')}
+                            onClick={() => onOpenSchool(sch, 'principal')}
                             className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-blue-950 text-white rounded hover:bg-blue-900 disabled:opacity-50"
                           >
                             {openingSchoolId === sch.id
@@ -1207,7 +1210,6 @@ export function PlatformOwnerView({
                           ['exam_officer', 'Exam Officer'],
                           ['class_master', 'Class Master'],
                           ['subject_teacher', 'Subject Teacher'],
-                          ['platform_owner', 'System Owner'],
                         ] as const).map(([roleKey, roleLabel]) => (
                           <button
                             key={roleKey}
@@ -1224,7 +1226,7 @@ export function PlatformOwnerView({
                       {resetTargetId === sch.id && (
                         <div className="border-t border-red-200 pt-3 flex flex-col sm:flex-row sm:items-center gap-2.5 bg-red-50 p-3 rounded">
                           <p className="text-xs text-red-900 flex-1">
-                            Type <strong>RESET</strong> to permanently wipe this testing sandbox school. Live schools are unaffected.
+                            Type <strong>RESET</strong> to permanently wipe this test school. Live schools are unaffected.
                           </p>
                           <input
                             type="text"
@@ -1245,7 +1247,7 @@ export function PlatformOwnerView({
                                 await onResetTestingSchool(sch.id);
                                 setResetTargetId(null);
                                 setResetConfirmText('');
-                                notify('Testing sandbox data reset cleanly.');
+                                notify('Test environment school data reset cleanly.');
                               } finally {
                                 setResetting(false);
                               }
