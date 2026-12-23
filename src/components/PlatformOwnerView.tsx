@@ -1,10 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ClipboardList,
   Database,
+  Download,
   Eye,
   GitBranch,
   History,
@@ -40,6 +41,13 @@ import {
   MAX_IMAGE_UPLOAD_BYTES,
   validateImageUpload,
 } from '../utils/security';
+import {
+  downloadPwaIconZip,
+  generatePwaIconPackFromDataUrl,
+  normalizeIconBgColor,
+  type GeneratedPwaIconPack,
+  type IconBgColor,
+} from '../utils/pwaIcons';
 import type { OwnerNavSectionId } from '../utils/routing';
 import type {
   BackupExportResult,
@@ -104,7 +112,10 @@ export function PlatformOwnerView({
     enabled: boolean,
     reason: string
   ) => void;
-  onUpdateSystemLogo: (dataUrl: string | undefined) => void;
+  onUpdateSystemLogo: (
+    dataUrl: string | undefined,
+    bgColor?: IconBgColor
+  ) => Promise<void> | void;
   onOpenSchool: (school: SchoolType) => void;
   onToggleSchoolStatus: (school: SchoolType) => Promise<void> | void;
   onDeleteLiveSchool: (school: SchoolType) => Promise<void>;
@@ -165,7 +176,32 @@ export function PlatformOwnerView({
 
   const [logoError, setLogoError] = useState('');
   const [logoBusy, setLogoBusy] = useState(false);
+  const [iconPreviewPack, setIconPreviewPack] = useState<GeneratedPwaIconPack | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const selectedIconBg: IconBgColor = normalizeIconBgColor(settings.systemLogoBgColor);
+
+  useEffect(() => {
+    const logo = settings.systemLogoDataUrl;
+    if (!logo || !isSafeDataImageUrl(logo)) {
+      setIconPreviewPack(null);
+      return;
+    }
+    let cancelled = false;
+    void generatePwaIconPackFromDataUrl(logo, {
+      bgColor: selectedIconBg,
+      version: settings.systemLogoVersion,
+    })
+      .then((pack) => {
+        if (!cancelled) setIconPreviewPack(pack);
+      })
+      .catch(() => {
+        if (!cancelled) setIconPreviewPack(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.systemLogoDataUrl, settings.systemLogoVersion, selectedIconBg]);
 
   // Registration review state
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
@@ -264,16 +300,40 @@ export function PlatformOwnerView({
         setLogoError('The selected file could not be read as a valid image.');
         return;
       }
-      onUpdateSystemLogo(optimized.dataUrl);
+      await onUpdateSystemLogo(optimized.dataUrl, selectedIconBg);
       notify(
         optimized.compressed
-          ? `System icon logo updated (optimized from ${Math.round(optimized.originalBytes / 1024)} KB to ${Math.round(optimized.outputBytes / 1024)} KB).`
-          : 'SmartReport system icon logo updated and applied across the platform.'
+          ? `System icon logo updated and PWA icons regenerated (optimized from ${Math.round(optimized.originalBytes / 1024)} KB to ${Math.round(optimized.outputBytes / 1024)} KB).`
+          : 'SmartReport system icon logo updated and PWA icons regenerated.'
       );
     } catch (err) {
       setLogoError(err instanceof Error ? err.message : 'Unable to process system logo image.');
     } finally {
       setLogoBusy(false);
+    }
+  };
+
+  const handleSelectIconBg = async (bg: IconBgColor) => {
+    if (!settings.systemLogoDataUrl || bg === selectedIconBg || logoBusy) return;
+    setLogoBusy(true);
+    setLogoError('');
+    try {
+      await onUpdateSystemLogo(settings.systemLogoDataUrl, bg);
+      notify(`Updated app icon backdrop to ${bg === '#FFFFFF' ? 'White' : 'SmartReport Navy'}.`);
+    } catch (err) {
+      setLogoError(err instanceof Error ? err.message : 'Could not update icon backdrop.');
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const handleDownloadIconPack = () => {
+    if (!iconPreviewPack) return;
+    try {
+      downloadPwaIconZip(iconPreviewPack);
+      notify('Downloaded static PWA icon pack ZIP (extract PNGs into public/ before deploying).');
+    } catch (err) {
+      setLogoError(err instanceof Error ? err.message : 'Failed to build icon pack ZIP.');
     }
   };
 
@@ -404,12 +464,19 @@ export function PlatformOwnerView({
   }, [liveSchools, schoolSearch, schoolStatusFilter]);
 
   const renderLogoCard = () => (
-    <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-      <div>
-        <h2 className="text-base font-semibold text-slate-950">System Icon Logo</h2>
-        <p className="text-sm text-slate-600 mt-1">
-          Upload the official SmartReport icon logo (PNG, JPEG, or WebP, max 2 MB). Large images are automatically optimized for fast loading across the favicon, landing page, and dashboards.
-        </p>
+    <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-base font-semibold text-slate-950">System Icon Logo &amp; App Icons</h2>
+          <p className="text-sm text-slate-600 mt-1">
+            Upload the official SmartReport logo (PNG, JPEG, or WebP, max 2 MB). This exact System Owner logo — never school logos — is automatically sized for the browser favicon, Android/Desktop install icons (192×192, 512×512), iOS home screen (180×180), and Android adaptive maskable safe zone.
+          </p>
+        </div>
+        {settings.systemLogoVersion && (
+          <span className="text-xs font-mono text-slate-500 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded">
+            v{settings.systemLogoVersion}
+          </span>
+        )}
       </div>
 
       <ActionNotice
@@ -421,7 +488,10 @@ export function PlatformOwnerView({
       />
 
       <div className="flex flex-wrap items-center gap-5">
-        <div className="w-20 h-20 border border-slate-300 bg-slate-50 rounded-lg flex items-center justify-center p-2 shrink-0">
+        <div
+          className="w-20 h-20 border border-slate-300 rounded-lg flex items-center justify-center p-2 shrink-0"
+          style={{ backgroundColor: selectedIconBg }}
+        >
           {isSafeDataImageUrl(settings.systemLogoDataUrl) ? (
             <img
               src={settings.systemLogoDataUrl}
@@ -429,47 +499,141 @@ export function PlatformOwnerView({
               className="w-full h-full object-contain"
             />
           ) : (
-            <span className="text-xs font-medium text-slate-400 text-center">No icon set</span>
+            <span className="text-xs font-medium text-slate-300 text-center">No icon set</span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={logoInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            onChange={handleSystemLogoFile}
-            className="sr-only"
-            aria-label="Upload system icon logo"
-          />
-          <button
-            type="button"
-            disabled={logoBusy}
-            onClick={() => logoInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-50"
-          >
-            <ImagePlus className="w-4 h-4" aria-hidden="true" />
-            {logoBusy
-              ? 'Optimizing...'
-              : settings.systemLogoDataUrl
-              ? 'Replace Icon Logo'
-              : 'Upload Icon Logo'}
-          </button>
-          {settings.systemLogoDataUrl && (
+        <div className="space-y-3 flex-1 min-w-[240px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={logoInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={handleSystemLogoFile}
+              className="sr-only"
+              aria-label="Upload system icon logo"
+            />
             <button
               type="button"
-              onClick={() => {
-                onUpdateSystemLogo(undefined);
-                notify('System icon logo removed.');
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium border border-red-300 text-red-700 rounded-md hover:bg-red-50"
+              disabled={logoBusy}
+              onClick={() => logoInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-50"
             >
-              <Trash2 className="w-4 h-4" aria-hidden="true" />
-              Remove Logo
+              <ImagePlus className="w-4 h-4" aria-hidden="true" />
+              {logoBusy
+                ? 'Generating Icons...'
+                : settings.systemLogoDataUrl
+                ? 'Replace Icon Logo'
+                : 'Upload Icon Logo'}
             </button>
+            {iconPreviewPack && (
+              <button
+                type="button"
+                disabled={logoBusy}
+                onClick={handleDownloadIconPack}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium border border-slate-300 text-slate-800 bg-white rounded-md hover:bg-slate-50 disabled:opacity-50"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                Download Icon Pack (.zip)
+              </button>
+            )}
+            {settings.systemLogoDataUrl && (
+              <button
+                type="button"
+                disabled={logoBusy}
+                onClick={() => {
+                  void onUpdateSystemLogo(undefined);
+                  notify('System icon logo removed.');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium border border-red-300 text-red-700 rounded-md hover:bg-red-50 disabled:opacity-50"
+              >
+                <Trash2 className="w-4 h-4" aria-hidden="true" />
+                Remove Logo
+              </button>
+            )}
+          </div>
+
+          {settings.systemLogoDataUrl && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <span className="font-medium text-slate-700">Icon backdrop:</span>
+              <button
+                type="button"
+                disabled={logoBusy}
+                onClick={() => void handleSelectIconBg('#0F2A44')}
+                className={`px-2.5 py-1 rounded border font-medium transition-colors ${
+                  selectedIconBg === '#0F2A44'
+                    ? 'border-blue-900 bg-[#0F2A44] text-white'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                SmartReport Navy
+              </button>
+              <button
+                type="button"
+                disabled={logoBusy}
+                onClick={() => void handleSelectIconBg('#FFFFFF')}
+                className={`px-2.5 py-1 rounded border font-medium transition-colors ${
+                  selectedIconBg === '#FFFFFF'
+                    ? 'border-blue-900 bg-slate-100 text-slate-950 ring-1 ring-blue-900'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                White
+              </button>
+            </div>
           )}
         </div>
       </div>
+
+      {iconPreviewPack && (
+        <div className="border-t border-slate-200 pt-4 space-y-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Generated App Icon Previews
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="border border-slate-200 rounded-md p-3 bg-slate-50 flex items-center gap-3">
+              <div className="w-10 h-10 rounded border border-slate-300 bg-white flex items-center justify-center p-1 shrink-0">
+                <img
+                  src={iconPreviewPack.favicon64DataUrl}
+                  alt="Browser favicon preview"
+                  className="w-7 h-7 object-contain"
+                />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900">Browser Favicon</p>
+                <p className="text-xs text-slate-500">64×64 PNG</p>
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-md p-3 bg-slate-50 flex items-center gap-3">
+              <img
+                src={iconPreviewPack.icon192DataUrl}
+                alt="Home screen 192x192 icon preview"
+                className="w-12 h-12 rounded-xl border border-slate-300 shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900">Home Screen Icon</p>
+                <p className="text-xs text-slate-500">192×192 &amp; 512×512 PNG</p>
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-md p-3 bg-slate-50 flex items-center gap-3">
+              <img
+                src={iconPreviewPack.maskable512DataUrl}
+                alt="Android circular maskable icon preview"
+                className="w-12 h-12 rounded-full border border-slate-300 shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900">Android Circle Crop</p>
+                <p className="text-xs text-slate-500">Maskable 512×512 (16% pad)</p>
+              </div>
+            </div>
+          </div>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            New installs and browsers receive the updated icon automatically via versioned runtime assets. For static cold-boot serving on Cloudflare, download the ZIP above and replace the matching PNG files in <span className="font-mono text-slate-700">public/</span> before deploying. Note: already-installed Android, Desktop, or iOS apps may retain their previously cached icon until the OS refreshes installation metadata or the app is reinstalled.
+          </p>
+        </div>
+      )}
     </section>
   );
 

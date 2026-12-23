@@ -81,6 +81,9 @@ export interface PlatformSettings {
   dailyReadLimit: number;
   dailyWriteLimit: number;
   systemLogoDataUrl?: string;
+  systemLogoVersion?: string;
+  systemLogoUpdatedAt?: string;
+  systemLogoBgColor?: string;
   lastBackupAt?: string;
   lastBackupBy?: string;
   lastResetAt?: string;

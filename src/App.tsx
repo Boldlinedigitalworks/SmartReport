@@ -56,6 +56,12 @@ import {
   type PlatformDataSummary,
   type SystemResetResult,
 } from './lib/ownerDataService';
+import { applyDynamicPwaBranding } from './lib/dynamicPwaBranding';
+import {
+  computeLogoVersionToken,
+  normalizeIconBgColor,
+  type IconBgColor,
+} from './utils/pwaIcons';
 import { SetPasswordGate } from './components/SetPasswordGate';
 import { ActionNotice } from './components/ActionNotice';
 import { isEmailAlreadyInUseError } from './utils/activationRecovery';
@@ -162,18 +168,27 @@ function SmartReportApp() {
     Boolean(firebaseUser?.emailVerified) &&
     firebaseUser?.email?.toLowerCase() === PLATFORM_OWNER_EMAIL.toLowerCase();
 
-  // Apply System Owner's uploaded icon logo dynamically as the browser favicon
+  // Apply System Owner's official logo to favicon, apple-touch-icon, and dynamic PWA manifest.
+  // Never uses school-specific logos.
   useEffect(() => {
-    const logo = platformSettings.systemLogoDataUrl;
-    if (!logo || !isSafeDataImageUrl(logo)) return;
-    let link = document.querySelector<HTMLLinkElement>("link[rel='icon']");
-    if (!link) {
-      link = document.createElement('link');
-      link.rel = 'icon';
-      document.head.appendChild(link);
-    }
-    link.href = logo;
-  }, [platformSettings.systemLogoDataUrl]);
+    let cancelled = false;
+    void applyDynamicPwaBranding({
+      systemLogoDataUrl: platformSettings.systemLogoDataUrl,
+      systemLogoVersion: platformSettings.systemLogoVersion,
+      systemLogoBgColor: platformSettings.systemLogoBgColor,
+    }).catch((err) => {
+      if (!cancelled) {
+        logSafeDiagnostic('pwa-branding-apply-failed', err);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    platformSettings.systemLogoDataUrl,
+    platformSettings.systemLogoVersion,
+    platformSettings.systemLogoBgColor,
+  ]);
 
   const refreshOwnerSummary = useCallback(async () => {
     setDataSummaryLoading(true);
@@ -891,6 +906,9 @@ function SmartReportApp() {
     const sanitized: PlatformSettings = { ...next };
     if (!sanitized.systemLogoDataUrl) {
       delete sanitized.systemLogoDataUrl;
+      delete sanitized.systemLogoVersion;
+      delete sanitized.systemLogoUpdatedAt;
+      delete sanitized.systemLogoBgColor;
     }
     setPlatformSettings(sanitized);
     if (isVerifiedOwner) {
@@ -904,23 +922,35 @@ function SmartReportApp() {
     await appendOwnerAudit(auditAction, 'platform_settings', targetId, reason);
   };
 
-  const handleUpdateSystemLogo = async (dataUrl: string | undefined) => {
+  const handleUpdateSystemLogo = async (
+    dataUrl: string | undefined,
+    bgColor?: IconBgColor
+  ) => {
+    const now = new Date().toISOString();
+    const resolvedBg = normalizeIconBgColor(bgColor ?? platformSettings.systemLogoBgColor);
     const next: PlatformSettings = {
       ...platformSettings,
-      updatedAt: new Date().toISOString(),
+      updatedAt: now,
       updatedBy: firebaseUser?.displayName ?? 'System Owner',
     };
     if (dataUrl) {
+      const version = await computeLogoVersionToken(dataUrl, resolvedBg);
       next.systemLogoDataUrl = dataUrl;
+      next.systemLogoVersion = version;
+      next.systemLogoUpdatedAt = now;
+      next.systemLogoBgColor = resolvedBg;
     } else {
       delete next.systemLogoDataUrl;
+      delete next.systemLogoVersion;
+      delete next.systemLogoUpdatedAt;
+      delete next.systemLogoBgColor;
     }
     await handleUpdateSettings(
       next,
       dataUrl ? 'Updated System Icon Logo' : 'Removed System Icon Logo',
       'systemLogoDataUrl',
       dataUrl
-        ? 'Owner uploaded official SmartReport system icon logo'
+        ? `Owner updated official SmartReport PWA app icon (v${next.systemLogoVersion})`
         : 'Owner cleared system icon logo'
     );
   };

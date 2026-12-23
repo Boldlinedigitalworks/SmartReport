@@ -165,6 +165,9 @@ service cloud.firestore {
         && data.updatedBy is string && data.updatedBy.size() <= 160
         && data.maintenanceModules is map
         && (!('systemLogoDataUrl' in data) || (data.systemLogoDataUrl is string && data.systemLogoDataUrl.size() <= 700000))
+        && (!('systemLogoVersion' in data) || (data.systemLogoVersion is string && data.systemLogoVersion.size() <= 64))
+        && (!('systemLogoUpdatedAt' in data) || (data.systemLogoUpdatedAt is string && data.systemLogoUpdatedAt.size() <= 64))
+        && (!('systemLogoBgColor' in data) || (data.systemLogoBgColor is string && data.systemLogoBgColor in ['#0F2A44', '#FFFFFF', '#0f2a44', '#ffffff']))
         && (!('lastBackupAt' in data) || (data.lastBackupAt is string && data.lastBackupAt.size() <= 64))
         && (!('lastBackupBy' in data) || (data.lastBackupBy is string && data.lastBackupBy.size() <= 160))
         && (!('lastResetAt' in data) || (data.lastResetAt is string && data.lastResetAt.size() <= 64))
