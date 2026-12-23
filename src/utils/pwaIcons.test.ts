@@ -61,6 +61,8 @@ test('buildVersionedManifest produces compliant PWA manifest with separated any 
   });
 
   assert.equal(manifest.id, 'https://smartreport.example.com/');
+  assert.equal(manifest.name, 'SmartReport');
+  assert.equal(manifest.short_name, 'SmartReport');
   assert.equal(manifest.start_url, 'https://smartreport.example.com/');
   assert.equal(manifest.scope, 'https://smartreport.example.com/');
   assert.equal(manifest.display, 'standalone');

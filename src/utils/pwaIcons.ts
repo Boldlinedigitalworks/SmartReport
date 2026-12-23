@@ -107,10 +107,10 @@ export function buildVersionedManifest(params: {
 
   return {
     id: rootUrl,
-    name: 'SmartReport — School Academic Management',
+    name: 'SmartReport',
     short_name: 'SmartReport',
     description:
-      'Multi-school academic management platform for assessments, automatic result processing, approvals, and printable student report cards.',
+      'Official school academic management platform for assessments, automatic result processing, approvals, and printable student report cards.',
     theme_color: params.themeColor || DEFAULT_PWA_THEME_COLOR,
     background_color: params.backgroundColor || DEFAULT_PWA_BG_COLOR,
     display: 'standalone',
@@ -285,9 +285,10 @@ export function downloadPwaIconZip(pack: GeneratedPwaIconPack): void {
     '- favicon-64x64.png        (64x64 PNG browser favicon)',
     '- site.webmanifest         (reference versioned manifest)',
     '',
-    'To bake these into your static Cloudflare deployment:',
+    'To bake these into your static Cloudflare deployment (required for Android Chrome favicon/icon):',
     '1. Extract the PNG files into your repository `public/` folder (replacing the old PNGs).',
-    '2. Commit/push to GitHub and rebuild via your Cloudflare deployment.',
+    '2. Replace or delete the old placeholder `public/icon.svg` and `public/favicon.ico` if they still show "SR".',
+    '3. Commit/push to GitHub and verify the Cloudflare build finishes with green status.',
     '',
     'Note: Already-installed Android/Desktop/iOS apps may keep their cached icon',
     'until the browser/OS refreshes installation metadata or the app is reinstalled.',

@@ -15,17 +15,16 @@ export default defineConfig(() => {
         includeAssets: [
           'favicon.ico',
           'apple-touch-icon.png',
-          'icon.svg',
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
         ],
         manifest: {
           id: '/',
-          name: 'SmartReport — School Academic Management',
+          name: 'SmartReport',
           short_name: 'SmartReport',
           description:
-            'Multi-school academic management platform for assessments, automatic result processing, approvals, and printable student report cards.',
+            'Official school academic management platform for assessments, automatic result processing, approvals, and printable student report cards.',
           theme_color: '#0F2A44',
           background_color: '#0F2A44',
           display: 'standalone',

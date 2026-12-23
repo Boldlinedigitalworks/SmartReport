@@ -17,6 +17,11 @@ const DYNAMIC_LINK_ATTR = 'data-sr-dynamic-icon';
 let activeManifestBlobUrl: string | null = null;
 let lastAppliedVersion: string | null = null;
 let memoryPackCache: GeneratedPwaIconPack | null = null;
+let activeSystemLogoDataUrl: string | undefined;
+
+export function getActiveSystemLogoDataUrl(): string | undefined {
+  return activeSystemLogoDataUrl;
+}
 
 async function pruneStaleIconCaches(currentVersion: string | null): Promise<void> {
   if (typeof caches === 'undefined') return;
@@ -90,7 +95,7 @@ function setIconLink(
   if (!link) {
     link = document.createElement('link');
     link.rel = rel;
-    if (options?.sizes) link.sizes.value = options.sizes;
+    if (options?.sizes) link.setAttribute('sizes', options.sizes);
     document.head.appendChild(link);
   }
   if (!link.dataset.staticHref) {
@@ -189,12 +194,14 @@ export async function applyDynamicPwaBranding(params: {
 
   const logo = params.systemLogoDataUrl;
   if (!logo || !isSafeDataImageUrl(logo)) {
+    activeSystemLogoDataUrl = undefined;
     lastAppliedVersion = null;
     memoryPackCache = null;
     restoreStaticHeadLinks();
     await pruneStaleIconCaches(null);
     return null;
   }
+  activeSystemLogoDataUrl = logo;
 
   const bgColor = normalizeIconBgColor(params.systemLogoBgColor);
   const version =
@@ -235,7 +242,13 @@ export async function applyDynamicPwaBranding(params: {
   });
   setIconLink('apple-touch-icon', pack.appleTouch180DataUrl, { type: 'image/png' });
 
-  applyManifestBlob(pack);
+  // Android Chrome requires an HTTPS manifest URL for native WebAPK minting and `beforeinstallprompt`.
+  // Swapping to a blob: manifest on Android can make native one-tap install disappear.
+  const isAndroid =
+    typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent || '');
+  if (!isAndroid) {
+    applyManifestBlob(pack);
+  }
 
   // Sync theme-color meta tag for splash/title bar
   let themeMeta = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
