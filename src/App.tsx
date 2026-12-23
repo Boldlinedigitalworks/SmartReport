@@ -377,7 +377,9 @@ function SmartReportApp() {
           }
           setViewMode('auth');
           setAuthError(
-            'Your account is not yet linked to a school. Submit a school registration request or activate a staff invitation using your QR link or Activation Code.'
+            user.email
+              ? `You are currently signed in as ${user.email}, which is not yet linked to a school. Submit a school registration request, activate a staff invitation, or sign out to switch accounts.`
+              : 'Your account is not yet linked to a school. Submit a school registration request, activate a staff invitation, or sign out to switch accounts.'
           );
         } catch (err) {
           console.error('School link lookup failed:', err);
@@ -607,19 +609,19 @@ function SmartReportApp() {
     try {
       const req: SchoolRegistrationRequest = {
         id: makeUniqueId('reg'),
-        schoolName: payload.schoolName,
-        schoolCode: payload.schoolCode.toUpperCase(),
-        address: payload.address,
-        contactPhone: payload.contactPhone,
-        contactEmail: payload.contactEmail || undefined,
-        motto: payload.motto || undefined,
-        applicantName: payload.applicantName,
-        applicantPhone: payload.applicantPhone || undefined,
-        applicantEmail: payload.applicantEmail || undefined,
-        applicantUid: auth.currentUser?.uid,
-        principalName: payload.principalName,
-        principalPhone: payload.principalPhone || undefined,
-        principalEmail: payload.principalEmail || undefined,
+        schoolName: payload.schoolName.trim(),
+        schoolCode: payload.schoolCode.trim().toUpperCase(),
+        address: payload.address.trim(),
+        contactPhone: payload.contactPhone.trim(),
+        ...(payload.contactEmail.trim() ? { contactEmail: payload.contactEmail.trim() } : {}),
+        ...(payload.motto.trim() ? { motto: payload.motto.trim() } : {}),
+        applicantName: payload.applicantName.trim(),
+        ...(payload.applicantPhone.trim() ? { applicantPhone: payload.applicantPhone.trim() } : {}),
+        ...(payload.applicantEmail.trim() ? { applicantEmail: payload.applicantEmail.trim() } : {}),
+        ...(auth.currentUser?.uid ? { applicantUid: auth.currentUser.uid } : {}),
+        principalName: payload.principalName.trim(),
+        ...(payload.principalPhone.trim() ? { principalPhone: payload.principalPhone.trim() } : {}),
+        ...(payload.principalEmail.trim() ? { principalEmail: payload.principalEmail.trim() } : {}),
         status: 'Pending',
         createdAt: new Date().toISOString(),
       };
@@ -1736,6 +1738,8 @@ function SmartReportApp() {
       inviteTokenFromUrl={inviteTokenFromUrl}
       authError={authError}
       authLoading={authLoading}
+      signedInEmail={firebaseUser?.email ?? undefined}
+      onSignOutUnlinked={firebaseUser ? handleSignOut : undefined}
       onGoogleSignIn={handleGoogleSignIn}
       onIdentifierSignIn={handleIdentifierSignIn}
       onSubmitRegistrationRequest={handleSubmitRegistrationRequest}

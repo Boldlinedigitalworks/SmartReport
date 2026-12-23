@@ -225,7 +225,7 @@ export async function submitSchoolRegistrationRequest(
 ): Promise<void> {
   const path = `school_registrations/${req.id}`;
   try {
-    await setDoc(doc(db, 'school_registrations', req.id), req);
+    await setDoc(doc(db, 'school_registrations', req.id), stripUndefined(req));
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
@@ -249,7 +249,7 @@ export async function updateRegistrationRequest(
 ): Promise<void> {
   const path = `school_registrations/${id}`;
   try {
-    await updateDoc(doc(db, 'school_registrations', id), patch);
+    await updateDoc(doc(db, 'school_registrations', id), stripUndefined(patch));
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1035,16 +1035,16 @@ export async function provisionNewSchool(params: {
   };
 
   try {
-    await setDoc(doc(db, root), school);
-    await setDoc(doc(db, `${root}/members`, member.uid), member);
+    await setDoc(doc(db, root), stripUndefined(school));
+    await setDoc(doc(db, `${root}/members`, member.uid), stripUndefined(member));
     const batch = writeBatch(db);
-    batch.set(doc(db, `${root}/sessions`, session.id), session);
-    batch.set(doc(db, `${root}/terms`, term.id), term);
-    departments.forEach((d) => batch.set(doc(db, `${root}/departments`, d.id), d));
-    batch.set(doc(db, `${root}/assessment_configs`, assessmentCfg.id), assessmentCfg);
-    batch.set(doc(db, `${root}/grading_configs`, gradingCfg.id), gradingCfg);
-    batch.set(doc(db, `${root}/remark_configs`, remarkCfg.id), remarkCfg);
-    batch.set(doc(db, `${root}/audit_logs`, auditEntry.id), auditEntry);
+    batch.set(doc(db, `${root}/sessions`, session.id), stripUndefined(session));
+    batch.set(doc(db, `${root}/terms`, term.id), stripUndefined(term));
+    departments.forEach((d) => batch.set(doc(db, `${root}/departments`, d.id), stripUndefined(d)));
+    batch.set(doc(db, `${root}/assessment_configs`, assessmentCfg.id), stripUndefined(assessmentCfg));
+    batch.set(doc(db, `${root}/grading_configs`, gradingCfg.id), stripUndefined(gradingCfg));
+    batch.set(doc(db, `${root}/remark_configs`, remarkCfg.id), stripUndefined(remarkCfg));
+    batch.set(doc(db, `${root}/audit_logs`, auditEntry.id), stripUndefined(auditEntry));
     if (!isCommon) {
       batch.set(doc(db, 'user_school_links', params.ownerUid), {
         uid: params.ownerUid,

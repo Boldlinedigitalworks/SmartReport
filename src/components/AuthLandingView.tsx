@@ -31,6 +31,8 @@ export function AuthLandingView({
   inviteTokenFromUrl,
   authError,
   authLoading,
+  signedInEmail,
+  onSignOutUnlinked,
   onGoogleSignIn,
   onIdentifierSignIn,
   onSubmitRegistrationRequest,
@@ -42,6 +44,8 @@ export function AuthLandingView({
   inviteTokenFromUrl: string;
   authError: string;
   authLoading: boolean;
+  signedInEmail?: string;
+  onSignOutUnlinked?: () => void;
   onGoogleSignIn: () => void;
   onIdentifierSignIn: (identifier: string, password: string) => void;
   onSubmitRegistrationRequest: (payload: {
@@ -224,6 +228,18 @@ export function AuthLandingView({
     e.preventDefault();
     setRegError('');
     setRegSuccess('');
+    if (schoolName.trim().length < 3) {
+      setRegError('School name must be at least 3 characters long.');
+      return;
+    }
+    if (schoolCode.trim().length < 2) {
+      setRegError('School code must be at least 2 characters long.');
+      return;
+    }
+    if (principalName.trim().length < 2) {
+      setRegError("Principal's name must be at least 2 characters long.");
+      return;
+    }
     setRegSubmitting(true);
     try {
       const err = await onSubmitRegistrationRequest({
@@ -511,9 +527,20 @@ export function AuthLandingView({
               {authError && (
                 <div
                   role="alert"
-                  className="mb-5 p-3.5 border border-red-200 bg-red-50 rounded-md text-sm text-red-800 space-y-1"
+                  className="mb-5 p-3.5 border border-red-200 bg-red-50 rounded-md text-sm text-red-800 space-y-2.5"
                 >
                   <p>{authError}</p>
+                  {onSignOutUnlinked && (
+                    <button
+                      type="button"
+                      onClick={onSignOutUnlinked}
+                      className="inline-flex items-center px-3 py-1.5 text-xs font-semibold bg-white border border-red-300 text-red-800 rounded-md hover:bg-red-100 transition-colors"
+                    >
+                      {signedInEmail
+                        ? `Sign out of ${signedInEmail}`
+                        : 'Sign out to switch account'}
+                    </button>
+                  )}
                 </div>
               )}
 
