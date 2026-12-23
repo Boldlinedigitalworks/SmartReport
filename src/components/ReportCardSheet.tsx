@@ -9,6 +9,34 @@ import { isSafeDataImageUrl } from '../utils/security';
 import { formatApprovalStatusDisplay, sortReportCardLines } from '../utils/academicEngine';
 import { formatReportCardUpper } from '../utils/formatting';
 
+function SchoolLogoBox({
+  logoDataUrl,
+  schoolName,
+  initials,
+}: {
+  logoDataUrl?: string;
+  schoolName: string;
+  initials: string;
+}) {
+  if (isSafeDataImageUrl(logoDataUrl)) {
+    return (
+      <div className="w-[74px] h-[74px] sm:w-[82px] sm:h-[82px] shrink-0 border border-slate-300 bg-white p-1 flex items-center justify-center">
+        <img
+          src={logoDataUrl}
+          alt={`${schoolName} emblem`}
+          referrerPolicy="no-referrer"
+          className="max-w-full max-h-full w-auto h-auto object-contain"
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="w-[74px] h-[74px] sm:w-[82px] sm:h-[82px] shrink-0 border-2 border-[#0F2A44] bg-[#0F2A44] text-white flex items-center justify-center text-xl font-extrabold tracking-wider">
+      {initials}
+    </div>
+  );
+}
+
 function SingleCardArticle({
   card,
   subjectsCatalog,
@@ -19,275 +47,305 @@ function SingleCardArticle({
   const principalDisplay =
     card.signaturePrincipalName || card.approvedByName || 'School Principal';
   const orderedSubjects = sortReportCardLines(card.subjects, subjectsCatalog);
+  const schoolInitials = card.schoolName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]?.toUpperCase() ?? '')
+    .join('');
+
+  // Tighten cell padding dynamically for schools with many subjects so 1-page A4 stays crisp
+  const isDense = orderedSubjects.length >= 13;
+  const isVeryDense = orderedSubjects.length >= 16;
+  const cellPy = isVeryDense ? 'py-1' : isDense ? 'py-1.5' : 'py-2';
+  const tableText = isVeryDense ? 'text-[10px]' : isDense ? 'text-[11px]' : 'text-xs';
 
   return (
-    <article className="print-only-sheet bg-white border-2 border-slate-900 w-full max-w-[210mm] min-h-[275mm] mx-auto p-5 sm:p-8 text-slate-900 flex flex-col justify-between shadow-sm">
-      <div className="space-y-4">
-        {/* School Header Box — Enlarged Logo & School Name */}
-        <header className="border-2 border-blue-950 bg-slate-50/70 p-4 sm:p-5 flex flex-col sm:flex-row items-center gap-4">
-          {isSafeDataImageUrl(card.schoolLogoDataUrl) ? (
-            <div className="w-24 h-24 shrink-0 border border-slate-300 bg-white p-1.5 flex items-center justify-center">
-              <img
-                src={card.schoolLogoDataUrl}
-                alt={`${card.schoolName} logo`}
-                referrerPolicy="no-referrer"
-                className="w-full h-full object-contain"
-              />
-            </div>
-          ) : (
-            <div className="w-20 h-20 shrink-0 border border-blue-950 bg-blue-950 text-white flex items-center justify-center text-2xl font-extrabold tracking-wide">
-              {card.schoolName
-                .split(/\s+/)
-                .filter(Boolean)
-                .slice(0, 2)
-                .map((w) => w[0]?.toUpperCase() ?? '')
-                .join('')}
-            </div>
-          )}
+    <article className="print-only-sheet bg-white border-[3px] border-[#0F2A44] p-[3px] w-full max-w-[210mm] min-h-[290mm] mx-auto text-slate-900 shadow-sm box-border">
+      <div className="border border-[#0F2A44] h-full min-h-[282mm] p-3.5 sm:p-5 flex flex-col justify-between box-border bg-white">
+        <div className={isDense ? 'space-y-2.5' : 'space-y-3'}>
+          {/* Official Dual-Logo Header */}
+          <header className="flex items-center justify-between gap-3 pb-2 border-b-2 border-[#0F2A44]">
+            <SchoolLogoBox
+              logoDataUrl={card.schoolLogoDataUrl}
+              schoolName={card.schoolName}
+              initials={schoolInitials}
+            />
 
-          <div className="text-center flex-1 min-w-0">
-            <h2 className="text-2xl sm:text-3xl md:text-[32px] font-extrabold text-blue-950 uppercase tracking-tight leading-tight">
-              {formatReportCardUpper(card.schoolName)}
-            </h2>
-            {card.schoolAddress && (
-              <p className="text-xs sm:text-sm font-medium text-slate-700 mt-1">
-                {card.schoolAddress}
+            <div className="text-center flex-1 min-w-0 px-1">
+              <h2 className="text-lg sm:text-[22px] font-extrabold text-[#0F2A44] uppercase tracking-tight leading-tight break-words">
+                {formatReportCardUpper(card.schoolName)}
+              </h2>
+              {card.schoolAddress && (
+                <p className="text-[11px] font-semibold text-slate-700 mt-0.5 leading-snug break-words">
+                  {card.schoolAddress}
+                </p>
+              )}
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#0F2A44] mt-1">
+                {formatReportCardUpper(card.sessionName)} ACADEMIC SESSION
               </p>
-            )}
-            {card.schoolContact && (
-              <p className="text-xs text-slate-600 mt-0.5">{card.schoolContact}</p>
-            )}
-          </div>
-        </header>
+              {card.schoolContact && (
+                <p className="text-[10px] text-slate-500 mt-0.5 break-words">{card.schoolContact}</p>
+              )}
+            </div>
 
-        {/* Report Title Banner */}
-        <div className="bg-blue-950 text-white py-2 px-4 text-center border border-blue-950">
-          <p className="text-sm sm:text-base font-bold tracking-widest uppercase">
-            STUDENT ACADEMIC REPORT CARD
-          </p>
-        </div>
+            <SchoolLogoBox
+              logoDataUrl={card.schoolLogoDataUrl}
+              schoolName={card.schoolName}
+              initials={schoolInitials}
+            />
+          </header>
 
-        {/* Boxed Student Information */}
-        <section className="grid grid-cols-2 sm:grid-cols-3 border border-slate-800 text-xs sm:text-sm">
-          <div className="p-2.5 border-b border-r border-slate-400">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              STUDENT NAME
+          {/* Full-Width Navy Banner */}
+          <div className="bg-[#0F2A44] text-white py-1.5 px-4 text-center">
+            <p className="text-xs sm:text-sm font-extrabold tracking-[0.14em] uppercase">
+              STUDENT ACADEMIC REPORT CARD
             </p>
-            <p className="font-bold text-slate-950 mt-0.5">{formatReportCardUpper(card.studentName)}</p>
           </div>
-          <div className="p-2.5 border-b sm:border-r border-slate-400">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              STUDENT ID
-            </p>
-            <p className="font-mono font-bold text-slate-950 mt-0.5">{formatReportCardUpper(card.studentNumber)}</p>
-          </div>
-          <div className="p-2.5 border-b border-r sm:border-r-0 border-slate-400">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              CLASS
-            </p>
-            <p className="font-bold text-slate-950 mt-0.5">{formatReportCardUpper(card.className)}</p>
-          </div>
-          <div className="p-2.5 border-b sm:border-b-0 sm:border-r border-slate-400">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              ACADEMIC SESSION
-            </p>
-            <p className="font-semibold text-slate-900 mt-0.5">{formatReportCardUpper(card.sessionName)}</p>
-          </div>
-          <div className="p-2.5 border-r border-slate-400">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              TERM
-            </p>
-            <p className="font-semibold text-slate-900 mt-0.5">{formatReportCardUpper(card.termName)}</p>
-          </div>
-          <div className="p-2.5">
-            <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              APPROVAL STATUS
-            </p>
-            <p className="font-bold text-emerald-800 mt-0.5">{formatReportCardUpper(formatApprovalStatusDisplay(card.status))}</p>
-          </div>
-        </section>
 
-        {/* Subject Results Table: S/N | SUBJECT | C.A | EXAM | TOTAL | GRADE | REMARK */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs sm:text-sm border-collapse border border-slate-800">
-            <thead>
-              <tr className="bg-slate-900 text-white text-[11px] sm:text-xs tracking-wide uppercase">
-                <th className="py-2.5 px-2 font-bold text-center border border-slate-700 whitespace-nowrap w-11">
-                  S/N
-                </th>
-                <th className="py-2.5 px-3 font-bold text-left border border-slate-700 whitespace-nowrap">
-                  SUBJECT
-                </th>
-                <th className="py-2.5 px-2.5 font-bold text-right border border-slate-700 whitespace-nowrap">
-                  C.A
-                </th>
-                <th className="py-2.5 px-2.5 font-bold text-right border border-slate-700 whitespace-nowrap">
-                  EXAM
-                </th>
-                <th className="py-2.5 px-2.5 font-bold text-right border border-slate-700 whitespace-nowrap">
-                  TOTAL
-                </th>
-                <th className="py-2.5 px-2.5 font-bold text-center border border-slate-700 whitespace-nowrap">
-                  GRADE
-                </th>
-                <th className="py-2.5 px-3 font-bold text-left border border-slate-700 whitespace-nowrap">
-                  REMARK
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {orderedSubjects.map((line, index) => (
-                <tr
-                  key={line.subjectId}
-                  className={index % 2 === 1 ? 'bg-slate-50/90' : 'bg-white'}
-                >
-                  <td className="py-2.5 px-2 border border-slate-400 text-center font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                    {index + 1}
-                  </td>
-                  <td className="py-2.5 px-3 border border-slate-400 font-semibold text-slate-950 whitespace-nowrap">
-                    <span className="font-mono text-xs text-blue-950 mr-1.5">
-                      {formatReportCardUpper(line.subjectCode)}
+          {/* Bordered Student Information Table */}
+          <section className="overflow-hidden border border-[#0F2A44]">
+            <table className="w-full table-fixed border-collapse text-[11px] sm:text-xs">
+              <tbody>
+                <tr className="border-b border-slate-400">
+                  <td className="w-[38%] py-1.5 px-2.5 border-r border-slate-400 align-top">
+                    <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                      Student Name
                     </span>
-                    <span className="text-slate-400 mr-1.5" aria-hidden="true">
-                      |
+                    <span className="font-bold text-slate-950 break-words">
+                      {formatReportCardUpper(card.studentName)}
                     </span>
-                    <span>{formatReportCardUpper(line.subjectName)}</span>
                   </td>
-                  <td className="py-2.5 px-2.5 border border-slate-400 text-right font-mono tabular-nums whitespace-nowrap">
-                    {line.combinedCa}
+                  <td className="w-[31%] py-1.5 px-2.5 border-r border-slate-400 align-top">
+                    <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                      Student ID
+                    </span>
+                    <span className="font-mono font-bold text-slate-950 break-all">
+                      {formatReportCardUpper(card.studentNumber)}
+                    </span>
                   </td>
-                  <td className="py-2.5 px-2.5 border border-slate-400 text-right font-mono tabular-nums whitespace-nowrap">
-                    {line.exam}
-                  </td>
-                  <td className="py-2.5 px-2.5 border border-slate-400 text-right font-mono font-bold tabular-nums text-slate-950 whitespace-nowrap">
-                    {line.totalScore}
-                  </td>
-                  <td className="py-2.5 px-2.5 border border-slate-400 text-center font-mono font-extrabold text-blue-950 whitespace-nowrap">
-                    {formatReportCardUpper(line.grade)}
-                  </td>
-                  <td className="py-2.5 px-3 border border-slate-400 text-slate-800 whitespace-nowrap">
-                    {formatReportCardUpper(line.gradeRemark ?? line.gradeDescription)}
+                  <td className="w-[31%] py-1.5 px-2.5 align-top">
+                    <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                      Class
+                    </span>
+                    <span className="font-bold text-slate-950 break-words">
+                      {formatReportCardUpper(card.className)}
+                    </span>
                   </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+                <tr>
+                  <td className="py-1.5 px-2.5 border-r border-slate-400 align-top">
+                    <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                      Academic Session
+                    </span>
+                    <span className="font-semibold text-slate-900 break-words">
+                      {formatReportCardUpper(card.sessionName)}
+                    </span>
+                  </td>
+                  <td className="py-1.5 px-2.5 border-r border-slate-400 align-top">
+                    <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                      Term
+                    </span>
+                    <span className="font-semibold text-slate-900 break-words">
+                      {formatReportCardUpper(card.termName)}
+                    </span>
+                  </td>
+                  <td className="py-1.5 px-2.5 align-top">
+                    <span className="block text-[9px] font-bold uppercase tracking-wider text-slate-500">
+                      Approval Status
+                    </span>
+                    <span className="font-bold text-emerald-800 break-words">
+                      {formatReportCardUpper(formatApprovalStatusDisplay(card.status))}
+                    </span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
 
-        {/* Performance Summary Box with Highlighted Average (%) */}
-        <section className="grid grid-cols-2 sm:grid-cols-4 border-2 border-blue-950 bg-slate-50">
-          <div className="p-3 border-b sm:border-b-0 border-r border-slate-400 text-center">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-              AGGREGATE SCORE
-            </p>
-            <p className="text-2xl font-extrabold font-mono tabular-nums text-slate-950 mt-0.5">
-              {card.aggregate}
-            </p>
+          {/* Formal Subject Results Table */}
+          <div>
+            <table className={`w-full table-fixed border-collapse border border-[#0F2A44] ${tableText}`}>
+              <thead>
+                <tr className="bg-[#0F2A44] text-white text-[10px] sm:text-[11px] tracking-wide uppercase">
+                  <th className="py-2 px-1 font-bold text-center border border-[#1E3A5F] w-[7%]">
+                    S/N
+                  </th>
+                  <th className="py-2 px-2 font-bold text-left border border-[#1E3A5F] w-[39%]">
+                    SUBJECT
+                  </th>
+                  <th className="py-2 px-1 font-bold text-center border border-[#1E3A5F] w-[9%]">
+                    C.A
+                  </th>
+                  <th className="py-2 px-1 font-bold text-center border border-[#1E3A5F] w-[9%]">
+                    EXAM
+                  </th>
+                  <th className="py-2 px-1 font-bold text-center border border-[#1E3A5F] w-[9%]">
+                    TOTAL
+                  </th>
+                  <th className="py-2 px-1 font-bold text-center border border-[#1E3A5F] w-[9%]">
+                    GRADE
+                  </th>
+                  <th className="py-2 px-2 font-bold text-left border border-[#1E3A5F] w-[18%]">
+                    REMARK
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {orderedSubjects.map((line, index) => (
+                  <tr
+                    key={line.subjectId}
+                    className={index % 2 === 1 ? 'bg-slate-50' : 'bg-white'}
+                  >
+                    <td className={`${cellPy} px-1 border border-slate-400 text-center font-mono tabular-nums text-slate-700 align-middle`}>
+                      {index + 1}
+                    </td>
+                    <td className={`${cellPy} px-2 border border-slate-400 font-semibold text-slate-950 leading-snug break-words align-middle`}>
+                      <span className="font-mono text-[10px] text-[#0F2A44] mr-1">
+                        {formatReportCardUpper(line.subjectCode)}
+                      </span>
+                      <span className="text-slate-400 mr-1" aria-hidden="true">
+                        |
+                      </span>
+                      <span>{formatReportCardUpper(line.subjectName)}</span>
+                    </td>
+                    <td className={`${cellPy} px-1 border border-slate-400 text-center font-mono tabular-nums align-middle`}>
+                      {line.combinedCa}
+                    </td>
+                    <td className={`${cellPy} px-1 border border-slate-400 text-center font-mono tabular-nums align-middle`}>
+                      {line.exam}
+                    </td>
+                    <td className={`${cellPy} px-1 border border-slate-400 text-center font-mono font-bold tabular-nums text-slate-950 align-middle`}>
+                      {line.totalScore}
+                    </td>
+                    <td className={`${cellPy} px-1 border border-slate-400 text-center font-mono font-extrabold text-[#0F2A44] align-middle`}>
+                      {formatReportCardUpper(line.grade)}
+                    </td>
+                    <td className={`${cellPy} px-2 border border-slate-400 text-slate-800 leading-snug break-words align-middle`}>
+                      {formatReportCardUpper(line.gradeRemark ?? line.gradeDescription)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-          <div className="p-3 border-b sm:border-b-0 sm:border-r border-slate-400 bg-blue-50 text-center">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-blue-900">
-              AVERAGE (%)
-            </p>
-            <p className="text-2xl font-extrabold font-mono tabular-nums text-blue-950 mt-0.5">
-              {card.average.toFixed(2)}%
-            </p>
-          </div>
-          <div className="p-3 border-r border-slate-400 text-center">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-              CLASS POSITION
-            </p>
-            <p className="text-2xl font-extrabold font-mono tabular-nums text-blue-950 mt-0.5">
-              {card.positionDisplay}
-              <span className="text-xs font-semibold text-slate-500 ml-1">
-                of {card.totalStudentsInClass}
-              </span>
-            </p>
-          </div>
-          <div className="p-3 text-center">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-              SUBJECTS OFFERED
-            </p>
-            <p className="text-2xl font-extrabold font-mono tabular-nums text-slate-950 mt-0.5">
-              {orderedSubjects.length}
-            </p>
-          </div>
-        </section>
 
-        {/* Grading Key Legend Box */}
-        {card.gradingConfigSnapshot && card.gradingConfigSnapshot.length > 0 && (
-          <section className="border border-slate-400 px-3 py-2 bg-white">
-            <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600 mb-1">
-              GRADING SCALE KEY
-            </p>
-            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-800">
-              {card.gradingConfigSnapshot.map((b) => (
-                <span key={b.label} className="whitespace-nowrap">
-                  <strong className="font-mono text-blue-950">{formatReportCardUpper(b.label)}</strong>:{' '}
-                  <span className="font-mono">
-                    {b.minScore}–{b.maxScore}%
-                  </span>{' '}
-                  ({formatReportCardUpper(b.description)})
-                </span>
-              ))}
+          {/* 5-Column Academic Summary Table */}
+          <section className="border-2 border-[#0F2A44] bg-slate-50">
+            <table className="w-full table-fixed border-collapse text-center">
+              <thead>
+                <tr className="bg-[#0F2A44]/5 border-b border-slate-400 text-[9px] sm:text-[10px] font-bold uppercase tracking-wide text-[#0F2A44]">
+                  <th className="py-1.5 px-1 border-r border-slate-400 w-[20%]">
+                    Aggregate Score
+                  </th>
+                  <th className="py-1.5 px-1 border-r border-slate-400 bg-blue-50 w-[20%]">
+                    Average
+                  </th>
+                  <th className="py-1.5 px-1 border-r border-slate-400 w-[20%]">
+                    Class Position
+                  </th>
+                  <th className="py-1.5 px-1 border-r border-slate-400 w-[20%]">
+                    Subject Offered
+                  </th>
+                  <th className="py-1.5 px-1 w-[20%]">
+                    No. in Class
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr className="text-base sm:text-xl font-extrabold font-mono tabular-nums text-slate-950">
+                  <td className="py-2 px-1 border-r border-slate-400">{card.aggregate}</td>
+                  <td className="py-2 px-1 border-r border-slate-400 bg-blue-50 text-[#0F2A44]">
+                    {card.average.toFixed(2)}%
+                  </td>
+                  <td className="py-2 px-1 border-r border-slate-400 text-[#0F2A44]">
+                    {card.positionDisplay}
+                  </td>
+                  <td className="py-2 px-1 border-r border-slate-400">
+                    {orderedSubjects.length}
+                  </td>
+                  <td className="py-2 px-1">{card.totalStudentsInClass}</td>
+                </tr>
+              </tbody>
+            </table>
+          </section>
+
+          {/* Compact Grading Scale Key */}
+          {card.gradingConfigSnapshot && card.gradingConfigSnapshot.length > 0 && (
+            <section className="border border-slate-400 px-2.5 py-1.5 bg-white">
+              <p className="text-[9px] font-bold uppercase tracking-wider text-slate-600 mb-0.5">
+                GRADING SCALE KEY
+              </p>
+              <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-slate-800 leading-snug">
+                {card.gradingConfigSnapshot.map((b) => (
+                  <span key={b.label}>
+                    <strong className="font-mono text-[#0F2A44]">
+                      {formatReportCardUpper(b.label)}
+                    </strong>
+                    :{' '}
+                    <span className="font-mono">
+                      {b.minScore}–{b.maxScore}%
+                    </span>{' '}
+                    ({formatReportCardUpper(b.description)})
+                  </span>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Three Separate Bordered Sections in Exact Required Order */}
+          <section className="space-y-2 text-xs">
+            <div className={`border border-[#0F2A44] px-3 ${isDense ? 'py-2' : 'py-2.5'}`}>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#0F2A44]">
+                PRINCIPAL&apos;S REMARK
+              </p>
+              <p className="mt-1 text-slate-900 leading-snug font-medium break-words">
+                {card.principalRemark || '—'}
+              </p>
+            </div>
+
+            <div className={`border border-[#0F2A44] px-3 ${isDense ? 'py-2' : 'py-2.5'}`}>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#0F2A44]">
+                CLASS TEACHER&apos;S REMARK
+              </p>
+              <p className="mt-1 text-slate-900 leading-snug font-medium break-words">
+                {card.teacherRemark || '—'}
+              </p>
+            </div>
+
+            <div className={`border border-[#0F2A44] px-3 ${isDense ? 'py-1.5' : 'py-2'} flex flex-wrap items-center justify-between gap-2`}>
+              <p className="text-[10px] font-bold uppercase tracking-wider text-[#0F2A44]">
+                NEXT TERM RESUMPTION
+              </p>
+              <p className="text-xs sm:text-sm font-bold text-slate-950">
+                {card.nextTermResumptionDate || 'To be announced'}
+              </p>
             </div>
           </section>
-        )}
+        </div>
 
-        {/* Bordered Remarks Text Boxes */}
-        <section className="grid grid-cols-1 gap-3 text-sm">
-          <div className="border border-slate-800 p-3.5 min-h-[68px]">
-            <p className="text-xs font-bold uppercase tracking-wide text-blue-950">
-              CLASS MASTER / TEACHER&apos;S REMARK
-            </p>
-            <p className="mt-1.5 text-slate-900 leading-relaxed font-medium">
-              {card.teacherRemark}
-            </p>
+        {/* Bottom Principal Signature Area */}
+        <footer className="pt-4 flex items-end justify-end">
+          <div className="text-center w-60 max-w-full">
+            <div className="h-14 flex items-end justify-center mb-1">
+              {isSafeDataImageUrl(card.signatureDataUrl) ? (
+                <img
+                  src={card.signatureDataUrl}
+                  alt="Principal official signature"
+                  referrerPolicy="no-referrer"
+                  className="max-h-14 max-w-full w-auto h-auto object-contain"
+                />
+              ) : (
+                <span className="text-[10px] text-slate-400 italic">Official signature space</span>
+              )}
+            </div>
+            <div className="border-t-2 border-[#0F2A44] pt-1">
+              <p className="text-xs font-bold text-[#0F2A44]">Principal&apos;s Sign</p>
+              <p className="text-[10px] text-slate-600">{principalDisplay}</p>
+            </div>
           </div>
-          <div className="border border-slate-800 p-3.5 min-h-[68px]">
-            <p className="text-xs font-bold uppercase tracking-wide text-blue-950">
-              PRINCIPAL&apos;S REMARK
-            </p>
-            <p className="mt-1.5 text-slate-900 leading-relaxed font-medium">
-              {card.principalRemark}
-            </p>
-          </div>
-        </section>
+        </footer>
       </div>
-
-      {/* Resumption & Principal Approval / Signature Box */}
-      <footer className="mt-5 border border-slate-800 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-end justify-between gap-6">
-        <div className="space-y-1 text-sm">
-          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-            NEXT TERM RESUMPTION DATE
-          </p>
-          <p className="text-base font-bold text-slate-950">
-            {card.nextTermResumptionDate || 'To be announced'}
-          </p>
-          {card.approvedAt && (
-            <p className="text-xs text-slate-600 pt-1">
-              Approved by <strong className="text-slate-900">{principalDisplay}</strong> (Principal)
-              on {new Date(card.approvedAt).toLocaleDateString()}
-            </p>
-          )}
-        </div>
-        <div className="text-center sm:w-64">
-          <div className="h-16 flex items-end justify-center mb-1">
-            {isSafeDataImageUrl(card.signatureDataUrl) ? (
-              <img
-                src={card.signatureDataUrl}
-                alt="Principal official signature"
-                referrerPolicy="no-referrer"
-                className="max-h-16 max-w-full object-contain"
-              />
-            ) : (
-              <span className="text-xs text-slate-400 italic">Official signature not uploaded</span>
-            )}
-          </div>
-          <div className="border-t-2 border-slate-800 pt-1 text-xs font-semibold text-slate-900">
-            Principal · {principalDisplay}
-          </div>
-        </div>
-      </footer>
     </article>
   );
 }
@@ -370,7 +428,7 @@ export function BatchReportCardsView({
     <div className="print-container">
       <div className="no-print flex flex-wrap items-center justify-between gap-3 mb-4 bg-white border border-slate-200 rounded-md p-3">
         <div className="text-sm text-slate-700 font-medium">
-          Batch Report Cards · {cards.length} approved student{cards.length === 1 ? '' : 's'}
+          Batch Report Cards · {cards.length} student{cards.length === 1 ? '' : 's'}
         </div>
         <div className="flex items-center gap-2">
           <button

@@ -584,6 +584,7 @@ export async function loadSchoolDataset(
     actorUid?: string;
     isPlatformOwner?: boolean;
     canViewDraftTimetables?: boolean;
+    canViewUnpublishedReportCards?: boolean;
   }
 ): Promise<SchoolDataset | null> {
   const root = schoolRootPath(env, schoolId);
@@ -608,6 +609,8 @@ export async function loadSchoolDataset(
     });
     const canViewAllTimetables =
       options?.canViewDraftTimetables ?? readScopes.canViewAllTimetables;
+    const canViewUnpublishedReportCards =
+      options?.canViewUnpublishedReportCards ?? readScopes.canViewUnpublishedReportCards;
 
     const [
       invitations,
@@ -650,7 +653,15 @@ export async function loadSchoolDataset(
       loadSub<GradingConfig>('grading_configs', 20),
       loadSub<RemarkConfig>('remark_configs', 20),
       loadSub<AssessmentRecord>('assessments', 500),
-      loadSub<ReportCardSnapshot>('report_cards', 250),
+      // Non-Exam-Officer roles may ONLY list Published report cards per Firestore rules.
+      (async (): Promise<ReportCardSnapshot[]> => {
+        const subPath = `${root}/report_cards`;
+        const q = canViewUnpublishedReportCards
+          ? query(collection(db, subPath), limit(250))
+          : query(collection(db, subPath), where('status', '==', 'Published'), limit(250));
+        const snap = await getDocs(q);
+        return snap.docs.map((d) => d.data() as ReportCardSnapshot);
+      })().catch(() => [] as ReportCardSnapshot[]),
       loadSub<ResultCorrectionRequest>('corrections', 100),
       loadSub<SignatureVersion>('signatures', 20),
       readScopes.canViewAuditLogs
@@ -737,6 +748,7 @@ export function subscribeToSchoolDataset(
     onError?: (err: Error) => void;
     canViewDraftTimetables?: boolean;
     canViewInvitations?: boolean;
+    canViewUnpublishedReportCards?: boolean;
   }
 ): Unsubscribe {
   const root = schoolRootPath(env, schoolId);
@@ -815,7 +827,22 @@ export function subscribeToSchoolDataset(
   }));
   watchSub<AssessmentRecord>('assessments', 500, (assessments) => ({ assessments }));
   watchSub<ResultCorrectionRequest>('corrections', 100, (corrections) => ({ corrections }));
-  watchSub<ReportCardSnapshot>('report_cards', 250, (reportCards) => ({ reportCards }));
+  // Scoped listener: non-Exam-Officer roles MUST filter Published report cards only.
+  const canViewAllReportCards = Boolean(callbacks.canViewUnpublishedReportCards);
+  const reportCardsQuery = canViewAllReportCards
+    ? query(collection(db, `${root}/report_cards`), limit(250))
+    : query(collection(db, `${root}/report_cards`), where('status', '==', 'Published'), limit(250));
+  unsubs.push(
+    onSnapshot(
+      reportCardsQuery,
+      (snap) => {
+        if (!active) return;
+        const reportCards = snap.docs.map((d) => d.data() as ReportCardSnapshot);
+        callbacks.onPatch({ reportCards }, { fromCache: snap.metadata.fromCache });
+      },
+      safeError
+    )
+  );
   watchSub<Student>('students', 250, (rows) => ({
     students: [...rows].sort((a, b) =>
       (a.fullName ?? '')

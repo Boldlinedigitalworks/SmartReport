@@ -4,7 +4,11 @@ import {
   buildDayScheduleSlots,
   buildDefaultTimetableConfig,
   canTransitionTimetableStatus,
+  canViewAllTimetables,
+  filterTimetableEntriesForViewer,
   generateTimetableEntries,
+  getAuthorizedClassesForTimetableViewer,
+  getAuthorizedTeachersForTimetableViewer,
   revalidateTimetablesAfterAcademicChange,
   splitStandardAndFridaySchedules,
   validateTimetable,
@@ -285,14 +289,136 @@ test('validateTimetable detects double-booking, unauthorized teacher, unapproved
   assert.equal(res.errorCount >= 6, true);
 });
 
-test('workflow enforces strict Draft -> Generated -> Conflict Review -> Principal Review -> Approved -> Published order and blocks invalid approval', () => {
-  assert.equal(canTransitionTimetableStatus('Draft', 'Published', 0).allowed, false);
-  assert.equal(canTransitionTimetableStatus('Generated', 'Approved', 0).allowed, false);
-  assert.equal(canTransitionTimetableStatus('Principal Review', 'Approved', 2).allowed, false);
-  assert.equal(canTransitionTimetableStatus('Principal Review', 'Approved', 0).allowed, true);
-  assert.equal(canTransitionTimetableStatus('Approved', 'Published', 1).allowed, false);
+test('workflow allows 1-2 step direct publishing when error-free and blocks publishing or approval with errors', () => {
+  // Direct publish allowed from Draft, Generated, Conflict Review, Principal Review, and Approved when errorCount === 0
+  assert.equal(canTransitionTimetableStatus('Draft', 'Published', 0).allowed, true);
+  assert.equal(canTransitionTimetableStatus('Generated', 'Published', 0).allowed, true);
+  assert.equal(canTransitionTimetableStatus('Conflict Review', 'Published', 0).allowed, true);
+  assert.equal(canTransitionTimetableStatus('Principal Review', 'Published', 0).allowed, true);
   assert.equal(canTransitionTimetableStatus('Approved', 'Published', 0).allowed, true);
   assert.equal(canTransitionTimetableStatus('Published', 'Superseded', 0).allowed, true);
+
+  // Blocked whenever unresolved errors exist
+  assert.equal(canTransitionTimetableStatus('Draft', 'Published', 1).allowed, false);
+  assert.equal(canTransitionTimetableStatus('Generated', 'Published', 2).allowed, false);
+  assert.equal(canTransitionTimetableStatus('Principal Review', 'Approved', 2).allowed, false);
+  assert.equal(canTransitionTimetableStatus('Approved', 'Published', 1).allowed, false);
+  assert.equal(canTransitionTimetableStatus('Superseded', 'Published', 0).allowed, false);
+});
+
+test('timetable privacy blocks teachers (including exam officers) from viewing other teachers or unassigned classes', () => {
+  const ds = makeBaseDataset();
+  const principal = ds.members[0];
+  const teacher1 = { ...ds.members[1], classMasterClassIds: ['cls_1'] };
+  const teacher2 = { ...ds.members[2], classMasterClassIds: [] };
+  const entries = [
+    { id: 'e1', classId: 'cls_1', subjectId: 'sub_mth', teacherUid: 'tch_1', teacherName: 'Teacher Math', day: 'Monday' as const, periodNumber: 1, startTime: '08:00', endTime: '08:40' },
+    { id: 'e2', classId: 'cls_2', subjectId: 'sub_mth', teacherUid: 'tch_1', teacherName: 'Teacher Math', day: 'Monday' as const, periodNumber: 2, startTime: '08:40', endTime: '09:20' },
+    { id: 'e3', classId: 'cls_1', subjectId: 'sub_eng', teacherUid: 'tch_2', teacherName: 'Teacher Eng', day: 'Monday' as const, periodNumber: 2, startTime: '08:40', endTime: '09:20' },
+    { id: 'e4', classId: 'cls_2', subjectId: 'sub_eng', teacherUid: 'tch_2', teacherName: 'Teacher Eng', day: 'Monday' as const, periodNumber: 1, startTime: '08:00', endTime: '08:40' },
+  ];
+
+  // Principal & Oversight see everything
+  assert.equal(canViewAllTimetables('manage'), true);
+  assert.equal(canViewAllTimetables('oversight'), true);
+  assert.equal(getAuthorizedClassesForTimetableViewer({ accessMode: 'manage', member: principal, classes: ds.classes }).length, 2);
+  assert.equal(getAuthorizedTeachersForTimetableViewer({ accessMode: 'manage', member: principal, members: ds.members }).length, 3);
+  assert.equal(
+    filterTimetableEntriesForViewer({
+      entries,
+      accessMode: 'manage',
+      member: principal,
+      classes: ds.classes,
+      viewMode: 'personal',
+      selectedTeacherUid: 'tch_2',
+    }).length,
+    2
+  );
+
+  // Exam Officer + Subject Teacher (not Class Master) cannot see other teachers, master, or unassigned classes
+  assert.equal(canViewAllTimetables('exam_officer'), false);
+  assert.equal(getAuthorizedClassesForTimetableViewer({ accessMode: 'exam_officer', member: teacher2, classes: ds.classes }).length, 0);
+  assert.deepEqual(
+    getAuthorizedTeachersForTimetableViewer({ accessMode: 'exam_officer', member: teacher2, members: ds.members }).map((m) => m.uid),
+    ['tch_2']
+  );
+  assert.deepEqual(
+    filterTimetableEntriesForViewer({
+      entries,
+      accessMode: 'exam_officer',
+      member: teacher2,
+      classes: ds.classes,
+      viewMode: 'personal',
+      selectedTeacherUid: 'tch_1', // attempt to peek at teacher 1
+    }).map((e) => e.teacherUid),
+    ['tch_2', 'tch_2']
+  );
+  assert.equal(
+    filterTimetableEntriesForViewer({
+      entries,
+      accessMode: 'exam_officer',
+      member: teacher2,
+      classes: ds.classes,
+      viewMode: 'master',
+    }).length,
+    0
+  );
+
+  // Exam Officer + Subject Teacher + Class Master sees ONLY their assigned class (cls_1) general timetable & own personal timetable
+  assert.deepEqual(
+    getAuthorizedClassesForTimetableViewer({ accessMode: 'exam_officer', member: teacher1, classes: ds.classes }).map((c) => c.id),
+    ['cls_1']
+  );
+  assert.equal(
+    filterTimetableEntriesForViewer({
+      entries,
+      accessMode: 'exam_officer',
+      member: teacher1,
+      classes: ds.classes,
+      viewMode: 'class',
+      selectedClassId: 'cls_1',
+    }).length,
+    2
+  );
+  assert.equal(
+    filterTimetableEntriesForViewer({
+      entries,
+      accessMode: 'exam_officer',
+      member: teacher1,
+      classes: ds.classes,
+      viewMode: 'class',
+      selectedClassId: 'cls_2', // unassigned class blocked
+    }).length,
+    0
+  );
+
+  // Subject Teacher + Class Master sees ONLY cls_1 and own personal schedule
+  assert.deepEqual(
+    getAuthorizedClassesForTimetableViewer({ accessMode: 'class_master', member: teacher1, classes: ds.classes }).map((c) => c.id),
+    ['cls_1']
+  );
+  assert.equal(
+    filterTimetableEntriesForViewer({
+      entries,
+      accessMode: 'class_master',
+      member: teacher1,
+      classes: ds.classes,
+      viewMode: 'class',
+      selectedClassId: 'cls_2',
+    }).length,
+    0
+  );
+  assert.deepEqual(
+    filterTimetableEntriesForViewer({
+      entries,
+      accessMode: 'subject_teacher',
+      member: teacher2,
+      classes: ds.classes,
+      viewMode: 'personal',
+      selectedTeacherUid: 'tch_1',
+    }).map((e) => e.id),
+    ['e3', 'e4']
+  );
 });
 
 test('revalidateTimetablesAfterAcademicChange flags published timetable when assignment revoked without overwriting status', () => {

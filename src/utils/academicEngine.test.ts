@@ -7,6 +7,7 @@ import {
   canTransitionStatus,
   compareByName,
   deriveOverallStatus,
+  findDuplicateStudentsInClass,
   formatApprovalStatusDisplay,
   formatClassFullLabel,
   formatClassWithArm,
@@ -16,7 +17,9 @@ import {
   generateNextStaffIds,
   generateNextStudentIds,
   normalizeCorrectionStatus,
+  normalizeStudentNameForDuplicateCheck,
   parseBulkStudentLines,
+  parseStrictWholeScore,
   resolveGrade,
   resolveRemarks,
   sortReportCardLines,
@@ -201,6 +204,7 @@ test('8-stage status transition state machine prevents illegal shortcuts', () =>
   assert.equal(canTransitionStatus('Resubmitted', 'Verified'), true);
   assert.equal(canTransitionStatus('Submitted', 'Approved'), false);
   assert.equal(canTransitionStatus('Verified', 'Approved'), true);
+  assert.equal(canTransitionStatus('Verified', 'Report Card Generated'), true);
   assert.equal(canTransitionStatus('Approved', 'Published'), false);
   assert.equal(canTransitionStatus('Approved', 'Report Card Generated'), true);
   assert.equal(canTransitionStatus('Report Card Generated', 'Published'), true);
@@ -255,14 +259,15 @@ test('parseBulkStudentLines skips headers, handles serial numbers and gender', (
   assert.equal(rows[2].gender, 'Not specified');
 });
 
-test('3-step correction workflow enforces Teacher -> Exam Officer -> Principal order', () => {
+test('correction workflow allows Exam Officer direct resolution and preserves legacy review compatibility', () => {
   assert.equal(normalizeCorrectionStatus('Pending'), 'Pending Exam Officer');
   assert.equal(canPerformCorrectionStep('Pending', 'exam_officer_correct'), true);
   assert.equal(canPerformCorrectionStep('Pending Exam Officer', 'exam_officer_correct'), true);
+  assert.equal(canPerformCorrectionStep('Pending Exam Officer', 'exam_officer_reject'), true);
   assert.equal(canPerformCorrectionStep('Pending Exam Officer', 'principal_accept'), false);
   assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'principal_accept'), true);
   assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'principal_reject'), true);
-  assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'exam_officer_correct'), false);
+  assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'exam_officer_correct'), true);
   assert.equal(canPerformCorrectionStep('Approved', 'principal_reject'), false);
   assert.equal(canPerformCorrectionStep('Rejected', 'exam_officer_correct'), false);
 });
@@ -473,3 +478,34 @@ test('Grade Remarks (A–F) apply per subject while overall remarks stay driven 
   assert.notEqual(summary[0].teacherRemark, summary[0].lines[0].gradeRemark);
   assert.notEqual(summary[0].principalRemark, summary[0].lines[0].gradeRemark);
 });
+
+test('parseStrictWholeScore rejects decimals, negatives, leading zeros, symbols, and treats blank as null', () => {
+  assert.deepEqual(parseStrictWholeScore('', 20, 'CA1'), { empty: true, valid: true, value: null });
+  assert.deepEqual(parseStrictWholeScore('   ', 20, 'CA1'), { empty: true, valid: true, value: null });
+  assert.deepEqual(parseStrictWholeScore('0', 20, 'CA1'), { empty: false, valid: true, value: 0 });
+  assert.deepEqual(parseStrictWholeScore('18', 20, 'CA1'), { empty: false, valid: true, value: 18 });
+  assert.deepEqual(parseStrictWholeScore('60', 60, 'EXAM'), { empty: false, valid: true, value: 60 });
+
+  for (const invalid of ['15.5', '15.0', '-5', '02', '010', '00', '21', '12a', '10+', '1e1', 'abc']) {
+    const res = parseStrictWholeScore(invalid, 20, 'CA1');
+    assert.equal(res.valid, false, `Expected "${invalid}" to be rejected`);
+  }
+  assert.equal(validateAssessmentScores(15.5, 10, 40, 20, 20, 60).valid, false);
+});
+
+test('findDuplicateStudentsInClass normalizes names and scopes checks to target class only', () => {
+  const students: Student[] = [
+    { id: '1', schoolId: 's', studentNumber: 'SCH-001', fullName: 'Amina Bello Kano', gender: 'Female', classId: 'cls-a', status: 'Active', createdAt: '', updatedAt: '' },
+    { id: '2', schoolId: 's', studentNumber: 'SCH-002', fullName: 'Musa Ibrahim', gender: 'Male', classId: 'cls-b', status: 'Active', createdAt: '', updatedAt: '' },
+  ];
+  assert.equal(normalizeStudentNameForDuplicateCheck('  Amina   BELLO   kano '), 'amina bello kano');
+  const sameClassMatch = findDuplicateStudentsInClass(students, 'cls-a', '  amina   bello kano ');
+  assert.equal(sameClassMatch.length, 1);
+  assert.equal(sameClassMatch[0].studentNumber, 'SCH-001');
+
+  // Same name in a different class is NOT flagged
+  assert.equal(findDuplicateStudentsInClass(students, 'cls-b', 'Amina Bello Kano').length, 0);
+  // Different name in same class is NOT flagged
+  assert.equal(findDuplicateStudentsInClass(students, 'cls-a', 'Musa Ibrahim').length, 0);
+});
+

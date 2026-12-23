@@ -718,6 +718,93 @@ export function generateTimetableEntries(params: {
   return placed;
 }
 
+export type TimetableViewerAccessMode =
+  | 'manage'
+  | 'exam_officer'
+  | 'class_master'
+  | 'subject_teacher'
+  | 'oversight';
+
+export function canViewAllTimetables(accessMode: TimetableViewerAccessMode): boolean {
+  return accessMode === 'manage' || accessMode === 'oversight';
+}
+
+export function getAuthorizedClassMasterIds(
+  member: Pick<SchoolMember, 'uid' | 'classMasterClassIds'>,
+  classes: SchoolClass[]
+): string[] {
+  return Array.from(
+    new Set([
+      ...(member.classMasterClassIds ?? []),
+      ...classes.filter((c) => c.classMasterUid === member.uid).map((c) => c.id),
+    ])
+  );
+}
+
+export function getAuthorizedClassesForTimetableViewer(params: {
+  accessMode: TimetableViewerAccessMode;
+  member: Pick<SchoolMember, 'uid' | 'classMasterClassIds'>;
+  classes: SchoolClass[];
+}): SchoolClass[] {
+  const { accessMode, member, classes } = params;
+  const active = classes.filter((c) => c.isActive !== false);
+  if (canViewAllTimetables(accessMode)) {
+    return active;
+  }
+  const assignedIds = new Set(getAuthorizedClassMasterIds(member, active));
+  return active.filter((c) => assignedIds.has(c.id));
+}
+
+export function getAuthorizedTeachersForTimetableViewer(params: {
+  accessMode: TimetableViewerAccessMode;
+  member: SchoolMember;
+  members: SchoolMember[];
+}): SchoolMember[] {
+  const { accessMode, member, members } = params;
+  if (canViewAllTimetables(accessMode)) {
+    return members.filter((m) => m.status === 'Active');
+  }
+  return [member];
+}
+
+export function filterTimetableEntriesForViewer(params: {
+  entries: TimetableEntry[];
+  accessMode: TimetableViewerAccessMode;
+  member: Pick<SchoolMember, 'uid' | 'classMasterClassIds'>;
+  classes: SchoolClass[];
+  viewMode: 'class' | 'personal' | 'master';
+  selectedClassId?: string;
+  selectedTeacherUid?: string;
+}): TimetableEntry[] {
+  const { entries, accessMode, member, classes, viewMode, selectedClassId, selectedTeacherUid } =
+    params;
+
+  if (canViewAllTimetables(accessMode)) {
+    if (viewMode === 'class') {
+      return selectedClassId ? entries.filter((e) => e.classId === selectedClassId) : [];
+    }
+    if (viewMode === 'personal') {
+      return selectedTeacherUid ? entries.filter((e) => e.teacherUid === selectedTeacherUid) : [];
+    }
+    return entries;
+  }
+
+  // Every non-Principal staff member (including Exam Officer + Subject Teacher) is strictly scoped:
+  // - Personal timetable: ONLY their own periods (never another teacher's UID).
+  // - Class (general) timetable: ONLY their assigned Class Master class(es).
+  // - Master timetable: denied (returns empty).
+  if (viewMode === 'personal') {
+    return entries.filter((e) => e.teacherUid === member.uid);
+  }
+  if (viewMode === 'class') {
+    if (!selectedClassId) return [];
+    const allowedClassIds = new Set(getAuthorizedClassMasterIds(member, classes));
+    if (!allowedClassIds.has(selectedClassId)) return [];
+    return entries.filter((e) => e.classId === selectedClassId);
+  }
+  return [];
+}
+
 export function canTransitionTimetableStatus(
   from: TimetableStatus,
   to: TimetableStatus,
@@ -732,11 +819,13 @@ export function canTransitionTimetableStatus(
     }
   }
 
+  // Shortened 1–2 step publishing workflow: Principal can publish directly from Draft/Generated
+  // (or from any legacy intermediate status) once errorCount === 0.
   const allowedTransitions: Record<TimetableStatus, TimetableStatus[]> = {
-    Draft: ['Generated', 'Conflict Review'],
-    Generated: ['Generated', 'Conflict Review', 'Principal Review'],
-    'Conflict Review': ['Generated', 'Conflict Review', 'Principal Review'],
-    'Principal Review': ['Conflict Review', 'Generated', 'Approved'],
+    Draft: ['Generated', 'Conflict Review', 'Approved', 'Published'],
+    Generated: ['Generated', 'Conflict Review', 'Principal Review', 'Approved', 'Published'],
+    'Conflict Review': ['Generated', 'Conflict Review', 'Principal Review', 'Approved', 'Published'],
+    'Principal Review': ['Conflict Review', 'Generated', 'Approved', 'Published'],
     Approved: ['Conflict Review', 'Published'],
     Published: ['Superseded'],
     Superseded: [],
@@ -745,7 +834,7 @@ export function canTransitionTimetableStatus(
   if (!allowedTransitions[from]?.includes(to)) {
     return {
       allowed: false,
-      reason: `Cannot move timetable directly from "${from}" to "${to}". Follow Draft → Generated → Conflict Review → Principal Review → Approved → Published.`,
+      reason: `Cannot move timetable from "${from}" to "${to}".`,
     };
   }
   return { allowed: true };

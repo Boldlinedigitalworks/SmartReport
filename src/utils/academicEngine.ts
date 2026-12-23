@@ -79,6 +79,68 @@ export function resolveAssessmentConfig(
   return { maxCa1: 20, maxCa2: 20, maxExam: 60, label: 'Standard 20 / 20 / 60' };
 }
 
+export interface StrictWholeScoreParseResult {
+  empty: boolean;
+  valid: boolean;
+  value: number | null;
+  error?: string;
+}
+
+/**
+ * Parses a raw score string strictly as a non-negative whole number.
+ * Rejects decimals (15.5), negatives (-5), leading zeros (02, 010),
+ * spaces inside numbers, letters, symbols, and optional bounds violations.
+ * Empty strings return { empty: true, valid: true, value: null } (empty !== 0).
+ */
+export function parseStrictWholeScore(
+  raw: string | number | null | undefined,
+  max?: number,
+  label = 'Score'
+): StrictWholeScoreParseResult {
+  if (raw === null || raw === undefined) {
+    return { empty: true, valid: true, value: null };
+  }
+  if (typeof raw === 'number') {
+    if (Number.isNaN(raw) || !Number.isFinite(raw)) {
+      return { empty: false, valid: false, value: null, error: `${label} must be a valid whole number.` };
+    }
+    if (raw < 0) {
+      return { empty: false, valid: false, value: null, error: `${label} cannot be negative.` };
+    }
+    if (!Number.isInteger(raw)) {
+      return { empty: false, valid: false, value: null, error: `${label} must be a whole number (no decimals).` };
+    }
+    if (max !== undefined && raw > max) {
+      return { empty: false, valid: false, value: null, error: `${label} (${raw}) exceeds maximum (${max}).` };
+    }
+    return { empty: false, valid: true, value: raw };
+  }
+  const trimmed = String(raw).trim();
+  if (trimmed === '') {
+    return { empty: true, valid: true, value: null };
+  }
+  if (/^-\d/.test(trimmed)) {
+    return { empty: false, valid: false, value: null, error: `${label} cannot be negative.` };
+  }
+  if (/\./.test(trimmed)) {
+    return { empty: false, valid: false, value: null, error: `${label} must be a whole number (decimals are not allowed).` };
+  }
+  if (/^0\d+$/.test(trimmed)) {
+    return { empty: false, valid: false, value: null, error: `${label} cannot have leading zeros (e.g. enter "${Number(trimmed)}" instead of "${trimmed}").` };
+  }
+  if (!/^(0|[1-9]\d*)$/.test(trimmed)) {
+    return { empty: false, valid: false, value: null, error: `${label} must contain whole digits only (0–${max ?? 'max'}).` };
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n)) {
+    return { empty: false, valid: false, value: null, error: `${label} is not a valid whole number.` };
+  }
+  if (max !== undefined && n > max) {
+    return { empty: false, valid: false, value: null, error: `${label} (${n}) exceeds maximum (${max}).` };
+  }
+  return { empty: false, valid: true, value: n };
+}
+
 export function validateAssessmentScores(
   ca1: number | null,
   ca2: number | null,
@@ -99,10 +161,13 @@ export function validateAssessmentScores(
   const checkScore = (val: number | null, max: number, label: string): string | null => {
     if (val === null) return null;
     if (typeof val !== 'number' || Number.isNaN(val) || !Number.isFinite(val)) {
-      return `${label} must be a valid number.`;
+      return `${label} must be a valid whole number.`;
     }
     if (val < 0) {
       return `${label} cannot be negative.`;
+    }
+    if (!Number.isInteger(val)) {
+      return `${label} must be a whole number (no decimals).`;
     }
     if (val > max) {
       return `${label} (${val}) exceeds configured maximum (${max}).`;
@@ -435,7 +500,9 @@ export function canTransitionStatus(
     Submitted: ['Returned for correction', 'Verified'],
     'Returned for correction': ['Resubmitted', 'Draft'],
     Resubmitted: ['Returned for correction', 'Verified'],
-    Verified: ['Returned for correction', 'Approved'],
+    // Fast independent Exam Officer workflow: Verified can move directly to Report Card Generated
+    // (or legacy Approved -> Report Card Generated -> Published) without waiting for Principal approval.
+    Verified: ['Returned for correction', 'Approved', 'Report Card Generated'],
     Approved: ['Report Card Generated'],
     'Report Card Generated': ['Published'],
     Published: [],
@@ -546,9 +613,35 @@ export function normalizeCorrectionStatus(
 }
 
 /**
- * Enforces the 3-step post-approval correction workflow:
- * 1. Exam Officer reviews 'Pending Exam Officer' requests, enters corrected score, and forwards to Principal ('Awaiting Principal Approval') or rejects.
- * 2. Principal accepts ('Approved') or rejects ('Rejected') ONLY requests already corrected & forwarded by the Exam Officer ('Awaiting Principal Approval').
+ * Normalizes a student name for class-specific duplicate detection:
+ * trims outer whitespace, collapses internal whitespace, and lowercases.
+ */
+export function normalizeStudentNameForDuplicateCheck(name: string): string {
+  return (name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+/**
+ * Finds existing students in the SAME target class whose normalized name matches candidateName.
+ * Does NOT match students in other classes. Identical names may still be registered after confirmation.
+ */
+export function findDuplicateStudentsInClass(
+  students: Pick<Student, 'id' | 'classId' | 'fullName' | 'studentNumber' | 'status'>[],
+  classId: string,
+  candidateName: string
+): Pick<Student, 'id' | 'classId' | 'fullName' | 'studentNumber' | 'status'>[] {
+  const normalized = normalizeStudentNameForDuplicateCheck(candidateName);
+  if (!normalized || !classId) return [];
+  return students.filter(
+    (s) =>
+      s.classId === classId &&
+      normalizeStudentNameForDuplicateCheck(s.fullName) === normalized
+  );
+}
+
+/**
+ * Enforces the correction workflow:
+ * - Exam Officer reviews 'Pending Exam Officer' requests and may apply/approve directly or reject
+ *   (or accept legacy 'Awaiting Principal Approval' records).
  */
 export function canPerformCorrectionStep(
   status: CorrectionWorkflowStatus,
@@ -556,7 +649,7 @@ export function canPerformCorrectionStep(
 ): boolean {
   const normalized = normalizeCorrectionStatus(status);
   if (step === 'exam_officer_correct' || step === 'exam_officer_reject') {
-    return normalized === 'Pending Exam Officer';
+    return normalized === 'Pending Exam Officer' || normalized === 'Awaiting Principal Approval';
   }
   return normalized === 'Awaiting Principal Approval';
 }

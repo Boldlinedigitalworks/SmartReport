@@ -429,6 +429,7 @@ function SmartReportApp() {
   });
   const canViewDraftTimetables = readScopes.canViewAllTimetables;
   const canViewInvitations = readScopes.canViewInvitations;
+  const canViewUnpublishedReportCards = readScopes.canViewUnpublishedReportCards;
   useEffect(() => {
     if (viewMode !== 'school' || !activeEnv || !activeSchoolId || !authUid) {
       return;
@@ -438,6 +439,7 @@ function SmartReportApp() {
     const unsub = subscribeToSchoolDataset(activeEnv, activeSchoolId, {
       canViewDraftTimetables,
       canViewInvitations,
+      canViewUnpublishedReportCards,
       onPatch: (patch, meta) => {
         setActiveDataset((prev) => {
           if (!prev || prev.school.id !== activeSchoolId) return prev;
@@ -528,6 +530,7 @@ function SmartReportApp() {
     isVerifiedOwnerEmail,
     canViewDraftTimetables,
     canViewInvitations,
+    canViewUnpublishedReportCards,
   ]);
 
   // --- Auth handlers (Central Role-Based Login) ---

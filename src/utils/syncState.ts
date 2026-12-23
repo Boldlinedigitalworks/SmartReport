@@ -44,6 +44,7 @@ export interface SchoolReadScopes {
   canViewInvitations: boolean;
   canViewAllTimetables: boolean;
   canViewAuditLogs: boolean;
+  canViewUnpublishedReportCards: boolean;
 }
 
 /**
@@ -59,6 +60,7 @@ export function resolveSchoolReadScopes(params: {
       canViewInvitations: true,
       canViewAllTimetables: true,
       canViewAuditLogs: true,
+      canViewUnpublishedReportCards: true,
     };
   }
   const isActive = params.member?.status === 'Active';
@@ -69,6 +71,10 @@ export function resolveSchoolReadScopes(params: {
     canViewInvitations: isAdmin || has('manage_teachers'),
     canViewAllTimetables: has('manage_timetable') || has('manage_school_profile'),
     canViewAuditLogs: isAdmin || has('view_audit_logs'),
+    canViewUnpublishedReportCards:
+      has('generate_report_cards') ||
+      has('publish_report_cards') ||
+      has('print_download_report_cards'),
   };
 }
 

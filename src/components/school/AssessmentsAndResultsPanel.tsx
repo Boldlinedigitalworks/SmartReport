@@ -1,12 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  FileSpreadsheet,
   FileText,
   Lock,
   Printer,
   RotateCcw,
   Send,
+  Upload,
 } from 'lucide-react';
 import type {
   AssessmentRecord,
@@ -20,7 +22,9 @@ import type {
 import {
   buildClassResultSummaries,
   canPerformCorrectionStep,
+  formatClassFullLabel,
   normalizeCorrectionStatus,
+  parseStrictWholeScore,
   resolveAssessmentConfig,
   resolveGrade,
   validateAssessmentScores,
@@ -29,6 +33,14 @@ import {
   canTeacherAccessClassSubject,
   getEffectiveTeacherAssignments,
 } from '../../utils/academicStructure';
+import {
+  buildResultTemplateCsv,
+  buildResultTemplateXlsx,
+  parseCsvRows,
+  parseXlsxRows,
+  validateResultImportRows,
+  type ResultImportReport,
+} from '../../utils/excelResultIO';
 import { downloadBatchReportCardsPdf } from '../../utils/pdfReportCard';
 import { makeUniqueId } from '../../utils/security';
 import { MaintenanceNotice, StatusText } from '../StatusText';
@@ -59,9 +71,9 @@ export function ScoreEntryPanel({
     actionLabel: string
   ) => Promise<{ ok: boolean; error?: string } | boolean | void> | void;
 }) {
-  const isAdminOverride =
-    actor.roleTemplates.includes('principal') ||
-    actor.roleTemplates.includes('school_admin');
+  // Only staff with explicit Subject Teacher assignment enter scores.
+  // Principal is NOT granted routine exam score entry bypass unless dual-assigned.
+  const isAdminOverride = false;
 
   const assignedPairs = useMemo(
     () => getEffectiveTeacherAssignments(dataset, actor),
@@ -96,7 +108,20 @@ export function ScoreEntryPanel({
   const effectiveSubjectId = availableSubjects.some((s) => s.id === subjectId)
     ? subjectId
     : availableSubjects[0]?.id ?? '';
+  const selectedSubject = availableSubjects.find((s) => s.id === effectiveSubjectId);
   const [drafts, setDrafts] = useState<Record<string, { ca1: string; ca2: string; exam: string }>>({});
+  const [selectedStudentIds, setSelectedStudentIds] = useState<string[]>([]);
+  const [bulkField, setBulkField] = useState<'ca1' | 'ca2' | 'exam'>(canEnterCa ? 'ca1' : 'exam');
+  const [bulkValue, setBulkValue] = useState('');
+  const [pendingBulkOverwrite, setPendingBulkOverwrite] = useState<{
+    field: 'ca1' | 'ca2' | 'exam';
+    value: string;
+    targetIds: string[];
+    existingCount: number;
+  } | null>(null);
+  const [importReport, setImportReport] = useState<ResultImportReport | null>(null);
+  const [importFileName, setImportFileName] = useState('');
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -148,13 +173,109 @@ export function ScoreEntryPanel({
     }));
   };
 
-  const parseNum = (raw: string): number | null => {
-    if (raw.trim() === '') return null;
-    const n = Number(raw);
-    return Number.isNaN(n) ? Number.NaN : n;
+  const editableStudents = useMemo(
+    () =>
+      students.filter((stu) => {
+        const ex = getExisting(stu.id);
+        return !(ex && isLockedStatus(ex.status));
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [students, dataset.assessments, dataset.school.activeSessionId, dataset.school.activeTermId, effectiveClassId, effectiveSubjectId]
+  );
+
+  const effectiveSelectedIds = useMemo(() => {
+    const editableSet = new Set(editableStudents.map((s) => s.id));
+    return selectedStudentIds.filter((id) => editableSet.has(id));
+  }, [selectedStudentIds, editableStudents]);
+
+  const allEditableSelected =
+    editableStudents.length > 0 &&
+    editableStudents.every((s) => effectiveSelectedIds.includes(s.id));
+
+  const toggleStudentSelection = (id: string) => {
+    setSelectedStudentIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
   };
 
-  const commit = async (targetStatus: AssessmentStatus) => {
+  const toggleSelectAllStudents = () => {
+    if (allEditableSelected) {
+      setSelectedStudentIds([]);
+    } else {
+      setSelectedStudentIds(editableStudents.map((s) => s.id));
+    }
+  };
+
+  const maxForField = (f: 'ca1' | 'ca2' | 'exam') =>
+    f === 'ca1' ? cfg.maxCa1 : f === 'ca2' ? cfg.maxCa2 : cfg.maxExam;
+
+  const labelForField = (f: 'ca1' | 'ca2' | 'exam') =>
+    f === 'ca1' ? 'CA 1' : f === 'ca2' ? 'CA 2' : 'EXAM';
+
+  const applyBulkScoreValues = (
+    field: 'ca1' | 'ca2' | 'exam',
+    cleanVal: string,
+    targetIds: string[]
+  ) => {
+    setDrafts((prev) => {
+      const next = { ...prev };
+      for (const sid of targetIds) {
+        const cur = next[sid] ?? getValues(sid);
+        next[sid] = { ...cur, [field]: cleanVal };
+      }
+      return next;
+    });
+    const skipped = editableStudents.length - targetIds.length;
+    setFeedback(
+      `Applied ${labelForField(field)} = ${cleanVal} to ${targetIds.length} selected student${targetIds.length === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} not selected, left unchanged)` : ''}. Save or Submit to commit to the database.`
+    );
+    setBulkValue('');
+    setPendingBulkOverwrite(null);
+  };
+
+  const handleBulkApplyClick = () => {
+    setError('');
+    setFeedback('');
+    if (bulkField !== 'exam' && !canEnterCa) {
+      setError('You do not have permission to enter CA scores.');
+      return;
+    }
+    if (bulkField === 'exam' && !canEnterExam) {
+      setError('You do not have permission to enter Examination scores.');
+      return;
+    }
+    if (effectiveSelectedIds.length === 0) {
+      setError('Select at least one student checkbox before applying a bulk score.');
+      return;
+    }
+    const parsed = parseStrictWholeScore(bulkValue, maxForField(bulkField), labelForField(bulkField));
+    if (parsed.empty) {
+      setError(`Enter a whole number score (0–${maxForField(bulkField)}) to apply.`);
+      return;
+    }
+    if (!parsed.valid || parsed.value === null) {
+      setError(parsed.error || 'Enter a valid whole number.');
+      return;
+    }
+    const existingCount = effectiveSelectedIds.filter((sid) => {
+      const cur = getValues(sid)[bulkField];
+      return cur.trim() !== '';
+    }).length;
+    if (existingCount > 0) {
+      setPendingBulkOverwrite({
+        field: bulkField,
+        value: String(parsed.value),
+        targetIds: [...effectiveSelectedIds],
+        existingCount,
+      });
+      return;
+    }
+    applyBulkScoreValues(bulkField, String(parsed.value), effectiveSelectedIds);
+  };
+
+  const safeIdPart = (val: string) => val.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  const commit = async (targetStatus: AssessmentStatus, onlySelected: boolean) => {
     if (isSaving) return;
     setError('');
     setFeedback('');
@@ -170,19 +291,49 @@ export function ScoreEntryPanel({
       setError('Access denied: you are no longer assigned to enter scores for this class and subject.');
       return;
     }
+
+    const selectedSet = new Set(effectiveSelectedIds);
+    if (onlySelected && selectedSet.size === 0) {
+      setError('Select one or more students using the checkboxes first.');
+      return;
+    }
+
     const now = new Date().toISOString();
     const toSave: AssessmentRecord[] = [];
-    const safeIdPart = (val: string) => val.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const targetStudents = onlySelected
+      ? students.filter((s) => selectedSet.has(s.id))
+      : students;
+    const lockedCount = targetStudents.filter((stu) => {
+      const ex = getExisting(stu.id);
+      return Boolean(ex && isLockedStatus(ex.status));
+    }).length;
+    const notIncludedCount = onlySelected ? editableStudents.length - effectiveSelectedIds.length : 0;
 
-    for (const stu of students) {
+    for (const stu of targetStudents) {
       const existing = getExisting(stu.id);
       if (existing && isLockedStatus(existing.status)) {
         continue;
       }
       const vals = getValues(stu.id);
-      const ca1 = parseNum(vals.ca1);
-      const ca2 = parseNum(vals.ca2);
-      const exam = parseNum(vals.exam);
+      const pCa1 = parseStrictWholeScore(vals.ca1, cfg.maxCa1, 'CA 1');
+      if (!pCa1.valid) {
+        setError(`${stu.fullName}: ${pCa1.error}`);
+        return;
+      }
+      const pCa2 = parseStrictWholeScore(vals.ca2, cfg.maxCa2, 'CA 2');
+      if (!pCa2.valid) {
+        setError(`${stu.fullName}: ${pCa2.error}`);
+        return;
+      }
+      const pExam = parseStrictWholeScore(vals.exam, cfg.maxExam, 'Examination');
+      if (!pExam.valid) {
+        setError(`${stu.fullName}: ${pExam.error}`);
+        return;
+      }
+
+      const ca1 = pCa1.value;
+      const ca2 = pCa2.value;
+      const exam = pExam.value;
 
       const check = validateAssessmentScores(ca1, ca2, exam, cfg.maxCa1, cfg.maxCa2, cfg.maxExam);
       if (!check.valid) {
@@ -191,7 +342,7 @@ export function ScoreEntryPanel({
       }
 
       if (targetStatus === 'Submitted' && (ca1 === null || ca2 === null || exam === null)) {
-        setError(`Complete CA 1, CA 2, and Exam for ${stu.fullName} before submitting.`);
+        setError(`Complete CA 1, CA 2, and Exam (whole numbers) for ${stu.fullName} before submitting. Blank is not 0.`);
         return;
       }
 
@@ -242,7 +393,7 @@ export function ScoreEntryPanel({
     }
 
     if (toSave.length === 0) {
-      setError('All records in this subject are already verified, approved, or published.');
+      setError('No unlocked student records were ready to save.');
       return;
     }
 
@@ -250,24 +401,249 @@ export function ScoreEntryPanel({
     try {
       const outcome = await onSaveAssessments(
         toSave,
-        targetStatus === 'Submitted' ? 'Submitted Subject Assessments' : 'Saved Assessment Drafts'
+        targetStatus === 'Submitted'
+          ? `Submitted ${toSave.length} Subject Assessment${toSave.length === 1 ? '' : 's'}${onlySelected ? ' (Selective)' : ''}`
+          : `Saved ${toSave.length} Assessment Draft${toSave.length === 1 ? '' : 's'}${onlySelected ? ' (Selective)' : ''}`
       );
       if (outcome === false || (typeof outcome === 'object' && outcome !== null && !outcome.ok)) {
         const msg =
           typeof outcome === 'object' && outcome !== null && outcome.error
             ? outcome.error
-            : 'Scores could not be saved. Your entered values remain on screen — please try again.';
+            : `0 of ${toSave.length} student records were saved. Your entered values remain on screen — please try again.`;
         setError(msg);
         return;
       }
-      setDrafts({});
-      setFeedback(
-        targetStatus === 'Submitted'
-          ? `Submitted ${toSave.length} assessment records for review.`
-          : `Saved ${toSave.length} draft assessment records.`
-      );
+      // Clear only drafts for saved students so unselected drafts stay untouched
+      setDrafts((prev) => {
+        const next = { ...prev };
+        for (const r of toSave) {
+          delete next[r.studentId];
+        }
+        return next;
+      });
+      if (onlySelected) {
+        setSelectedStudentIds([]);
+      }
+      const actionVerb = targetStatus === 'Submitted' ? 'submitted' : 'saved';
+      const parts = [
+        `${toSave.length} student${toSave.length === 1 ? '' : 's'} ${actionVerb} successfully.`,
+      ];
+      if (notIncludedCount > 0) {
+        parts.push(`${notIncludedCount} student${notIncludedCount === 1 ? '' : 's'} ${notIncludedCount === 1 ? 'was' : 'were'} not included.`);
+      }
+      if (lockedCount > 0) {
+        parts.push(`${lockedCount} locked record${lockedCount === 1 ? '' : 's'} skipped.`);
+      }
+      setFeedback(parts.join(' '));
     } catch {
-      setError('Scores could not be saved right now. Your entered values remain on screen — please try again.');
+      setError(`0 of ${toSave.length} student records could be saved right now. Your entered values remain on screen.`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const buildTemplateParams = () => {
+    const activeSession = dataset.sessions.find((s) => s.id === dataset.school.activeSessionId);
+    const activeTerm = dataset.terms.find((t) => t.id === dataset.school.activeTermId);
+    const existingScoresByStudentNumber: Record<
+      string,
+      { ca1: number | null; ca2: number | null; exam: number | null }
+    > = {};
+    for (const stu of students) {
+      const ex = getExisting(stu.id);
+      if (ex) {
+        existingScoresByStudentNumber[stu.studentNumber] = {
+          ca1: ex.ca1,
+          ca2: ex.ca2,
+          exam: ex.exam,
+        };
+      }
+    }
+    return {
+      schoolName: dataset.school.name,
+      className: selectedClass
+        ? formatClassFullLabel(selectedClass.name, selectedClass.arm, selectedClass.departmentCode)
+        : effectiveClassId,
+      sessionName: activeSession?.name ?? '',
+      termName: activeTerm?.name ?? '',
+      subjectLabel: selectedSubject
+        ? `${selectedSubject.code} | ${selectedSubject.name}`
+        : effectiveSubjectId,
+      maxCa1: cfg.maxCa1,
+      maxCa2: cfg.maxCa2,
+      maxExam: cfg.maxExam,
+      students,
+      existingScoresByStudentNumber,
+    };
+  };
+
+  const handleDownloadXlsxTemplate = () => {
+    if (!effectiveClassId || !effectiveSubjectId || students.length === 0) {
+      setError('Select a class and subject with active students first.');
+      return;
+    }
+    const bytes = buildResultTemplateXlsx(buildTemplateParams());
+    const blob = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeName = `${selectedClass?.name ?? 'Class'}_${selectedSubject?.code ?? 'Subject'}_Template`
+      .replace(/[^a-zA-Z0-9_-]+/g, '_');
+    a.href = url;
+    a.download = `${safeName}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setFeedback(`Downloaded Excel template for ${students.length} registered student${students.length === 1 ? '' : 's'}.`);
+  };
+
+  const handleDownloadCsvTemplate = () => {
+    if (!effectiveClassId || !effectiveSubjectId || students.length === 0) {
+      setError('Select a class and subject with active students first.');
+      return;
+    }
+    const csv = buildResultTemplateCsv(buildTemplateParams());
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeName = `${selectedClass?.name ?? 'Class'}_${selectedSubject?.code ?? 'Subject'}_Template`
+      .replace(/[^a-zA-Z0-9_-]+/g, '_');
+    a.href = url;
+    a.download = `${safeName}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setFeedback(`Downloaded CSV template for ${students.length} registered student${students.length === 1 ? '' : 's'}.`);
+  };
+
+  const handleImportFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setError('');
+    setFeedback('');
+    if (!effectiveClassId || !effectiveSubjectId) {
+      setError('Select an authorized class and subject before importing scores.');
+      return;
+    }
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.xlsm') || lowerName.endsWith('.xlsb')) {
+      setError('Macro-enabled Excel files (.xlsm/.xlsb) are blocked for security. Upload a standard .xlsx or .csv file.');
+      return;
+    }
+    if (!lowerName.endsWith('.xlsx') && !lowerName.endsWith('.csv')) {
+      setError('Unsupported file format. Please upload an official .xlsx or .csv result file.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setError('File exceeds the 5 MB safety limit.');
+      return;
+    }
+    try {
+      const parsedRows = lowerName.endsWith('.xlsx')
+        ? parseXlsxRows(new Uint8Array(await file.arrayBuffer()))
+        : parseCsvRows(await file.text());
+
+      const existingAssessments = dataset.assessments.filter(
+        (a) =>
+          a.sessionId === dataset.school.activeSessionId &&
+          a.termId === dataset.school.activeTermId &&
+          a.classId === effectiveClassId &&
+          a.subjectId === effectiveSubjectId
+      );
+      const report = validateResultImportRows({
+        rows: parsedRows,
+        students,
+        existingAssessments,
+        expectedClassName: selectedClass
+          ? formatClassFullLabel(selectedClass.name, selectedClass.arm, selectedClass.departmentCode)
+          : undefined,
+        expectedSubjectLabel: selectedSubject
+          ? `${selectedSubject.code} | ${selectedSubject.name}`
+          : undefined,
+        maxCa1: cfg.maxCa1,
+        maxCa2: cfg.maxCa2,
+        maxExam: cfg.maxExam,
+        canEnterCa,
+        canEnterExam,
+      });
+      setImportFileName(file.name);
+      setImportReport(report);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to read the uploaded file.');
+    }
+  };
+
+  const handleConfirmImport = async () => {
+    if (!importReport || isSaving) return;
+    const validRows = importReport.rows.filter((r) => r.status === 'valid');
+    if (validRows.length === 0) {
+      setImportReport(null);
+      setError('No valid rows to import.');
+      return;
+    }
+    const now = new Date().toISOString();
+    const maxTotal = cfg.maxCa1 + cfg.maxCa2 + cfg.maxExam;
+    const toSave: AssessmentRecord[] = validRows.map((row) => {
+      const existing = getExisting(row.studentId);
+      const combinedCa =
+        row.ca1 !== null && row.ca2 !== null ? row.ca1 + row.ca2 : null;
+      const totalScore =
+        combinedCa !== null && row.exam !== null ? combinedCa + row.exam : null;
+      const g = totalScore !== null ? resolveGrade(totalScore, maxTotal, gradeBands) : null;
+      const generatedId = `as_${safeIdPart(dataset.school.activeTermId)}_${safeIdPart(effectiveSubjectId)}_${safeIdPart(row.studentId)}`;
+      return {
+        id: existing?.id ?? generatedId.slice(0, 128),
+        schoolId: dataset.school.id,
+        sessionId: dataset.school.activeSessionId,
+        termId: dataset.school.activeTermId,
+        classId: effectiveClassId,
+        subjectId: effectiveSubjectId,
+        studentId: row.studentId,
+        teacherUid: existing?.teacherUid ?? actor.uid,
+        ca1: row.ca1,
+        ca2: row.ca2,
+        exam: row.exam,
+        maxCa1: cfg.maxCa1,
+        maxCa2: cfg.maxCa2,
+        maxExam: cfg.maxExam,
+        combinedCa,
+        totalScore,
+        grade: g?.grade ?? null,
+        gradeDescription: g?.description ?? null,
+        status: existing?.status === 'Returned for correction' ? 'Returned for correction' : 'Draft',
+        returnReason: existing?.returnReason,
+        updatedBy: actor.uid,
+        updatedAt: now,
+        submittedAt: existing?.submittedAt,
+      };
+    });
+
+    setIsSaving(true);
+    try {
+      const outcome = await onSaveAssessments(
+        toSave,
+        `Imported ${toSave.length} Score Rows (${importFileName || 'Excel/CSV'})`
+      );
+      if (outcome === false || (typeof outcome === 'object' && outcome !== null && !outcome.ok)) {
+        const msg =
+          typeof outcome === 'object' && outcome !== null && outcome.error
+            ? outcome.error
+            : 'Imported scores could not be saved to the database. Nothing was changed.';
+        setError(msg);
+        return;
+      }
+      setDrafts((prev) => {
+        const next = { ...prev };
+        for (const r of toSave) delete next[r.studentId];
+        return next;
+      });
+      setFeedback(
+        `Import complete: ${toSave.length} saved as Draft, ${importReport.invalidCount} rejected, ${importReport.skippedCount} skipped.`
+      );
+      setImportReport(null);
+      setImportFileName('');
+    } catch {
+      setError('Failed to save imported scores. Please try again.');
     } finally {
       setIsSaving(false);
     }
@@ -275,22 +651,61 @@ export function ScoreEntryPanel({
 
   return (
     <div className="space-y-5">
-      <div>
-        <h2 className="text-xl font-bold text-slate-950">CA &amp; Examination Entry</h2>
-        <p className="text-sm text-slate-600 mt-0.5">
-          Enter CA 1 and CA 2 separately. C.A, Total, and Grade are calculated automatically.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-slate-950">CA &amp; Examination Entry</h2>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Enter whole numbers only (no decimals or leading zeros). Blank is not 0. Use checkboxes for bulk entry or selective saving.
+          </p>
+        </div>
+
+        {authorizedClasses.length > 0 && !maintenance?.underMaintenance && (canEnterCa || canEnterExam) && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDownloadXlsxTemplate}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-900 rounded-md hover:bg-slate-50"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+              Download .xlsx Template
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadCsvTemplate}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
+            >
+              <Download className="w-3.5 h-3.5" aria-hidden="true" />
+              CSV
+            </button>
+            <input
+              ref={importFileInputRef}
+              type="file"
+              accept=".xlsx,.csv"
+              className="sr-only"
+              onChange={handleImportFileChange}
+              aria-label="Import results Excel or CSV file"
+            />
+            <button
+              type="button"
+              onClick={() => importFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0F2A44] text-white rounded-md hover:bg-[#163A5F]"
+            >
+              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              Import Results
+            </button>
+          </div>
+        )}
       </div>
 
       {maintenance?.underMaintenance && (
         <MaintenanceNotice moduleLabel="CA and Examination Entry" reason={maintenance.reason} />
       )}
       <ActionNotice message={error} kind="error" duration="6s" onDismiss={() => setError('')} />
-      <ActionNotice message={feedback} kind="success" duration="4s" onDismiss={() => setFeedback('')} />
+      <ActionNotice message={feedback} kind="success" duration="6s" onDismiss={() => setFeedback('')} />
 
       {authorizedClasses.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-600">
-          No classes or subjects are currently assigned to your account. Ask your Class Master to assign you to approved class subjects before entering scores.
+          No classes or subjects are currently assigned to your account. Ask your Principal or Class Master to assign you to approved class subjects before entering scores.
         </div>
       ) : (
       <>
@@ -304,6 +719,7 @@ export function ScoreEntryPanel({
               onChange={(e) => {
                 setClassId(e.target.value);
                 setDrafts({});
+                setSelectedStudentIds([]);
               }}
               className="px-3 py-1.5 border border-slate-300 rounded text-sm bg-white"
             >
@@ -320,6 +736,7 @@ export function ScoreEntryPanel({
               onChange={(e) => {
                 setSubjectId(e.target.value);
                 setDrafts({});
+                setSelectedStudentIds([]);
               }}
               className="px-3 py-1.5 border border-slate-300 rounded text-sm bg-white"
             >
@@ -330,15 +747,76 @@ export function ScoreEntryPanel({
           </div>
         </div>
         <p className="text-xs font-mono text-slate-600">
-          Max Marks: CA1 {cfg.maxCa1} · CA2 {cfg.maxCa2} · Exam {cfg.maxExam}
+          Max Whole Marks: CA1 {cfg.maxCa1} · CA2 {cfg.maxCa2} · Exam {cfg.maxExam}
         </p>
       </div>
+
+      {/* Bulk Selection Score Entry Toolbar */}
+      {!maintenance?.underMaintenance && (canEnterCa || canEnterExam) && editableStudents.length > 0 && (
+        <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={toggleSelectAllStudents}
+              className="px-2.5 py-1.5 font-medium bg-white border border-slate-300 rounded hover:bg-slate-100 text-slate-800"
+            >
+              {allEditableSelected ? 'Deselect All' : `Select All (${editableStudents.length})`}
+            </button>
+            <span className="font-mono text-slate-700">
+              <strong>{effectiveSelectedIds.length}</strong> selected
+              {editableStudents.length !== students.length && (
+                <span className="text-slate-500"> · {students.length - editableStudents.length} locked</span>
+              )}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <label htmlFor="bulk-field" className="text-slate-600 font-medium">Bulk Apply:</label>
+            <select
+              id="bulk-field"
+              value={bulkField}
+              onChange={(e) => setBulkField(e.target.value as 'ca1' | 'ca2' | 'exam')}
+              className="px-2 py-1.5 border border-slate-300 rounded bg-white text-xs"
+            >
+              {canEnterCa && <option value="ca1">CA 1 (0–{cfg.maxCa1})</option>}
+              {canEnterCa && <option value="ca2">CA 2 (0–{cfg.maxCa2})</option>}
+              {canEnterExam && <option value="exam">EXAM (0–{cfg.maxExam})</option>}
+            </select>
+            <input
+              type="text"
+              inputMode="numeric"
+              aria-label="Bulk whole-number score value"
+              value={bulkValue}
+              onChange={(e) => setBulkValue(e.target.value)}
+              placeholder={`0–${maxForField(bulkField)}`}
+              className="w-20 px-2 py-1.5 border border-slate-300 rounded font-mono text-right bg-white"
+            />
+            <button
+              type="button"
+              disabled={effectiveSelectedIds.length === 0 || isSaving}
+              onClick={handleBulkApplyClick}
+              className="px-3 py-1.5 font-semibold bg-blue-900 text-white rounded hover:bg-blue-800 disabled:opacity-40"
+            >
+              Apply to Selected ({effectiveSelectedIds.length})
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600 uppercase">
             <tr>
-              <th className="py-3 px-4 w-12">S/N</th>
+              <th className="py-3 px-3 w-10 text-center">
+                <input
+                  type="checkbox"
+                  aria-label="Select all editable students"
+                  checked={allEditableSelected}
+                  disabled={editableStudents.length === 0}
+                  onChange={toggleSelectAllStudents}
+                />
+              </th>
+              <th className="py-3 px-3 w-12">S/N</th>
               <th className="py-3 px-4">STUDENT</th>
               <th className="py-3 px-3 text-right">CA 1</th>
               <th className="py-3 px-3 text-right">CA 2</th>
@@ -352,54 +830,80 @@ export function ScoreEntryPanel({
           <tbody className="divide-y divide-slate-200">
             {students.map((stu, idx) => {
               const ex = getExisting(stu.id);
+              const isRowLocked = Boolean(ex && isLockedStatus(ex.status));
               const locked =
                 isSaving ||
                 Boolean(maintenance?.underMaintenance) ||
-                isLockedStatus(ex?.status);
+                isRowLocked;
               const vals = getValues(stu.id);
-              const ca1 = parseNum(vals.ca1);
-              const ca2 = parseNum(vals.ca2);
-              const exam = parseNum(vals.exam);
-              const check = validateAssessmentScores(ca1, ca2, exam, cfg.maxCa1, cfg.maxCa2, cfg.maxExam);
+              const p1 = parseStrictWholeScore(vals.ca1, cfg.maxCa1, 'CA 1');
+              const p2 = parseStrictWholeScore(vals.ca2, cfg.maxCa2, 'CA 2');
+              const pe = parseStrictWholeScore(vals.exam, cfg.maxExam, 'Exam');
+              const ca1 = p1.valid ? p1.value : null;
+              const ca2 = p2.valid ? p2.value : null;
+              const exam = pe.valid ? pe.value : null;
+              const allParsedValid = p1.valid && p2.valid && pe.valid;
+              const check = allParsedValid
+                ? validateAssessmentScores(ca1, ca2, exam, cfg.maxCa1, cfg.maxCa2, cfg.maxExam)
+                : { valid: false, combinedCa: null, totalScore: null };
               const g =
                 check.valid && check.totalScore !== null
                   ? resolveGrade(check.totalScore, cfg.maxCa1 + cfg.maxCa2 + cfg.maxExam, gradeBands)
                   : null;
+              const isChecked = effectiveSelectedIds.includes(stu.id);
 
               return (
-                <tr key={stu.id} className="hover:bg-slate-50">
-                  <td className="py-2.5 px-4 font-mono text-xs text-slate-500">{idx + 1}</td>
+                <tr key={stu.id} className={isChecked ? 'bg-blue-50/40' : 'hover:bg-slate-50'}>
+                  <td className="py-2.5 px-3 text-center">
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${stu.fullName}`}
+                      checked={isChecked}
+                      disabled={isRowLocked || isSaving}
+                      onChange={() => toggleStudentSelection(stu.id)}
+                    />
+                  </td>
+                  <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
                   <td className="py-2.5 px-4">
                     <p className="font-medium text-slate-900">{stu.fullName}</p>
                     <p className="text-xs font-mono text-slate-500">{stu.studentNumber}</p>
                     {ex?.returnReason && (
                       <p className="text-xs text-red-700 mt-0.5">Returned: {ex.returnReason}</p>
                     )}
+                    {(!p1.valid || !p2.valid || !pe.valid) && (
+                      <p className="text-[11px] text-red-700 mt-0.5">
+                        {p1.error || p2.error || pe.error}
+                      </p>
+                    )}
                   </td>
                   <td className="py-2.5 px-3 text-right">
                     <input
-                      type="number"
-                      step="0.5"
-                      min={0}
-                      max={cfg.maxCa1}
+                      type="text"
+                      inputMode="numeric"
                       disabled={locked || !canEnterCa}
                       aria-label={`CA 1 for ${stu.fullName}`}
+                      aria-invalid={!p1.valid}
                       value={vals.ca1}
                       onChange={(e) => setField(stu.id, 'ca1', e.target.value)}
-                      className="w-20 px-2 py-1 border border-slate-300 rounded text-right font-mono tabular-nums text-sm disabled:bg-slate-100"
+                      placeholder="—"
+                      className={`w-16 px-2 py-1 border rounded text-right font-mono tabular-nums text-sm disabled:bg-slate-100 ${
+                        !p1.valid ? 'border-red-500 bg-red-50 text-red-900' : 'border-slate-300'
+                      }`}
                     />
                   </td>
                   <td className="py-2.5 px-3 text-right">
                     <input
-                      type="number"
-                      step="0.5"
-                      min={0}
-                      max={cfg.maxCa2}
+                      type="text"
+                      inputMode="numeric"
                       disabled={locked || !canEnterCa}
                       aria-label={`CA 2 for ${stu.fullName}`}
+                      aria-invalid={!p2.valid}
                       value={vals.ca2}
                       onChange={(e) => setField(stu.id, 'ca2', e.target.value)}
-                      className="w-20 px-2 py-1 border border-slate-300 rounded text-right font-mono tabular-nums text-sm disabled:bg-slate-100"
+                      placeholder="—"
+                      className={`w-16 px-2 py-1 border rounded text-right font-mono tabular-nums text-sm disabled:bg-slate-100 ${
+                        !p2.valid ? 'border-red-500 bg-red-50 text-red-900' : 'border-slate-300'
+                      }`}
                     />
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-700">
@@ -407,15 +911,17 @@ export function ScoreEntryPanel({
                   </td>
                   <td className="py-2.5 px-3 text-right">
                     <input
-                      type="number"
-                      step="0.5"
-                      min={0}
-                      max={cfg.maxExam}
+                      type="text"
+                      inputMode="numeric"
                       disabled={locked || !canEnterExam}
                       aria-label={`Examination score for ${stu.fullName}`}
+                      aria-invalid={!pe.valid}
                       value={vals.exam}
                       onChange={(e) => setField(stu.id, 'exam', e.target.value)}
-                      className="w-20 px-2 py-1 border border-slate-300 rounded text-right font-mono tabular-nums text-sm disabled:bg-slate-100"
+                      placeholder="—"
+                      className={`w-16 px-2 py-1 border rounded text-right font-mono tabular-nums text-sm disabled:bg-slate-100 ${
+                        !pe.valid ? 'border-red-500 bg-red-50 text-red-900' : 'border-slate-300'
+                      }`}
                     />
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums text-slate-950">
@@ -435,26 +941,214 @@ export function ScoreEntryPanel({
       </div>
 
       {!maintenance?.underMaintenance && (canEnterCa || canEnterExam || canSubmit) && (
-        <div className="flex flex-wrap justify-end gap-2">
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={() => void commit('Draft')}
-            className="px-4 py-2 text-sm font-medium bg-white border border-slate-300 text-slate-900 rounded-md hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed"
-          >
-            {isSaving ? 'Saving...' : 'Save Drafts'}
-          </button>
-          {canSubmit && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-slate-500">
+            {effectiveSelectedIds.length > 0
+              ? `${effectiveSelectedIds.length} selected · ${editableStudents.length - effectiveSelectedIds.length} unselected will remain unchanged.`
+              : `No checkboxes selected — save/submit buttons apply to all ${editableStudents.length} editable students.`}
+          </p>
+          <div className="flex flex-wrap justify-end gap-2">
+            {effectiveSelectedIds.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  disabled={isSaving}
+                  onClick={() => void commit('Draft', true)}
+                  className="px-3.5 py-2 text-xs font-semibold bg-white border border-blue-900 text-blue-900 rounded-md hover:bg-blue-50 disabled:opacity-60"
+                >
+                  Save Selected Drafts ({effectiveSelectedIds.length})
+                </button>
+                {canSubmit && (
+                  <button
+                    type="button"
+                    disabled={isSaving}
+                    onClick={() => void commit('Submitted', true)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-60"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    Submit Selected ({effectiveSelectedIds.length})
+                  </button>
+                )}
+              </>
+            )}
             <button
               type="button"
               disabled={isSaving}
-              onClick={() => void commit('Submitted')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-60 disabled:cursor-not-allowed"
+              onClick={() => void commit('Draft', false)}
+              className="px-4 py-2 text-sm font-medium bg-white border border-slate-300 text-slate-900 rounded-md hover:bg-slate-50 disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <Send className="w-4 h-4" aria-hidden="true" />
-              {isSaving ? 'Submitting...' : 'Submit Assessments'}
+              {isSaving ? 'Saving...' : 'Save All Drafts'}
             </button>
-          )}
+            {canSubmit && effectiveSelectedIds.length === 0 && (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => void commit('Submitted', false)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                <Send className="w-4 h-4" aria-hidden="true" />
+                {isSaving ? 'Submitting...' : 'Submit Assessments'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Overwrite Confirmation Modal */}
+      {pendingBulkOverwrite && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="bulk-overwrite-title">
+          <div className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-md w-full p-5 space-y-4">
+            <h3 id="bulk-overwrite-title" className="text-base font-bold text-slate-950">
+              Overwrite Existing {labelForField(pendingBulkOverwrite.field)} Scores?
+            </h3>
+            <p className="text-sm text-slate-700">
+              <strong>{pendingBulkOverwrite.existingCount}</strong> of the <strong>{pendingBulkOverwrite.targetIds.length}</strong> selected student(s) already have a saved or entered {labelForField(pendingBulkOverwrite.field)} score. Replace them with <strong>{pendingBulkOverwrite.value}</strong>?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingBulkOverwrite(null)}
+                className="px-3.5 py-1.5 text-sm font-medium border border-slate-300 rounded text-slate-800 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  applyBulkScoreValues(
+                    pendingBulkOverwrite.field,
+                    pendingBulkOverwrite.value,
+                    pendingBulkOverwrite.targetIds
+                  )
+                }
+                className="px-3.5 py-1.5 text-sm font-semibold bg-blue-900 text-white rounded hover:bg-blue-800"
+              >
+                Confirm Overwrite
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Excel / CSV Import Preview Modal */}
+      {importReport && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="import-preview-title">
+          <div className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-4xl w-full max-h-[85vh] flex flex-col">
+            <div className="p-5 border-b border-slate-200 flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 id="import-preview-title" className="text-base font-bold text-slate-950">
+                  Import Preview — {importFileName}
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Review valid, conflicting, invalid, and skipped rows before saving as Draft.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs font-mono">
+                <span className="px-2 py-0.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded">
+                  Valid: {importReport.validCount}
+                </span>
+                {importReport.conflictCount > 0 && (
+                  <span className="px-2 py-0.5 bg-amber-50 border border-amber-200 text-amber-900 rounded">
+                    Overwrites: {importReport.conflictCount}
+                  </span>
+                )}
+                <span className="px-2 py-0.5 bg-red-50 border border-red-200 text-red-800 rounded">
+                  Invalid: {importReport.invalidCount}
+                </span>
+                <span className="px-2 py-0.5 bg-slate-100 border border-slate-200 text-slate-700 rounded">
+                  Skipped: {importReport.skippedCount}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3 flex-1">
+              {importReport.fileError && (
+                <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded text-sm text-red-800">
+                  {importReport.fileError}
+                </div>
+              )}
+              {importReport.warnings.map((w, i) => (
+                <div key={i} className="p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900">
+                  {w}
+                </div>
+              ))}
+              {importReport.conflictCount > 0 && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900">
+                  <strong>{importReport.conflictCount}</strong> valid row(s) differ from existing saved scores and will overwrite them if you confirm.
+                </div>
+              )}
+              {importReport.rows.length > 0 && (
+                <table className="w-full text-xs border border-slate-200">
+                  <thead className="bg-slate-50 text-left text-slate-600 uppercase">
+                    <tr>
+                      <th className="py-2 px-2">Row</th>
+                      <th className="py-2 px-2">Student ID</th>
+                      <th className="py-2 px-2">Name</th>
+                      <th className="py-2 px-2 text-right">CA1</th>
+                      <th className="py-2 px-2 text-right">CA2</th>
+                      <th className="py-2 px-2 text-right">EXAM</th>
+                      <th className="py-2 px-2">Result</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {importReport.rows.map((r) => (
+                      <tr
+                        key={`${r.rowNumber}-${r.studentNumber}`}
+                        className={
+                          r.status === 'invalid'
+                            ? 'bg-red-50/70'
+                            : r.hasConflict
+                            ? 'bg-amber-50/60'
+                            : ''
+                        }
+                      >
+                        <td className="py-1.5 px-2 font-mono">{r.rowNumber}</td>
+                        <td className="py-1.5 px-2 font-mono">{r.studentNumber}</td>
+                        <td className="py-1.5 px-2 font-medium">{r.studentName}</td>
+                        <td className="py-1.5 px-2 text-right font-mono">{r.ca1 ?? '—'}</td>
+                        <td className="py-1.5 px-2 text-right font-mono">{r.ca2 ?? '—'}</td>
+                        <td className="py-1.5 px-2 text-right font-mono">{r.exam ?? '—'}</td>
+                        <td className="py-1.5 px-2">
+                          {r.status === 'valid' ? (
+                            <span className={r.hasConflict ? 'text-amber-900 font-medium' : 'text-emerald-800 font-medium'}>
+                              {r.hasConflict
+                                ? `Overwrite (${r.existingCa1 ?? '—'}/${r.existingCa2 ?? '—'}/${r.existingExam ?? '—'})`
+                                : 'Ready'}
+                            </span>
+                          ) : (
+                            <span className={r.status === 'invalid' ? 'text-red-800' : 'text-slate-500'}>
+                              {r.reason}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="p-4 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setImportReport(null);
+                  setImportFileName('');
+                }}
+                className="px-4 py-2 text-sm font-medium border border-slate-300 rounded text-slate-800 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(importReport.fileError) || importReport.validCount === 0 || isSaving}
+                onClick={() => void handleConfirmImport()}
+                className="px-4 py-2 text-sm font-semibold bg-[#0F2A44] text-white rounded hover:bg-[#163A5F] disabled:opacity-40"
+              >
+                {isSaving ? 'Saving...' : `Confirm & Save ${importReport.validCount} Valid Row${importReport.validCount === 1 ? '' : 's'}`}
+              </button>
+            </div>
+          </div>
         </div>
       )}
       </>
@@ -614,15 +1308,13 @@ export function ClassResultsApprovalPanel({
       <div>
         <h2 className="text-xl font-bold text-[#0F2A44]">
           {mode === 'verify'
-            ? 'Result Verification (Exam Officer)'
-            : mode === 'approve'
-            ? 'Results & Final Approval (Principal)'
+            ? 'Result Verification & Finalization (Exam Officer)'
             : mode === 'review'
-            ? 'Class Result Review & Submission'
-            : 'Class Results, Verification & Approval'}
+            ? 'Class Result Monitoring & Submission'
+            : 'Class Results & Verification'}
         </h2>
         <p className="text-sm text-slate-600 mt-0.5">
-          Workflow: Draft → Submitted → Verified (Exam Officer) → Approved (Principal) → Report Card Generated → Published (Exam Officer).
+          Workflow: Draft → Submitted → Verified (Exam Officer) → Report Card Generated → Published (Exam Officer).
         </p>
       </div>
 
@@ -760,15 +1452,22 @@ export function ClassResultsApprovalPanel({
                     <StatusText status={row.isComplete ? row.overallStatus : 'Draft'} className="text-xs" />
                   </td>
                   <td className="py-3 px-4 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      disabled={!row.isComplete}
-                      onClick={() => openDraftPreview(row)}
-                      className="inline-flex items-center gap-1 text-xs font-medium text-blue-900 hover:underline disabled:opacity-40"
-                    >
-                      <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                      Preview
-                    </button>
+                    {canPrintDownload || row.overallStatus === 'Published' ? (
+                      <button
+                        type="button"
+                        disabled={!row.isComplete}
+                        onClick={() => openDraftPreview(row)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-blue-900 hover:underline disabled:opacity-40"
+                      >
+                        <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                        Preview
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                        <Lock className="w-3 h-3" aria-hidden="true" />
+                        Unpublished
+                      </span>
+                    )}
                   </td>
                 </tr>
               );
@@ -831,7 +1530,7 @@ export function ClassResultsApprovalPanel({
                 );
                 onVerifyClass(classId, toVerify);
                 setFeedback(
-                  `Verified ${toVerify.length} student result(s) and forwarded to Principal for final approval.`
+                  `Verified ${toVerify.length} student result(s). You can now generate and publish report cards under Report Cards.`
                 );
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-indigo-700 text-white rounded-md hover:bg-indigo-800 disabled:opacity-40"
@@ -840,33 +1539,27 @@ export function ClassResultsApprovalPanel({
               Verify Submitted ({submittedCount})
             </button>
           )}
-          {canApprove && !processingMaintenance?.underMaintenance && (
+          {canApprove && readyForPrincipalApproval.length > 0 && !processingMaintenance?.underMaintenance && (
             <button
               type="button"
-              disabled={readyForPrincipalApproval.length === 0}
-              title={
-                readyForPrincipalApproval.length === 0
-                  ? 'Exam Officer must verify submitted results before Principal approval.'
-                  : 'Approve verified class results'
-              }
               onClick={() => {
                 onApproveClass(classId, readyForPrincipalApproval, overrides);
                 setFeedback(
-                  `Approved ${readyForPrincipalApproval.length} verified student result(s). Exam Officer may now generate report cards.`
+                  `Finalized ${readyForPrincipalApproval.length} verified student result(s). Ready to generate & publish report cards.`
                 );
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-[#0F2A44] text-white rounded-md hover:bg-[#163A5F] disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-[#0F2A44] text-white rounded-md hover:bg-[#163A5F]"
             >
               <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-              Approve Verified ({readyForPrincipalApproval.length})
+              Finalize Verified ({readyForPrincipalApproval.length})
             </button>
           )}
         </div>
       </div>
 
-      {verifiedCount === 0 && canApprove && completeCount > 0 && (
-        <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-xs text-amber-900">
-          Separation of duties active: results must first be verified by the <strong>Exam Officer</strong> before the Principal can approve them.
+      {verifiedCount > 0 && canVerify && (
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-900">
+          Exam Officer independent workflow: <strong>{verifiedCount}</strong> verified student result(s) can be turned into report cards directly under <strong>Report Cards</strong> without waiting for Principal approval.
         </div>
       )}
     </div>
@@ -901,9 +1594,13 @@ export function ReportCardsAndHistoryPanel({
   const [batchCards, setBatchCards] = useState<{ cards: ReportCardSnapshot[]; label: string } | null>(null);
   const [actionMsg, setActionMsg] = useState('');
 
-  // Deduplicate to latest snapshot per student/session/term while preserving full list for class export
+  // STRICT PRIVACY (Part 8): Only Exam Officer / System Owner can see unpublished report cards.
+  // Principal, Class Master, and Subject Teacher may ONLY view Published report cards.
+  const canViewUnpublished = canGenerate || canPublish || canPrintDownload;
+
   const filtered = useMemo(() => {
     const base = dataset.reportCards.filter((rc) => {
+      if (!canViewUnpublished && rc.status !== 'Published') return false;
       if (studentFilter !== 'all' && rc.studentId !== studentFilter) return false;
       if (classFilter !== 'all' && rc.classId !== classFilter) return false;
       return true;
@@ -911,19 +1608,19 @@ export function ReportCardsAndHistoryPanel({
     return [...base].sort((a, b) => {
       return a.studentName.trim().localeCompare(b.studentName.trim(), undefined, { sensitivity: 'base' });
     });
-  }, [dataset.reportCards, studentFilter, classFilter]);
+  }, [dataset.reportCards, studentFilter, classFilter, canViewUnpublished]);
 
   const approvedFiltered = filtered.filter((rc) =>
     ['Approved', 'Report Card Generated', 'Published'].includes(rc.status)
   );
   const readyToGenerateClasses = useMemo(() => {
-    const approvedAssessments = dataset.assessments.filter(
+    const readyAssessments = dataset.assessments.filter(
       (a) =>
         a.sessionId === dataset.school.activeSessionId &&
         a.termId === dataset.school.activeTermId &&
-        a.status === 'Approved'
+        (a.status === 'Verified' || a.status === 'Approved')
     );
-    const ids = new Set(approvedAssessments.map((a) => a.classId));
+    const ids = new Set(readyAssessments.map((a) => a.classId));
     return dataset.classes.filter((c) => ids.has(c.id));
   }, [dataset.assessments, dataset.classes, dataset.school.activeSessionId, dataset.school.activeTermId]);
   const generatedUnpublished = filtered.filter(
@@ -1157,7 +1854,9 @@ export function ReportCardsAndHistoryPanel({
 
       {filtered.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-sm text-slate-600">
-          No approved report cards exist yet. Approve complete class results under <strong>Results &amp; Approval</strong> first.
+          {canViewUnpublished
+            ? 'No report cards have been generated yet. Verify submitted class results under Result Verification, then click Generate Cards above.'
+            : 'No published report cards are available yet. Unpublished report cards are restricted until the Exam Officer publishes them.'}
         </div>
       ) : (
         <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
@@ -1258,7 +1957,11 @@ export function CorrectionsPanel({
   const approvedRecords = useMemo(
     () =>
       dataset.assessments.filter(
-        (a) => a.status === 'Approved' || a.status === 'Published'
+        (a) =>
+          a.status === 'Verified' ||
+          a.status === 'Approved' ||
+          a.status === 'Report Card Generated' ||
+          a.status === 'Published'
       ),
     [dataset.assessments]
   );
@@ -1372,11 +2075,12 @@ export function CorrectionsPanel({
       return;
     }
     const max = selectedFieldMax;
-    const rawVal = proposedValue.trim() === '' ? selectedFieldCurrent : Number(proposedValue);
-    if (Number.isNaN(rawVal) || rawVal < 0 || rawVal > max) {
-      setError(`Proposed ${field.toUpperCase()} score must be between 0 and ${max}.`);
+    const parsed = parseStrictWholeScore(proposedValue, max, field.toUpperCase());
+    if (parsed.empty || !parsed.valid || parsed.value === null) {
+      setError(parsed.error || `Requested ${field.toUpperCase()} score must be a whole number between 0 and ${max}.`);
       return;
     }
+    const rawVal = parsed.value;
     if (!reason.trim()) {
       setError('Provide a clear reason for requesting this score correction.');
       return;
@@ -1405,16 +2109,16 @@ export function CorrectionsPanel({
     });
     setProposedValue('');
     setReason('');
-    setFeedback('Correction request sent to the Exam Officer for verification and adjustment.');
+    setFeedback('Correction request sent to the Exam Officer for verification and update.');
   };
 
   const handleOfficerAction = (
     c: ResultCorrectionRequest,
-    outcome: 'Awaiting Principal Approval' | 'Rejected'
+    outcome: 'Awaiting Principal Approval' | 'Approved' | 'Rejected'
   ) => {
     setError('');
     setFeedback('');
-    const rawScore = officerScores[c.id] !== undefined ? Number(officerScores[c.id]) : c.proposedValue;
+    const rawScoreStr = officerScores[c.id] !== undefined ? officerScores[c.id] : String(c.proposedValue);
     const rec = dataset.assessments.find(
       (a) =>
         a.studentId === c.studentId &&
@@ -1429,15 +2133,24 @@ export function CorrectionsPanel({
         ? rec.maxCa2
         : rec.maxExam
       : 100;
-    if (outcome === 'Awaiting Principal Approval' && (Number.isNaN(rawScore) || rawScore < 0 || rawScore > max)) {
-      setError(`Corrected ${c.field.toUpperCase()} score must be between 0 and ${max}.`);
+    const parsedScore = parseStrictWholeScore(rawScoreStr, max, c.field.toUpperCase());
+    if (outcome !== 'Rejected' && (parsedScore.empty || !parsedScore.valid || parsedScore.value === null)) {
+      setError(parsedScore.error || `Corrected ${c.field.toUpperCase()} score must be a whole number between 0 and ${max}.`);
       return;
     }
-    const note = (officerNotes[c.id] ?? '').trim() || (outcome === 'Rejected' ? 'Insufficient evidence' : 'Score verified and corrected by Exam Officer');
-    onExamOfficerCorrect(c, outcome, outcome === 'Rejected' ? c.proposedValue : rawScore, note);
+    const note =
+      (officerNotes[c.id] ?? '').trim() ||
+      (outcome === 'Rejected' ? 'Insufficient evidence' : 'Score verified and updated by Exam Officer');
+    const finalValue = outcome === 'Rejected' ? c.proposedValue : (parsedScore.value ?? c.proposedValue);
+    if (outcome === 'Approved') {
+      onDecideCorrection({ ...c, proposedValue: finalValue }, 'Approved', note);
+      setFeedback(`Correction for ${c.studentName} applied directly. Regenerate their report card if already generated.`);
+      return;
+    }
+    onExamOfficerCorrect(c, outcome, finalValue, note);
     setFeedback(
       outcome === 'Awaiting Principal Approval'
-        ? `Correction for ${c.studentName} verified and forwarded to Principal for final acceptance.`
+        ? `Correction for ${c.studentName} updated.`
         : `Correction request for ${c.studentName} rejected.`
     );
   };
@@ -1624,14 +2337,12 @@ export function CorrectionsPanel({
                 </label>
                 <input
                   id="cor-val"
-                  type="number"
-                  step="0.5"
-                  min={0}
-                  max={selectedFieldMax}
+                  type="text"
+                  inputMode="numeric"
                   required
                   value={proposedValue}
                   onChange={(e) => setProposedValue(e.target.value)}
-                  placeholder={`Current: ${selectedFieldCurrent}`}
+                  placeholder={`Whole number 0–${selectedFieldMax}`}
                   className="w-full px-3 py-2 border border-slate-300 rounded text-sm font-mono tabular-nums"
                 />
               </div>
@@ -1808,8 +2519,8 @@ export function CorrectionsPanel({
                         <div className="flex flex-col items-end gap-1.5 min-w-[210px]">
                           <div className="flex items-center gap-1.5 w-full">
                             <input
-                              type="number"
-                              step="0.5"
+                              type="text"
+                              inputMode="numeric"
                               aria-label={`Corrected score for ${c.studentName}`}
                               value={officerVal}
                               onChange={(e) =>
@@ -1830,10 +2541,10 @@ export function CorrectionsPanel({
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => handleOfficerAction(c, 'Awaiting Principal Approval')}
-                              className="px-2.5 py-1 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800 whitespace-nowrap"
+                              onClick={() => handleOfficerAction(c, 'Approved')}
+                              className="px-2.5 py-1 text-xs font-medium bg-emerald-700 text-white rounded hover:bg-emerald-800 whitespace-nowrap"
                             >
-                              Correct &amp; Forward
+                              Verify &amp; Apply
                             </button>
                             <button
                               type="button"

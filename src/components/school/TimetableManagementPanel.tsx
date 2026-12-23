@@ -36,13 +36,19 @@ import {
   buildDayScheduleSlots,
   buildDefaultTimetableConfig,
   canTransitionTimetableStatus,
+  canViewAllTimetables,
+  filterTimetableEntriesForViewer,
   generateTimetableEntries,
   getActiveTeachersForClassSubject,
   getApplicableClassesForConfig,
   getAuthoritativeAllocations,
+  getAuthorizedClassesForTimetableViewer,
+  getAuthorizedClassMasterIds,
+  getAuthorizedTeachersForTimetableViewer,
   getDaySchedule,
   getPublishedTimetableForTerm,
   validateTimetable,
+  type TimetableViewerAccessMode,
 } from '../../utils/timetableEngine';
 import {
   downloadClassTimetablePdf,
@@ -55,12 +61,7 @@ import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import { ActionNotice } from '../ActionNotice';
 import { TimetablePrintSheet } from './TimetablePrintSheet';
 
-export type TimetableAccessMode =
-  | 'manage'
-  | 'exam_officer'
-  | 'class_master'
-  | 'subject_teacher'
-  | 'oversight';
+export type TimetableAccessMode = TimetableViewerAccessMode;
 
 type PanelTab =
   | 'config'
@@ -71,13 +72,9 @@ type PanelTab =
   | 'master_view'
   | 'history';
 
-const WORKFLOW_STEPS: TimetableStatus[] = [
-  'Draft',
-  'Generated',
-  'Conflict Review',
-  'Principal Review',
-  'Approved',
-  'Published',
+const WORKFLOW_STEPS: Array<{ status: TimetableStatus; label: string }> = [
+  { status: 'Generated', label: '1. Generate & Edit' },
+  { status: 'Published', label: '2. Publish Live' },
 ];
 
 function statusBadgeClass(status: TimetableStatus): string {
@@ -122,6 +119,7 @@ export function TimetableManagementPanel({
   onPublishTimetable: (record: TimetableRecord, supersededPrev?: TimetableRecord) => void;
 }) {
   const canManage = accessMode === 'manage';
+  const canViewAll = canViewAllTimetables(accessMode);
 
   const activeSessionId = dataset.school.activeSessionId || dataset.sessions[0]?.id || '';
   const activeTermId = dataset.school.activeTermId || dataset.terms[0]?.id || '';
@@ -133,11 +131,12 @@ export function TimetableManagementPanel({
   const sessionName = sessionObj?.name ?? 'Active Session';
   const termName = termObj?.name ?? 'Active Term';
 
+  const initialClassMasterIds = getAuthorizedClassMasterIds(currentMember, dataset.classes);
   const defaultTab: PanelTab = canManage
     ? 'generate'
-    : accessMode === 'exam_officer' || accessMode === 'oversight'
+    : accessMode === 'oversight'
     ? 'master_view'
-    : accessMode === 'class_master'
+    : initialClassMasterIds.length > 0 && (accessMode === 'class_master' || !isDualSubjectTeacher)
     ? 'class_view'
     : 'teacher_view';
 
@@ -292,25 +291,21 @@ export function TimetableManagementPanel({
   // Print preview modal
   const [showPrintPreview, setShowPrintPreview] = useState(false);
 
-  // View selectors
+  // View selectors (strictly scoped by role privacy rules)
   const classMasterIds = useMemo(
-    () =>
-      Array.from(
-        new Set([
-          ...(currentMember.classMasterClassIds ?? []),
-          ...dataset.classes.filter((c) => c.classMasterUid === currentMember.uid).map((c) => c.id),
-        ])
-      ),
+    () => getAuthorizedClassMasterIds(currentMember, dataset.classes),
     [currentMember, dataset.classes]
   );
 
-  const selectableClasses = useMemo(() => {
-    const active = dataset.classes.filter((c) => c.isActive !== false);
-    if (accessMode === 'class_master') {
-      return active.filter((c) => classMasterIds.includes(c.id));
-    }
-    return active;
-  }, [dataset.classes, accessMode, classMasterIds]);
+  const selectableClasses = useMemo(
+    () =>
+      getAuthorizedClassesForTimetableViewer({
+        accessMode,
+        member: currentMember,
+        classes: dataset.classes,
+      }),
+    [dataset.classes, accessMode, currentMember]
+  );
 
   const [selectedClassId, setSelectedClassId] = useState<string>('');
   const activeClassId =
@@ -321,13 +316,17 @@ export function TimetableManagementPanel({
 
   const [selectedTeacherUid, setSelectedTeacherUid] = useState<string>('');
   const activeTeachersList = useMemo(
-    () => dataset.members.filter((m) => m.status === 'Active'),
-    [dataset.members]
+    () =>
+      getAuthorizedTeachersForTimetableViewer({
+        accessMode,
+        member: currentMember,
+        members: dataset.members,
+      }),
+    [dataset.members, accessMode, currentMember]
   );
-  const activeTeacherObj =
-    accessMode === 'subject_teacher' || (accessMode === 'class_master' && !canManage)
-      ? currentMember
-      : activeTeachersList.find((m) => m.uid === selectedTeacherUid) ?? activeTeachersList[0];
+  const activeTeacherObj = canViewAll
+    ? activeTeachersList.find((m) => m.uid === selectedTeacherUid) ?? activeTeachersList[0]
+    : currentMember;
 
   // Master Timetable Filters
   const [fDept, setFDept] = useState('');
@@ -673,6 +672,7 @@ export function TimetableManagementPanel({
     });
   };
 
+  const hasAssignedClass = classMasterIds.length > 0 && selectableClasses.length > 0;
   const tabs: Array<{ id: PanelTab; label: string; icon: React.ReactNode }> = canManage
     ? [
         { id: 'config', label: 'Configuration', icon: <Settings2 className="w-3.5 h-3.5" /> },
@@ -687,27 +687,62 @@ export function TimetableManagementPanel({
         { id: 'master_view', label: 'Master Timetable', icon: <CalendarClock className="w-3.5 h-3.5" /> },
         { id: 'history', label: 'Versions & History', icon: <History className="w-3.5 h-3.5" /> },
       ]
-    : accessMode === 'exam_officer' || accessMode === 'oversight'
+    : accessMode === 'oversight'
     ? [
         { id: 'class_view', label: 'Class Timetable', icon: <Layers className="w-3.5 h-3.5" /> },
         { id: 'teacher_view', label: 'Teacher Timetable', icon: <Users className="w-3.5 h-3.5" /> },
         { id: 'master_view', label: 'Master Timetable', icon: <CalendarClock className="w-3.5 h-3.5" /> },
-        ...(accessMode === 'oversight'
-          ? [{ id: 'history' as PanelTab, label: 'Versions & History', icon: <History className="w-3.5 h-3.5" /> }]
-          : []),
+        { id: 'history', label: 'Versions & History', icon: <History className="w-3.5 h-3.5" /> },
       ]
-    : accessMode === 'class_master'
-    ? [
-        { id: 'class_view', label: 'Class Timetable', icon: <Layers className="w-3.5 h-3.5" /> },
-        ...(isDualSubjectTeacher
+    : [
+        ...(hasAssignedClass
+          ? [{ id: 'class_view' as PanelTab, label: 'My Class Timetable', icon: <Layers className="w-3.5 h-3.5" /> }]
+          : []),
+        ...(isDualSubjectTeacher || !hasAssignedClass
           ? [{ id: 'teacher_view' as PanelTab, label: 'My Timetable', icon: <UserCheck className="w-3.5 h-3.5" /> }]
           : []),
-      ]
-    : [{ id: 'teacher_view', label: 'My Timetable', icon: <UserCheck className="w-3.5 h-3.5" /> }];
+      ];
+
+  const activeTab: PanelTab = tabs.some((t) => t.id === tab) ? tab : tabs[0]?.id ?? 'teacher_view';
+
+  const scopedClassRecord = useMemo(() => {
+    if (!selectedRecord || !activeClassObj) return undefined;
+    return {
+      ...selectedRecord,
+      entries: filterTimetableEntriesForViewer({
+        entries: selectedRecord.entries,
+        accessMode,
+        member: currentMember,
+        classes: dataset.classes,
+        viewMode: 'class',
+        selectedClassId: activeClassObj.id,
+      }),
+    };
+  }, [selectedRecord, activeClassObj, accessMode, currentMember, dataset.classes]);
+
+  const scopedPersonalRecord = useMemo(() => {
+    if (!selectedRecord || !activeTeacherObj) return undefined;
+    return {
+      ...selectedRecord,
+      entries: filterTimetableEntriesForViewer({
+        entries: selectedRecord.entries,
+        accessMode,
+        member: currentMember,
+        classes: dataset.classes,
+        viewMode: 'personal',
+        selectedTeacherUid: activeTeacherObj.uid,
+      }),
+    };
+  }, [selectedRecord, activeTeacherObj, accessMode, currentMember, dataset.classes]);
 
   const editableClassId = editClassId || selectableClasses[0]?.id || '';
   const editableClassObj = classMap.get(editableClassId);
   const canEditSelectedRecord =
+    canManage &&
+    Boolean(selectedRecord) &&
+    selectedRecord?.status !== 'Published' &&
+    selectedRecord?.status !== 'Superseded';
+  const canPublishSelectedRecord =
     canManage &&
     Boolean(selectedRecord) &&
     selectedRecord?.status !== 'Published' &&
@@ -727,14 +762,10 @@ export function TimetableManagementPanel({
             <h2 className="text-lg font-bold text-slate-900">
               {canManage
                 ? 'Timetable Management'
-                : accessMode === 'exam_officer'
-                ? 'School Timetables (Read-Only)'
-                : accessMode === 'class_master'
-                ? isDualSubjectTeacher
-                  ? 'Class & My Timetable'
-                  : 'Class Timetable'
                 : accessMode === 'oversight'
                 ? 'Timetable Oversight (Read-Only)'
+                : hasAssignedClass
+                ? 'My Class & Teaching Timetable'
                 : 'My Teaching Timetable'}
             </h2>
             {selectedRecord && (
@@ -749,8 +780,10 @@ export function TimetableManagementPanel({
           </div>
           <p className="text-xs text-slate-600 mt-1">
             {canManage
-              ? 'Uses registered classes, Class Subject Setup, and active Subject Teacher assignments directly with zero duplicate records.'
-              : 'Showing the official published timetable for the selected session and term.'}
+              ? 'Generate or adjust the timetable and publish it live in two short steps once there are zero conflicts.'
+              : hasAssignedClass
+              ? 'Showing only your personal timetable and the general timetable for your assigned class.'
+              : 'Showing only your personal published teaching timetable.'}
           </p>
         </div>
 
@@ -849,7 +882,7 @@ export function TimetableManagementPanel({
             type="button"
             onClick={() => guardTabSwitch(t.id)}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition ${
-              tab === t.id
+              activeTab === t.id
                 ? 'bg-[#0F2A44] text-white shadow-sm'
                 : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
             }`}
@@ -861,7 +894,7 @@ export function TimetableManagementPanel({
       </div>
 
       {/* ---------------- TAB: CONFIGURATION (Principal) ---------------- */}
-      {tab === 'config' && canManage && (
+      {activeTab === 'config' && canManage && (
         <div className="no-print bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
@@ -1228,7 +1261,7 @@ export function TimetableManagementPanel({
       )}
 
       {/* ---------------- TAB: GENERATE & EDIT (Principal) ---------------- */}
-      {tab === 'generate' && canManage && (
+      {activeTab === 'generate' && canManage && (
         <div className="no-print space-y-4">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-white border border-slate-200 rounded-xl p-4">
@@ -1257,37 +1290,92 @@ export function TimetableManagementPanel({
             </div>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleCreateDraftOrGenerate(false)}
-                className="inline-flex items-center gap-1.5 bg-[#0F2A44] hover:bg-[#163a5e] text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                Generate Timetable
-              </button>
-              {selectedRecord && selectedRecord.status !== 'Published' && selectedRecord.status !== 'Superseded' && (
+          <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+            {/* Concise 2-Step Publishing Indicator */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                {WORKFLOW_STEPS.map((step, i) => {
+                  const isPublished = selectedRecord?.status === 'Published';
+                  const isDone =
+                    (step.status === 'Generated' && Boolean(selectedRecord)) ||
+                    (step.status === 'Published' && isPublished);
+                  return (
+                    <React.Fragment key={step.status}>
+                      <span
+                        className={`text-[11px] font-semibold px-2.5 py-1 rounded border ${
+                          isDone
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : 'bg-slate-50 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        {step.label}
+                      </span>
+                      {i < WORKFLOW_STEPS.length - 1 && (
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+              {selectedRecord && selectedRecord.errorCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => handleCreateDraftOrGenerate(true)}
-                  className="inline-flex items-center gap-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold px-3.5 py-2 rounded-lg"
+                  onClick={() => setTab('conflicts')}
+                  className="text-[11px] font-semibold text-rose-700 hover:underline inline-flex items-center gap-1"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Fill Missing (Preserve Valid)
-                </button>
-              )}
-              {selectedRecord?.status === 'Published' && (
-                <button
-                  type="button"
-                  onClick={handleCreateNewVersionFromPublished}
-                  className="inline-flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Create New Version
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  Resolve {selectedRecord.errorCount} conflict(s) before publishing
                 </button>
               )}
             </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCreateDraftOrGenerate(false)}
+                  className="inline-flex items-center gap-1.5 bg-[#0F2A44] hover:bg-[#163a5e] text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Generate Timetable
+                </button>
+                {selectedRecord && selectedRecord.status !== 'Published' && selectedRecord.status !== 'Superseded' && (
+                  <button
+                    type="button"
+                    onClick={() => handleCreateDraftOrGenerate(true)}
+                    className="inline-flex items-center gap-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-semibold px-3.5 py-2 rounded-lg"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Fill Missing
+                  </button>
+                )}
+                {canPublishSelectedRecord && selectedRecord && (
+                  <button
+                    type="button"
+                    disabled={selectedRecord.errorCount > 0}
+                    onClick={() => handleTransitionStatus('Published')}
+                    title={
+                      selectedRecord.errorCount > 0
+                        ? `Resolve ${selectedRecord.errorCount} conflict(s) before publishing.`
+                        : 'Publish this timetable live immediately'
+                    }
+                    className="inline-flex items-center gap-1.5 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold px-3.5 py-2 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Publish Timetable
+                  </button>
+                )}
+                {selectedRecord?.status === 'Published' && (
+                  <button
+                    type="button"
+                    onClick={handleCreateNewVersionFromPublished}
+                    className="inline-flex items-center gap-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold px-3.5 py-2 rounded-lg"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    Create New Version
+                  </button>
+                )}
+              </div>
 
             <div className="flex items-center gap-2">
               <span className="text-xs text-slate-600">Class:</span>
@@ -1302,6 +1390,7 @@ export function TimetableManagementPanel({
                   </option>
                 ))}
               </select>
+            </div>
             </div>
           </div>
 
@@ -1419,92 +1508,77 @@ export function TimetableManagementPanel({
         </div>
       )}
 
-      {/* ---------------- TAB: CONFLICTS & WORKFLOW (Principal) ---------------- */}
-      {tab === 'conflicts' && canManage && (
+      {/* ---------------- TAB: CONFLICTS & PUBLISH (Principal) ---------------- */}
+      {activeTab === 'conflicts' && canManage && (
         <div className="no-print space-y-4">
           {!selectedRecord ? (
             <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center text-xs text-slate-500">
-              Generate a timetable first to inspect conflicts and advance its approval workflow.
+              Generate a timetable first to inspect conflicts and publish it live.
             </div>
           ) : (
             <>
-              {/* Workflow Pipeline */}
+              {/* Shortened 2-Step Publishing Panel */}
               <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {WORKFLOW_STEPS.map((step, i) => {
-                    const currentIdx = WORKFLOW_STEPS.indexOf(selectedRecord.status);
-                    const isDone = selectedRecord.status === 'Superseded' || i < currentIdx;
-                    const isCurrent = step === selectedRecord.status;
-                    return (
-                      <React.Fragment key={step}>
-                        <span
-                          className={`text-[11px] font-semibold px-2.5 py-1 rounded border ${
-                            isCurrent
-                              ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
-                              : isDone
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-slate-50 text-slate-500 border-slate-200'
-                          }`}
-                        >
-                          {step}
-                        </span>
-                        {i < WORKFLOW_STEPS.length - 1 && (
-                          <ArrowRight className="w-3 h-3 text-slate-400" />
-                        )}
-                      </React.Fragment>
-                    );
-                  })}
-                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {WORKFLOW_STEPS.map((step, i) => {
+                      const isPublished = selectedRecord.status === 'Published';
+                      const isDone =
+                        step.status === 'Generated'
+                          ? selectedRecord.status !== 'Superseded'
+                          : isPublished;
+                      const isCurrent =
+                        (step.status === 'Published' && isPublished) ||
+                        (step.status === 'Generated' && !isPublished && selectedRecord.status !== 'Superseded');
+                      return (
+                        <React.Fragment key={step.status}>
+                          <span
+                            className={`text-[11px] font-semibold px-2.5 py-1 rounded border ${
+                              isCurrent
+                                ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
+                                : isDone
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                : 'bg-slate-50 text-slate-500 border-slate-200'
+                            }`}
+                          >
+                            {step.label}
+                          </span>
+                          {i < WORKFLOW_STEPS.length - 1 && (
+                            <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
 
-                <div className="flex flex-wrap gap-2">
-                  {(selectedRecord.status === 'Draft' || selectedRecord.status === 'Generated' || selectedRecord.status === 'Approved') && (
-                    <button
-                      type="button"
-                      onClick={() => handleTransitionStatus('Conflict Review')}
-                      className="text-xs font-semibold px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
-                    >
-                      Move to Conflict Review
-                    </button>
-                  )}
-                  {(selectedRecord.status === 'Generated' || selectedRecord.status === 'Conflict Review') && (
-                    <button
-                      type="button"
-                      onClick={() => handleTransitionStatus('Principal Review')}
-                      className="text-xs font-semibold px-3 py-2 rounded-lg border border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100"
-                    >
-                      Submit for Principal Review
-                    </button>
-                  )}
-                  {selectedRecord.status === 'Principal Review' && (
-                    <button
-                      type="button"
-                      disabled={selectedRecord.errorCount > 0}
-                      onClick={() => handleTransitionStatus('Approved')}
-                      className="text-xs font-semibold px-3 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-50"
-                    >
-                      Approve Timetable
-                    </button>
-                  )}
-                  {selectedRecord.status === 'Approved' && (
-                    <button
-                      type="button"
-                      disabled={selectedRecord.errorCount > 0}
-                      onClick={() => handleTransitionStatus('Published')}
-                      className="text-xs font-semibold px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-50"
-                    >
-                      Publish Timetable
-                    </button>
-                  )}
-                  {selectedRecord.status === 'Published' && (
-                    <button
-                      type="button"
-                      onClick={handleCreateNewVersionFromPublished}
-                      className="text-xs font-semibold px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white"
-                    >
-                      Create Replacement Version
-                    </button>
-                  )}
+                  <div className="flex flex-wrap gap-2">
+                    {canPublishSelectedRecord && (
+                      <button
+                        type="button"
+                        disabled={selectedRecord.errorCount > 0}
+                        onClick={() => handleTransitionStatus('Published')}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Publish Timetable
+                      </button>
+                    )}
+                    {selectedRecord.status === 'Published' && (
+                      <button
+                        type="button"
+                        onClick={handleCreateNewVersionFromPublished}
+                        className="text-xs font-semibold px-3 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white"
+                      >
+                        Create Replacement Version
+                      </button>
+                    )}
+                  </div>
                 </div>
+                {selectedRecord.errorCount > 0 && canPublishSelectedRecord && (
+                  <p className="text-xs text-rose-700">
+                    Resolve the {selectedRecord.errorCount} error(s) below before publishing. Warnings do not block publishing.
+                  </p>
+                )}
               </div>
 
               {/* Conflict Cards */}
@@ -1557,24 +1631,36 @@ export function TimetableManagementPanel({
       )}
 
       {/* ---------------- TAB: CLASS TIMETABLE VIEW ---------------- */}
-      {tab === 'class_view' && (
+      {activeTab === 'class_view' && (canViewAll || hasAssignedClass) && (
         <div className="space-y-4">
           <div className="no-print bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <span className="text-xs font-semibold text-slate-700">Class:</span>
-              <select
-                value={activeClassId}
-                onChange={(e) => setSelectedClassId(e.target.value)}
-                className="text-xs border border-slate-300 rounded-lg px-3 py-1.5 bg-white"
-              >
-                {selectableClasses.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
-                  </option>
-                ))}
-              </select>
+              {selectableClasses.length > 1 ? (
+                <select
+                  value={activeClassId}
+                  onChange={(e) => setSelectedClassId(e.target.value)}
+                  className="text-xs border border-slate-300 rounded-lg px-3 py-1.5 bg-white"
+                >
+                  {selectableClasses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="text-xs font-semibold text-slate-900">
+                  {activeClassObj
+                    ? formatClassFullLabel(
+                        activeClassObj.name,
+                        activeClassObj.arm,
+                        activeClassObj.departmentCode
+                      )
+                    : 'No assigned class'}
+                </span>
+              )}
             </div>
-            {selectedRecord && activeClassObj && (
+            {scopedClassRecord && activeClassObj && (
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -1590,7 +1676,7 @@ export function TimetableManagementPanel({
                       school: dataset.school,
                       sessionName,
                       termName,
-                      record: selectedRecord,
+                      record: scopedClassRecord,
                       schoolClass: activeClassObj,
                       subjects: dataset.subjects,
                       members: dataset.members,
@@ -1607,11 +1693,11 @@ export function TimetableManagementPanel({
             )}
           </div>
 
-          {!selectedRecord || !activeClassObj ? (
+          {!scopedClassRecord || !activeClassObj ? (
             <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center text-xs text-slate-500">
               {canManage
                 ? 'Generate or publish a timetable to preview class schedules.'
-                : 'No published timetable is available for your class in this term yet.'}
+                : 'No published timetable is available for your assigned class in this term yet.'}
             </div>
           ) : (
             <TimetablePrintSheet
@@ -1619,9 +1705,9 @@ export function TimetableManagementPanel({
               school={dataset.school}
               sessionName={sessionName}
               termName={termName}
-              record={selectedRecord}
+              record={scopedClassRecord}
               schoolClass={activeClassObj}
-              classes={dataset.classes}
+              classes={selectableClasses}
               subjects={dataset.subjects}
               members={dataset.members}
               departmentName={dataset.departments.find((d) => d.id === activeClassObj.departmentId)?.name}
@@ -1631,11 +1717,11 @@ export function TimetableManagementPanel({
       )}
 
       {/* ---------------- TAB: TEACHER / PERSONAL TIMETABLE VIEW ---------------- */}
-      {tab === 'teacher_view' && (
+      {activeTab === 'teacher_view' && (
         <div className="space-y-4">
           <div className="no-print bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              {canManage || accessMode === 'exam_officer' || accessMode === 'oversight' ? (
+              {canViewAll ? (
                 <>
                   <span className="text-xs font-semibold text-slate-700">Teacher:</span>
                   <select
@@ -1656,7 +1742,7 @@ export function TimetableManagementPanel({
                 </span>
               )}
             </div>
-            {selectedRecord && activeTeacherObj && (
+            {scopedPersonalRecord && activeTeacherObj && (
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -1672,7 +1758,7 @@ export function TimetableManagementPanel({
                       school: dataset.school,
                       sessionName,
                       termName,
-                      record: selectedRecord,
+                      record: scopedPersonalRecord,
                       teacher: activeTeacherObj,
                       classes: dataset.classes,
                       subjects: dataset.subjects,
@@ -1686,7 +1772,7 @@ export function TimetableManagementPanel({
             )}
           </div>
 
-          {!selectedRecord || !activeTeacherObj ? (
+          {!scopedPersonalRecord || !activeTeacherObj ? (
             <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center text-xs text-slate-500">
               {canManage
                 ? 'Generate or publish a timetable to preview personal teacher timetables.'
@@ -1698,18 +1784,18 @@ export function TimetableManagementPanel({
               school={dataset.school}
               sessionName={sessionName}
               termName={termName}
-              record={selectedRecord}
+              record={scopedPersonalRecord}
               teacher={activeTeacherObj}
               classes={dataset.classes}
               subjects={dataset.subjects}
-              members={dataset.members}
+              members={canViewAll ? dataset.members : [currentMember]}
             />
           )}
         </div>
       )}
 
-      {/* ---------------- TAB: MASTER TIMETABLE VIEW ---------------- */}
-      {tab === 'master_view' && (
+      {/* ---------------- TAB: MASTER TIMETABLE VIEW (Principal / Oversight Only) ---------------- */}
+      {activeTab === 'master_view' && canViewAll && (
         <div className="space-y-4">
           <div className="no-print bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
@@ -1844,7 +1930,7 @@ export function TimetableManagementPanel({
       )}
 
       {/* ---------------- TAB: VERSIONS & HISTORY ---------------- */}
-      {tab === 'history' && (
+      {activeTab === 'history' && canViewAll && (
         <div className="no-print bg-white border border-slate-200 rounded-xl shadow-sm overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[10px]">

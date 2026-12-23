@@ -471,14 +471,14 @@ export function SchoolWorkspace({
       'Exam Officer Verified Class Results',
       'class',
       classId,
-      `${rows.length} student results verified and forwarded to Principal`
+      `${rows.length} student results verified and ready for report card generation`
     );
     const ntf = makeNotification(
-      'Results Verified — Awaiting Principal Approval',
-      `${currentMember.displayName} verified ${rows.length} student result(s) for ${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class'}. Ready for Principal final approval.`,
+      'Results Verified — Ready for Report Cards',
+      `${currentMember.displayName} verified ${rows.length} student result(s) for ${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class'}. Ready to generate and publish report cards.`,
       'result_verification',
-      ['principal'],
-      'approvals'
+      ['exam_officer', 'principal'],
+      'report_cards'
     );
     onMutateDataset(
       {
@@ -629,7 +629,11 @@ export function SchoolWorkspace({
       termId: dataset.school.activeTermId,
       gradeBands,
       remarkBands,
-    }).filter((r) => r.isComplete && r.overallStatus === 'Approved');
+    }).filter(
+      (r) =>
+        r.isComplete &&
+        (r.overallStatus === 'Verified' || r.overallStatus === 'Approved')
+    );
 
     if (summaries.length === 0) return;
 
@@ -701,7 +705,7 @@ export function SchoolWorkspace({
         a.sessionId === dataset.school.activeSessionId &&
         a.termId === dataset.school.activeTermId &&
         rowIds.has(a.studentId) &&
-        a.status === 'Approved'
+        (a.status === 'Verified' || a.status === 'Approved')
       ) {
         const rec = { ...a, status: 'Report Card Generated' as const, updatedAt: now };
         updatedAssessments.push(rec);
@@ -859,7 +863,12 @@ export function SchoolWorkspace({
     decision: 'Approved' | 'Rejected',
     note: string
   ) => {
-    if (!canPerformCorrectionStep(req.status, 'principal_accept')) return;
+    if (
+      !canPerformCorrectionStep(req.status, 'exam_officer_correct') &&
+      !canPerformCorrectionStep(req.status, 'principal_accept')
+    ) {
+      return;
+    }
     const now = new Date().toISOString();
     const updatedReq: ResultCorrectionRequest = {
       ...req,
@@ -908,9 +917,9 @@ export function SchoolWorkspace({
     );
     const ntf = makeNotification(
       `Correction Request ${decision}`,
-      `Principal ${currentMember.displayName} ${decision.toLowerCase()} the correction for ${req.studentName} (${req.subjectName}).${decision === 'Approved' ? ' Exam Officer may regenerate the updated report card.' : ''}`,
+      `Exam Officer ${currentMember.displayName} ${decision.toLowerCase()} the correction for ${req.studentName} (${req.subjectName}).${decision === 'Approved' ? ' Updated report card may now be regenerated.' : ''}`,
       'correction',
-      ['exam_officer', 'subject_teacher'],
+      ['exam_officer', 'subject_teacher', 'principal'],
       'corrections'
     );
     ops.push({ sub: 'notifications', doc: ntf });
@@ -1519,10 +1528,10 @@ export function SchoolWorkspace({
   const myResponsibilities = useMemo(() => {
     const labels: string[] = [];
     if (currentMember.roleTemplates.includes('principal') || currentMember.roleTemplates.includes('school_admin')) {
-      labels.push('Principal — School Governance & Final Result Approval');
+      labels.push('Principal — School Governance, Student Registration & Result Monitoring');
     }
     if (currentMember.roleTemplates.includes('exam_officer')) {
-      labels.push('Exam Officer — Verification, Exam Schedule, Corrections & Report Card Release');
+      labels.push('Exam Officer — Result Verification, Finalization, Corrections & Report Card Publication');
     }
     if (currentMember.roleTemplates.includes('class_master')) {
       labels.push(`Class Master — ${currentMember.classMasterClassIds.length || 0} assigned class(es)`);
@@ -1550,11 +1559,15 @@ export function SchoolWorkspace({
       ? currentMember.classMasterClassIds
       : Array.from(new Set(activeTeacherAssignments.map((a) => a.classId)));
 
-  // STRICT SEPARATION OF DUTIES: Only Class Masters (or staff with explicit manage_students permission)
-  // may register/import/edit students, scoped strictly to their assigned class(es).
+  // Principal (manage_school_profile) registers students school-wide (undefined = all classes).
+  // Class Masters register students strictly within their assigned class(es).
   const studentManageableClassIds =
-    currentMember.roleTemplates.includes('class_master') ||
-    hasPermission(perms, 'manage_students')
+    hasPermission(perms, 'manage_school_profile') ||
+    currentMember.roleTemplates.includes('principal') ||
+    currentMember.roleTemplates.includes('school_admin')
+      ? undefined
+      : currentMember.roleTemplates.includes('class_master') ||
+        hasPermission(perms, 'manage_students')
       ? Array.from(
           new Set([
             ...(currentMember.classMasterClassIds ?? []),
@@ -1785,10 +1798,10 @@ export function SchoolWorkspace({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSection(canApproveResults ? 'approvals' : 'report_cards')}
+                  onClick={() => setSection(canGenerateCards ? 'report_cards' : 'monitoring')}
                   className="text-left bg-white border border-slate-200 hover:border-[#0F2A44] rounded-xl p-4 transition-colors"
                 >
-                  <p className="text-xs text-slate-500">Awaiting Principal Approval</p>
+                  <p className="text-xs text-slate-500">Verified (Ready for Cards)</p>
                   <p className="text-2xl font-bold font-mono text-[#0F2A44] mt-1">{pendingApprovalCount}</p>
                 </button>
                 <button
@@ -2571,7 +2584,7 @@ export function SchoolWorkspace({
               mode="verify"
               canSubmitForApproval={false}
               canVerify={canVerifyResults}
-              canApprove={false}
+              canApprove={canApproveResults}
               canReturn={canReturnResults}
               canPrintDownload={canPrintDownload}
               canOverrideRemarks={false}

@@ -45,14 +45,15 @@ test('canStartManualRefresh blocks duplicate and offline refresh calls cleanly',
 });
 
 test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
-  // Platform Owner gets all three
+  // Platform Owner gets all four
   assert.deepEqual(resolveSchoolReadScopes({ isPlatformOwner: true, member: null }), {
     canViewInvitations: true,
     canViewAllTimetables: true,
     canViewAuditLogs: true,
+    canViewUnpublishedReportCards: true,
   });
 
-  // Principal (manage_school_profile + manage_teachers + manage_timetable + view_audit_logs)
+  // Principal (cannot read unpublished report cards)
   assert.deepEqual(
     resolveSchoolReadScopes({
       isPlatformOwner: false,
@@ -65,22 +66,24 @@ test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
       canViewInvitations: true,
       canViewAllTimetables: true,
       canViewAuditLogs: true,
+      canViewUnpublishedReportCards: false,
     }
   );
 
-  // Exam Officer (cannot list invitations or draft timetables, can read audit logs)
+  // Exam Officer (cannot list invitations or draft timetables, can read audit logs & unpublished cards)
   assert.deepEqual(
     resolveSchoolReadScopes({
       isPlatformOwner: false,
       member: {
         status: 'Active',
-        permissions: ['verify_results', 'view_audit_logs', 'manage_exam_schedule'],
+        permissions: ['verify_results', 'generate_report_cards', 'publish_report_cards', 'view_audit_logs', 'manage_exam_schedule'],
       },
     }),
     {
       canViewInvitations: false,
       canViewAllTimetables: false,
       canViewAuditLogs: true,
+      canViewUnpublishedReportCards: true,
     }
   );
 
@@ -97,6 +100,7 @@ test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
       canViewInvitations: false,
       canViewAllTimetables: false,
       canViewAuditLogs: false,
+      canViewUnpublishedReportCards: false,
     }
   );
 
@@ -106,13 +110,14 @@ test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
       isPlatformOwner: false,
       member: {
         status: 'Suspended',
-        permissions: ['manage_school_profile', 'manage_teachers', 'manage_timetable', 'view_audit_logs'],
+        permissions: ['manage_school_profile', 'manage_teachers', 'manage_timetable', 'generate_report_cards', 'view_audit_logs'],
       },
     }),
     {
       canViewInvitations: false,
       canViewAllTimetables: false,
       canViewAuditLogs: false,
+      canViewUnpublishedReportCards: false,
     }
   );
 });

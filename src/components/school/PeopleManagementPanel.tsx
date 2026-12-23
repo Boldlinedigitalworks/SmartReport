@@ -31,11 +31,13 @@ import {
 } from '../../utils/permissions';
 import {
   compareByName,
+  findDuplicateStudentsInClass,
   formatClassFullLabel,
   formatClassWithArm,
   generateActivationCode,
   generateNextStaffIds,
   generateNextStudentIds,
+  normalizeStudentNameForDuplicateCheck,
   parseBulkStudentLines,
 } from '../../utils/academicEngine';
 import { generateSecureToken, makeUniqueId, sha256Hex } from '../../utils/security';
@@ -111,6 +113,27 @@ export function StudentsPanel({
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [bulkText, setBulkText] = useState('');
   const [bulkClassId, setBulkClassId] = useState(registrableClasses[0]?.id ?? '');
+  const [pendingDuplicateConfirm, setPendingDuplicateConfirm] = useState<
+    | {
+        mode: 'single';
+        student: Student;
+        className: string;
+        matches: Array<{ fullName: string; studentNumber: string }>;
+      }
+    | {
+        mode: 'bulk';
+        students: Student[];
+        matches: Array<{
+          inputName: string;
+          className: string;
+          existing: Array<{ fullName: string; studentNumber: string }>;
+          duplicateInBatchCount: number;
+        }>;
+      }
+    | null
+  >(null);
+
+  const isSchoolWideManager = canManage && !manageableClassIds;
 
   const effectiveClassId = registrableClasses.some((c) => c.id === classId)
     ? classId
@@ -181,6 +204,13 @@ export function StudentsPanel({
   const paged = filtered.slice(page * pageSize, (page + 1) * pageSize);
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
 
+  const commitSingleStudent = (student: Student) => {
+    onSaveStudent(student);
+    setFullName('');
+    setPendingDuplicateConfirm(null);
+    setFeedback(`Added student with auto-generated ID ${student.studentNumber}.`);
+  };
+
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -193,21 +223,42 @@ export function StudentsPanel({
       );
       return;
     }
+    const formattedName = formatPersonName(fullName);
+    if (!formattedName.trim()) {
+      setError('Enter the student full name before registering.');
+      return;
+    }
     const now = new Date().toISOString();
     const assignedId = generateNextStudentIds(existingIds, dataset.school.code, 1)[0];
-    onSaveStudent({
+    const student: Student = {
       id: makeUniqueId('stu'),
       schoolId: dataset.school.id,
       studentNumber: assignedId,
-      fullName: formatPersonName(fullName),
+      fullName: formattedName,
       gender: lockedGender ?? gender,
       classId: effectiveClassId,
       status: 'Active',
       createdAt: now,
       updatedAt: now,
-    });
-    setFullName('');
-    setFeedback(`Added student with auto-generated ID ${assignedId}.`);
+    };
+    const duplicateMatches = findDuplicateStudentsInClass(
+      dataset.students,
+      effectiveClassId,
+      formattedName
+    );
+    if (duplicateMatches.length > 0) {
+      setPendingDuplicateConfirm({
+        mode: 'single',
+        student,
+        className: classLabelById.get(effectiveClassId) ?? 'Selected Class',
+        matches: duplicateMatches.map((m) => ({
+          fullName: m.fullName,
+          studentNumber: m.studentNumber,
+        })),
+      });
+      return;
+    }
+    commitSingleStudent(student);
   };
 
   const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -216,6 +267,16 @@ export function StudentsPanel({
     const text = await file.text();
     setBulkText(text);
     e.target.value = '';
+  };
+
+  const commitBulkStudents = (created: Student[]) => {
+    onBulkSaveStudents(created);
+    setBulkText('');
+    setShowBulkImport(false);
+    setPendingDuplicateConfirm(null);
+    setFeedback(
+      `Imported ${created.length} students with continuous IDs (${created[0].studentNumber} to ${created[created.length - 1].studentNumber}).`
+    );
   };
 
   const handleBulkImportSubmit = () => {
@@ -241,12 +302,52 @@ export function StudentsPanel({
       createdAt: now,
       updatedAt: now,
     }));
-    onBulkSaveStudents(created);
-    setBulkText('');
-    setShowBulkImport(false);
-    setFeedback(
-      `Imported ${created.length} students with continuous IDs (${created[0].studentNumber} to ${created[created.length - 1].studentNumber}).`
-    );
+
+    const batchCounts = new Map<string, number>();
+    for (const s of created) {
+      const key = `${s.classId}::${normalizeStudentNameForDuplicateCheck(s.fullName)}`;
+      batchCounts.set(key, (batchCounts.get(key) ?? 0) + 1);
+    }
+
+    const seenKeys = new Set<string>();
+    const dupFindings: Array<{
+      inputName: string;
+      className: string;
+      existing: Array<{ fullName: string; studentNumber: string }>;
+      duplicateInBatchCount: number;
+    }> = [];
+
+    for (const s of created) {
+      const norm = normalizeStudentNameForDuplicateCheck(s.fullName);
+      if (!norm) continue;
+      const key = `${s.classId}::${norm}`;
+      if (seenKeys.has(key)) continue;
+      const existing = findDuplicateStudentsInClass(dataset.students, s.classId, s.fullName);
+      const inBatch = batchCounts.get(key) ?? 1;
+      if (existing.length > 0 || inBatch > 1) {
+        seenKeys.add(key);
+        dupFindings.push({
+          inputName: s.fullName,
+          className: classLabelById.get(s.classId) ?? 'Selected Class',
+          existing: existing.map((m) => ({
+            fullName: m.fullName,
+            studentNumber: m.studentNumber,
+          })),
+          duplicateInBatchCount: inBatch,
+        });
+      }
+    }
+
+    if (dupFindings.length > 0) {
+      setPendingDuplicateConfirm({
+        mode: 'bulk',
+        students: created,
+        matches: dupFindings,
+      });
+      return;
+    }
+
+    commitBulkStudents(created);
   };
 
   return (
@@ -255,9 +356,11 @@ export function StudentsPanel({
         <div>
           <h2 className="text-xl font-bold text-slate-950">Student Management</h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            {canManage
+            {isSchoolWideManager
+              ? 'Register and manage students across all school classes. Unique student IDs are generated automatically.'
+              : canManage
               ? 'Register and manage students strictly within your assigned class(es). Unique student IDs are generated automatically.'
-              : 'Read-only directory across all school classes. Student registration and updates are performed by each Class Master.'}
+              : 'Read-only directory across all school classes. Student registration and updates are performed by the Principal or each Class Master.'}
           </p>
         </div>
         {canManage && registrableClasses.length > 0 && !maintenance?.underMaintenance && (
@@ -274,7 +377,9 @@ export function StudentsPanel({
 
       {canManage && registrableClasses.length === 0 && (
         <div role="alert" className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900">
-          Your account currently has no assigned class. Ask your Principal to assign your Class Master class before registering students.
+          {isSchoolWideManager
+            ? 'No classes have been created yet. Create a class first before registering students.'
+            : 'Your account currently has no assigned class. Ask your Principal to assign your Class Master class before registering students.'}
         </div>
       )}
 
@@ -561,6 +666,94 @@ export function StudentsPanel({
           <button type="button" disabled={page >= totalPages - 1} onClick={() => setPage((p) => p + 1)} className="px-3 py-1 text-xs border border-slate-300 rounded disabled:opacity-40">
             Next
           </button>
+        </div>
+      )}
+
+      {pendingDuplicateConfirm && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dup-student-title"
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+        >
+          <div className="bg-white border border-slate-300 rounded-xl shadow-xl max-w-lg w-full p-6 space-y-4">
+            <div>
+              <h3 id="dup-student-title" className="text-base font-bold text-slate-950">
+                Possible Duplicate Student Name Detected
+              </h3>
+              <p className="text-xs text-slate-600 mt-1">
+                {pendingDuplicateConfirm.mode === 'single'
+                  ? `A student with the same name already exists in ${pendingDuplicateConfirm.className}. Identical names are allowed only if this is a different student (a new unique Student ID will be assigned).`
+                  : 'One or more students in this import match an existing student name in the same class or repeat inside the import list.'}
+              </p>
+            </div>
+
+            <div className="max-h-56 overflow-y-auto border border-amber-200 bg-amber-50 rounded-lg p-3 space-y-2 text-xs text-amber-950">
+              {pendingDuplicateConfirm.mode === 'single' ? (
+                <>
+                  <p className="font-semibold">
+                    New entry: {pendingDuplicateConfirm.student.fullName} (Will receive ID{' '}
+                    <span className="font-mono">{pendingDuplicateConfirm.student.studentNumber}</span>)
+                  </p>
+                  <ul className="list-disc pl-5 space-y-1">
+                    {pendingDuplicateConfirm.matches.map((m) => (
+                      <li key={m.studentNumber}>
+                        Existing: <strong>{m.fullName}</strong> — Student ID{' '}
+                        <span className="font-mono font-semibold">{m.studentNumber}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                pendingDuplicateConfirm.matches.map((item) => (
+                  <div
+                    key={`${item.className}-${item.inputName}`}
+                    className="border-b border-amber-200/70 last:border-b-0 pb-2 last:pb-0"
+                  >
+                    <p className="font-semibold">
+                      {item.inputName} <span className="font-normal">({item.className})</span>
+                    </p>
+                    {item.existing.length > 0 && (
+                      <p className="text-[11px] mt-0.5">
+                        Matches existing:{' '}
+                        {item.existing
+                          .map((e) => `${e.fullName} (${e.studentNumber})`)
+                          .join(', ')}
+                      </p>
+                    )}
+                    {item.duplicateInBatchCount > 1 && (
+                      <p className="text-[11px] mt-0.5">
+                        Appears {item.duplicateInBatchCount} times in this import batch.
+                      </p>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPendingDuplicateConfirm(null)}
+                className="px-4 py-2 text-xs font-medium border border-slate-300 bg-white text-slate-800 rounded-md hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (pendingDuplicateConfirm.mode === 'single') {
+                    commitSingleStudent(pendingDuplicateConfirm.student);
+                  } else {
+                    commitBulkStudents(pendingDuplicateConfirm.students);
+                  }
+                }}
+                className="px-4 py-2 text-xs font-semibold bg-blue-900 text-white rounded-md hover:bg-blue-800"
+              >
+                Register Anyway (Assign New Unique ID)
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
@@ -2218,7 +2411,7 @@ export function TeachersAndInvitesPanel({
               ) && (
                 <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
                   Current account holds legacy role{' '}
-                  <strong>{formatRoleTemplatesLabel(editorDraft.roleTemplates)}</strong>. All existing permissions and assignments are preserved unless you select one of the four approved role combinations above.
+                  <strong>{formatRoleTemplatesLabel(editorDraft.roleTemplates)}</strong>. All existing permissions and assignments are preserved unless you select one of the five approved role combinations above.
                 </p>
               )}
               <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-1">

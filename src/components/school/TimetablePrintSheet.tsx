@@ -32,30 +32,32 @@ function ScheduleGridTable({
   days,
   entries,
   renderCell,
+  hasSplitSchedule,
 }: {
   label?: string;
   days: TimetableDaySchedule[];
   entries: TimetableEntry[];
   renderCell: (entry: TimetableEntry) => { line1: string; line2?: string };
+  hasSplitSchedule?: boolean;
 }) {
   if (days.length === 0) return null;
   const refDay = days.reduce((best, d) => (d.slots.length > best.slots.length ? d : best), days[0]);
   const slots = refDay.slots;
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1 flex-1 flex flex-col">
       {label && (
-        <div className="text-[11px] font-bold uppercase tracking-wider text-black">
+        <div className="text-xs font-bold uppercase tracking-wider text-black">
           {label}
         </div>
       )}
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse border border-black text-black text-[11px] table-fixed">
+      <div className="overflow-x-auto print:overflow-visible flex-1 flex flex-col">
+        <table className="w-full h-full border-collapse border border-black text-black table-fixed">
           <thead>
             <tr>
               <th
                 rowSpan={2}
-                className="border border-black bg-white px-2 py-1.5 text-center font-bold uppercase w-[92px]"
+                className="border border-black bg-white px-2 py-2 text-center font-bold uppercase text-xs w-[112px]"
               >
                 Day / Period
               </th>
@@ -64,26 +66,26 @@ function ScheduleGridTable({
                   <th
                     key={slot.id}
                     rowSpan={2 + days.length}
-                    className="border border-black bg-neutral-100 px-1 py-2 text-center font-bold uppercase w-[34px] align-middle"
+                    className="border border-black bg-neutral-100 px-1 py-2 text-center font-bold uppercase w-[32px] align-middle"
                   >
                     <div className="flex flex-col items-center justify-center gap-2 h-full">
-                      <span
-                        className="text-[10px] font-bold tracking-[0.18em] whitespace-nowrap"
-                        style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
-                      >
-                        {(slot.breakName || 'BREAK').toUpperCase()}
-                      </span>
-                      <span className="text-[8px] font-normal tabular-nums leading-tight">
+                      <span className="text-[9px] font-bold tabular-nums leading-tight">
                         {slot.startTime}
                         <br />
                         {slot.endTime}
+                      </span>
+                      <span
+                        className="text-xs font-bold tracking-[0.18em] whitespace-nowrap"
+                        style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
+                      >
+                        {(slot.breakName || 'BREAK').toUpperCase()}
                       </span>
                     </div>
                   </th>
                 ) : (
                   <th
                     key={slot.id}
-                    className="border border-black bg-white px-1 py-1 text-center font-bold text-xs tabular-nums"
+                    className="border border-black bg-white px-1 py-1.5 text-center font-bold text-base tabular-nums leading-tight"
                   >
                     {slot.periodNumber}
                   </th>
@@ -96,7 +98,7 @@ function ScheduleGridTable({
                 .map((slot) => (
                   <th
                     key={`${slot.id}_time`}
-                    className="border border-black bg-white px-1 py-1 text-center font-normal text-[9px] tabular-nums whitespace-nowrap"
+                    className="border border-black bg-white px-1 py-1 text-center font-semibold text-[11px] tabular-nums whitespace-nowrap"
                   >
                     {slot.startTime}–{slot.endTime}
                   </th>
@@ -106,7 +108,11 @@ function ScheduleGridTable({
           <tbody>
             {days.map((dayObj) => (
               <tr key={dayObj.day}>
-                <td className="border border-black px-2 py-2.5 font-bold uppercase text-center text-[10px] bg-white">
+                <td
+                  className={`border border-black px-2 font-bold uppercase text-center text-sm bg-white ${
+                    hasSplitSchedule ? 'py-4 print:py-5' : 'py-6 print:py-7'
+                  }`}
+                >
                   {dayObj.day}
                 </td>
                 {slots
@@ -119,7 +125,7 @@ function ScheduleGridTable({
                       return (
                         <td
                           key={`${dayObj.day}_${slot.id}`}
-                          className="border border-black bg-neutral-100 text-center text-[9px] text-neutral-500"
+                          className="border border-black bg-neutral-100 text-center text-xs text-neutral-500"
                         >
                           —
                         </td>
@@ -140,13 +146,15 @@ function ScheduleGridTable({
                     return (
                       <td
                         key={`${dayObj.day}_${slot.id}`}
-                        className="border border-black px-1 py-1.5 text-center align-middle bg-white"
+                        className={`border border-black px-1.5 text-center align-middle bg-white ${
+                          hasSplitSchedule ? 'py-3 print:py-4' : 'py-4 print:py-6'
+                        }`}
                       >
-                        <div className="font-bold text-[10px] leading-tight break-words">
+                        <div className="font-bold text-base leading-tight break-words">
                           {line1}
                         </div>
                         {line2 && (
-                          <div className="text-[9px] leading-tight mt-0.5 break-words text-neutral-800">
+                          <div className="text-xs font-medium leading-tight mt-1 break-words text-neutral-900">
                             {line2}
                           </div>
                         )}
@@ -194,40 +202,40 @@ export function TimetablePrintSheet({
   }) => (
     <div
       key={opts.keyId}
-      className={`bg-white text-black border border-black p-5 space-y-4 ${
+      className={`bg-white text-black border border-black p-3 print:p-2 flex flex-col gap-2.5 print:min-h-[199mm] ${
         opts.pageBreakBefore ? 'break-before-page mt-6 print:mt-0' : ''
       }`}
     >
       {/* Formal Black-and-White Institutional Header */}
-      <div className="relative text-center border-b-2 border-black pb-3">
+      <div className="relative text-center border-b-2 border-black pb-2">
         {school.logoDataUrl && school.logoDataUrl.startsWith('data:image/') && (
           <img
             src={school.logoDataUrl}
             alt={`${school.name} logo`}
-            className="w-12 h-12 object-contain absolute left-0 top-0"
+            className="w-14 h-14 object-contain absolute left-0 top-0"
           />
         )}
         {authorityHeading && (
-          <p className="text-[11px] font-bold uppercase tracking-wider text-black">
+          <p className="text-xs font-bold uppercase tracking-wider text-black">
             {authorityHeading}
           </p>
         )}
-        <h2 className="text-lg font-bold uppercase tracking-wide text-black">
+        <h2 className="text-2xl font-bold uppercase tracking-wide text-black leading-tight">
           {school.name}
         </h2>
         {school.address && (
-          <p className="text-[11px] text-black">{school.address}</p>
+          <p className="text-xs text-black">{school.address}</p>
         )}
       </div>
 
       <div className="text-center">
-        <h3 className="text-sm font-bold uppercase tracking-[0.14em] text-black">
+        <h3 className="text-base font-bold uppercase tracking-[0.14em] text-black">
           {opts.title}
         </h3>
       </div>
 
       {/* Adapted Identification Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 border border-black text-[11px]">
+      <div className="grid grid-cols-2 sm:grid-cols-4 border border-black text-xs">
         {opts.meta.map((item, idx) => (
           <div
             key={`${item.label}_${idx}`}
@@ -239,23 +247,27 @@ export function TimetablePrintSheet({
         ))}
       </div>
 
-      <ScheduleGridTable
-        label={fridaySchedule ? 'Monday – Thursday Schedule' : undefined}
-        days={standardDays}
-        entries={opts.entries}
-        renderCell={opts.renderCell}
-      />
-
-      {fridaySchedule && (
+      <div className="flex-1 flex flex-col gap-2.5">
         <ScheduleGridTable
-          label="Friday Schedule"
-          days={[fridaySchedule]}
+          label={fridaySchedule ? 'Monday – Thursday Schedule' : undefined}
+          days={standardDays}
           entries={opts.entries}
           renderCell={opts.renderCell}
+          hasSplitSchedule={Boolean(fridaySchedule)}
         />
-      )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-black text-[10px] text-black">
+        {fridaySchedule && (
+          <ScheduleGridTable
+            label="Friday Schedule"
+            days={[fridaySchedule]}
+            entries={opts.entries}
+            renderCell={opts.renderCell}
+            hasSplitSchedule
+          />
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-black text-[11px] text-black">
         <span>
           Version {record.versionNumber} · Status: {record.status}
           {record.publishedAt ? ` · Published: ${record.publishedAt.slice(0, 10)}` : ''}

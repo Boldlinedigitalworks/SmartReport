@@ -263,9 +263,9 @@ service cloud.firestore {
         && data.maxCa1 is number && data.maxCa1 > 0 && data.maxCa1 <= 100
         && data.maxCa2 is number && data.maxCa2 >= 0 && data.maxCa2 <= 100
         && data.maxExam is number && data.maxExam > 0 && data.maxExam <= 200
-        && (!('ca1' in data) || data.ca1 == null || (data.ca1 is number && data.ca1 >= 0 && data.ca1 <= data.maxCa1))
-        && (!('ca2' in data) || data.ca2 == null || (data.ca2 is number && data.ca2 >= 0 && data.ca2 <= data.maxCa2))
-        && (!('exam' in data) || data.exam == null || (data.exam is number && data.exam >= 0 && data.exam <= data.maxExam))
+        && (!('ca1' in data) || data.ca1 == null || (data.ca1 is int && data.ca1 >= 0 && data.ca1 <= data.maxCa1))
+        && (!('ca2' in data) || data.ca2 == null || (data.ca2 is int && data.ca2 >= 0 && data.ca2 <= data.maxCa2))
+        && (!('exam' in data) || data.exam == null || (data.exam is int && data.exam >= 0 && data.exam <= data.maxExam))
         && data.status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted', 'Verified', 'Approved', 'Report Card Generated', 'Published'];
     }
 
@@ -597,13 +597,29 @@ service cloud.firestore {
         allow delete: if env == 'testing' && isPlatformOwner() && isValidId(assignmentId);
       }
 
-      // Students (strictly Class Master / manage_students — Principal & Owner cannot bypass in Live or Test)
+      // Students: Principal (school-wide) and Class Master (assigned classes only) may register/edit.
       match /students/{studentId} {
         allow get: if isValidEnv(env) && isValidId(studentId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
-        allow create, update: if isValidEnv(env) && isValidId(studentId) && isValidScopedDoc(incoming(), schoolId)
-          && hasSchoolPermission(env, schoolId, 'manage_students')
-          && (!isModuleUnderMaintenance('student_management') || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(studentId) && isValidScopedDoc(incoming(), schoolId)
+          && (!isModuleUnderMaintenance('student_management') || isPlatformOwner())
+          && (
+            hasSchoolPermission(env, schoolId, 'manage_school_profile')
+            || (
+              hasSchoolPermission(env, schoolId, 'manage_students')
+              && isClassMasterForClass(env, schoolId, incoming().classId)
+            )
+          );
+        allow update: if isValidEnv(env) && isValidId(studentId) && isValidScopedDoc(incoming(), schoolId)
+          && (!isModuleUnderMaintenance('student_management') || isPlatformOwner())
+          && (
+            hasSchoolPermission(env, schoolId, 'manage_school_profile')
+            || (
+              hasSchoolPermission(env, schoolId, 'manage_students')
+              && isClassMasterForClass(env, schoolId, existing().classId)
+              && isClassMasterForClass(env, schoolId, incoming().classId)
+            )
+          );
         allow delete: if env == 'testing' && isPlatformOwner() && isValidId(studentId);
       }
 
@@ -702,14 +718,14 @@ service cloud.firestore {
         allow delete: if env == 'testing' && isPlatformOwner() && isValidId(configId);
       }
 
-      // Assessments (CA 1, CA 2, Exam)
+      // Assessments (CA 1, CA 2, Exam) — whole-number scores enforced server-side.
       match /assessments/{assessmentId} {
         allow get: if isValidEnv(env) && isValidId(assessmentId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create: if isValidEnv(env) && isValidId(assessmentId) && isValidAssessmentDoc(incoming(), schoolId)
           && (
             isAssignedSubjectTeacher(env, schoolId, incoming().classId, incoming().subjectId)
-            || isSchoolAdmin(env, schoolId)
+            || (env == 'testing' && isPlatformOwner())
           )
           && (!isModuleUnderMaintenance('assessment_entry') || isPlatformOwner());
         allow update: if isValidEnv(env) && isValidId(assessmentId) && isValidAssessmentDoc(incoming(), schoolId)
@@ -718,8 +734,7 @@ service cloud.firestore {
           && incoming().subjectId == existing().subjectId
           && incoming().studentId == existing().studentId
           && (
-            // Prevent silent modification of Verified, Approved, Generated or Published records;
-            // enforce active Subject Teacher assignment (revoked teachers lose access immediately).
+            // Assigned Subject Teacher (or Class Master submitting complete scores) on editable statuses
             (existing().status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted']
               && (!isModuleUnderMaintenance('assessment_entry') || isPlatformOwner())
               && (
@@ -730,31 +745,37 @@ service cloud.firestore {
                   && incoming().status in ['Submitted', 'Resubmitted']
                   && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submittedAt', 'updatedAt'])
                 )
-                || isSchoolAdmin(env, schoolId)
               ))
             // Exam Officer verifies Submitted/Resubmitted or returns
             || (hasSchoolPermission(env, schoolId, 'verify_results')
               && (!isModuleUnderMaintenance('result_verification') || isPlatformOwner())
               && existing().status in ['Submitted', 'Resubmitted']
               && incoming().status in ['Verified', 'Returned for correction'])
-            // Principal approves Verified or returns (cannot skip verification!)
-            || (hasSchoolPermission(env, schoolId, 'approve_results')
-              && existing().status == 'Verified'
-              && incoming().status in ['Approved', 'Returned for correction'])
-            // Exam Officer marks Approved -> Report Card Generated -> Published
-            || ((hasSchoolPermission(env, schoolId, 'generate_report_cards') || hasSchoolPermission(env, schoolId, 'publish_report_cards'))
-              && existing().status in ['Approved', 'Report Card Generated']
-              && incoming().status in ['Report Card Generated', 'Published'])
-            // Correction authorization (or Platform Owner in testing only)
-            || (hasSchoolPermission(env, schoolId, 'authorize_corrections') || (env == 'testing' && isPlatformOwner()))
+            // Exam Officer independently finalizes, generates, publishes, or returns verified results (no Principal gate)
+            || ((hasSchoolPermission(env, schoolId, 'verify_results')
+                || hasSchoolPermission(env, schoolId, 'approve_results')
+                || hasSchoolPermission(env, schoolId, 'generate_report_cards')
+                || hasSchoolPermission(env, schoolId, 'publish_report_cards'))
+              && existing().status in ['Verified', 'Approved', 'Report Card Generated']
+              && incoming().status in ['Returned for correction', 'Approved', 'Report Card Generated', 'Published'])
+            // Post-publication corrections strictly by Exam Officer (or Platform Owner in testing only)
+            || (hasSchoolPermission(env, schoolId, 'handle_corrections')
+                || hasSchoolPermission(env, schoolId, 'authorize_corrections')
+                || (env == 'testing' && isPlatformOwner()))
           );
         allow delete: if env == 'testing' && isPlatformOwner() && isValidId(assessmentId);
       }
 
-      // Report Card Snapshots — STRICTLY generated & published by Exam Officer AFTER Principal approval!
+      // Report Card Snapshots — Exam Officer generates, previews during generation, and publishes.
+      // STRICT PRIVACY: Unpublished report cards are NEVER readable by Subject Teachers, Class Masters, or Principal.
       match /report_cards/{reportCardId} {
-        allow get: if isValidEnv(env) && isValidId(reportCardId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
-        allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow get, list: if isValidEnv(env) && (
+          isPlatformOwner()
+          || hasSchoolPermission(env, schoolId, 'generate_report_cards')
+          || hasSchoolPermission(env, schoolId, 'publish_report_cards')
+          || hasSchoolPermission(env, schoolId, 'print_download_report_cards')
+          || (isSchoolMember(env, schoolId) && resource.data.status == 'Published')
+        );
         allow create: if isValidEnv(env) && isValidId(reportCardId) && isValidScopedDoc(incoming(), schoolId)
           && (hasSchoolPermission(env, schoolId, 'generate_report_cards') || (env == 'testing' && isPlatformOwner()))
           && (!isModuleUnderMaintenance('report_card_generation') || isPlatformOwner());
@@ -766,7 +787,7 @@ service cloud.firestore {
         allow delete: if env == 'testing' && isPlatformOwner() && isValidId(reportCardId);
       }
 
-      // Controlled Post-Approval Corrections (Teacher -> Exam Officer -> Principal)
+      // Controlled Post-Approval Corrections (Exam Officer resolves directly without Principal gate)
       match /corrections/{correctionId} {
         allow get: if isValidEnv(env) && isValidId(correctionId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
@@ -776,20 +797,15 @@ service cloud.firestore {
           && (
             (env == 'testing' && isPlatformOwner())
             || (
-              (hasSchoolPermission(env, schoolId, 'handle_corrections') || hasSchoolPermission(env, schoolId, 'print_download_report_cards'))
-              && existing().status in ['Pending', 'Pending Exam Officer']
-              && incoming().status in ['Awaiting Principal Approval', 'Rejected']
+              (hasSchoolPermission(env, schoolId, 'handle_corrections')
+                || hasSchoolPermission(env, schoolId, 'authorize_corrections')
+                || hasSchoolPermission(env, schoolId, 'print_download_report_cards'))
+              && existing().status in ['Pending', 'Pending Exam Officer', 'Awaiting Principal Approval']
+              && incoming().status in ['Awaiting Principal Approval', 'Approved', 'Rejected']
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'proposedValue', 'teacherRequestedValue',
-                'correctedByUid', 'correctedByName', 'correctedAt', 'examOfficerNote'
-              ])
-            )
-            || (
-              hasSchoolPermission(env, schoolId, 'authorize_corrections')
-              && existing().status == 'Awaiting Principal Approval'
-              && incoming().status in ['Approved', 'Rejected']
-              && incoming().diff(existing()).affectedKeys().hasOnly([
-                'status', 'authorizedByUid', 'authorizedByName', 'authorizedAt', 'decisionNote'
+                'correctedByUid', 'correctedByName', 'correctedAt', 'examOfficerNote',
+                'authorizedByUid', 'authorizedByName', 'authorizedAt', 'decisionNote'
               ])
             )
           );

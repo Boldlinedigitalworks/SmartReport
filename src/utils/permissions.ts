@@ -47,39 +47,41 @@ export const SCHOOL_SELECTABLE_ROLES: Exclude<RoleTemplate, 'platform_owner' | '
   'subject_teacher',
 ];
 
-// Principal: approves verified results and manages school governance.
-// STRICT SEPARATION OF DUTIES: Principal CANNOT verify results, generate report cards, publish report cards,
-// print/download report cards, or edit scores in place of Exam Officer.
+// Principal: governs school profile, staff, students (school-wide), departments, subjects,
+// classes, timetables, CA/Exam settings, grade/overall remarks, and read-only exam monitoring.
+// Routine exam verification, finalization, generation, preview during generation, and publication
+// belong strictly to the Exam Officer.
 const PRINCIPAL_PERMISSIONS: SchoolPermission[] = [
   'manage_school_profile',
   'manage_sessions_terms',
   'manage_departments',
   'manage_classes_subjects',
+  'manage_students',
   'manage_timetable',
   'manage_teachers',
   'manage_permissions',
   'configure_academics',
   'upload_signature',
   'review_class_results',
-  'approve_results',
-  'return_results',
-  'authorize_corrections',
   'override_remarks',
+  'view_reports_analytics',
   'view_teacher_activity',
   'view_audit_logs',
 ];
 
-// Exam Officer: verifies submitted class results, handles corrections, manages exam schedule,
-// generates report cards AFTER Principal approval, publishes AFTER generation, and prints/downloads.
-// STRICT SEPARATION OF DUTIES: Exam Officer CANNOT approve final results.
+// Exam Officer: primary examination administrator. Independently verifies submitted results,
+// handles post-approval corrections, finalizes, generates, previews during generation,
+// publishes, and prints/downloads official report cards without waiting for Principal approval.
 const EXAM_OFFICER_PERMISSIONS: SchoolPermission[] = [
   'review_class_results',
   'verify_results',
+  'approve_results',
   'return_results',
   'generate_report_cards',
   'publish_report_cards',
   'print_download_report_cards',
   'handle_corrections',
+  'authorize_corrections',
   'manage_exam_schedule',
   'view_reports_analytics',
   'view_teacher_activity',
@@ -121,22 +123,22 @@ export const OFFICIAL_FIVE_ROLES: { key: Exclude<RoleTemplate, 'school_admin'>; 
   {
     key: 'principal',
     title: 'Principal',
-    summary: 'Views school-wide students by class, governs configuration, staff, departments, subjects, CA/Exam settings, final approval, and correction authorization.',
+    summary: 'Manages school configuration, staff, school-wide students, departments, subjects, timetables, CA/Exam settings, and monitors examination progress read-only.',
   },
   {
     key: 'exam_officer',
     title: 'Exam Officer',
-    summary: 'Manages examination schedules, monitors submissions, verifies results, handles corrections, and generates & publishes approved report cards.',
+    summary: 'Manages examination schedules, monitors submissions, verifies & finalizes results, resolves corrections, and generates, previews, & publishes report cards independently.',
   },
   {
     key: 'class_master',
     title: 'Class Master',
-    summary: 'Registers students and assigns eligible Subject Teachers within assigned classes, supervises completeness, submits classes for verification, and tracks student academic history.',
+    summary: 'Registers students and assigns eligible Subject Teachers within assigned classes, monitors class completeness, and tracks student academic history.',
   },
   {
     key: 'subject_teacher',
     title: 'Subject Teacher',
-    summary: 'Enters CA 1, CA 2, and Examination scores for assigned subjects, submits results, requests post-approval corrections, and views history.',
+    summary: 'Enters CA 1, CA 2, and Examination scores for assigned subjects, submits results, requests corrections, and views history.',
   },
 ];
 
@@ -146,19 +148,19 @@ export const ROLE_DASHBOARD_META: Record<
 > = {
   school_admin: {
     title: 'Principal Dashboard',
-    subtitle: 'School configuration, staff & student governance, departments, classes, and final approval of verified results.',
+    subtitle: 'School configuration, staff & student governance, departments, classes, timetables, and read-only examination monitoring.',
   },
   principal: {
     title: 'Principal Dashboard',
-    subtitle: 'School configuration, staff & student governance, departments, classes, and final approval of verified results.',
+    subtitle: 'School configuration, staff & student governance, departments, classes, timetables, and read-only examination monitoring.',
   },
   exam_officer: {
     title: 'Exam Officer Dashboard',
-    subtitle: 'Result verification, examination schedules, score corrections, and report card generation & publication.',
+    subtitle: 'Independent result verification, finalization, examination schedules, score corrections, and report card generation & publication.',
   },
   class_master: {
     title: 'Class Master Dashboard',
-    subtitle: 'Supervise assigned class completeness, review class results, and submit classes for Exam Officer verification.',
+    subtitle: 'Register students in assigned classes, supervise class result completeness, and monitor submissions.',
   },
   subject_teacher: {
     title: 'Subject Teacher Dashboard',
@@ -263,7 +265,7 @@ export function buildRoleOrderedMenu(
     templates.add('principal');
   }
   const hasPrincipal =
-    isPlatformOwner || templates.has('principal') || hasPermission(permissions, 'approve_results');
+    isPlatformOwner || templates.has('principal') || hasPermission(permissions, 'manage_school_profile');
   const hasExamOfficer =
     isPlatformOwner || templates.has('exam_officer') || hasPermission(permissions, 'verify_results');
   const hasClassMaster =
@@ -294,20 +296,17 @@ export function buildRoleOrderedMenu(
     push('academics', 'CA & EXAM Settings');
     push('timetable', 'Timetable Management');
     push('exam_schedule', 'Examination Schedule');
+    push('monitoring', 'CA & Exam Monitoring');
     if (hasExamOfficer) {
-      push('monitoring', 'CA & Exam Monitoring');
       push('verification', 'Result Verification');
     }
-    push('approvals', 'Results & Approvals');
     push('report_cards', 'Report Cards');
     push('student_history', 'Student Academic History');
-    push('corrections', 'Corrections');
-    if (hasExamOfficer) {
-      push('reports_analytics', 'Reports & Analytics');
-    }
+    push('reports_analytics', 'Reports & Analytics');
     if (hasSubjectTeacher) {
       push('assessments', 'CA & Exam Entry');
       push('my_submissions', 'My Result Submissions');
+      push('corrections', 'Corrections');
     }
     push('audit', 'Audit & History');
     push('notifications', 'Notifications');
@@ -397,7 +396,7 @@ export function resolvePrimaryRoleTemplate(
   if (roleTemplates?.includes('class_master')) return 'class_master';
   if (roleTemplates?.includes('subject_teacher')) return 'subject_teacher';
 
-  if (hasPermission(permissions, 'manage_school_profile') || hasPermission(permissions, 'approve_results')) {
+  if (hasPermission(permissions, 'manage_school_profile')) {
     return 'principal';
   }
   if (hasPermission(permissions, 'verify_results') || hasPermission(permissions, 'print_download_report_cards')) {
@@ -423,6 +422,7 @@ export const APPROVED_ROLE_PRESET_KEYS: StaffRolePresetKey[] = [
   'exam_officer_teacher',
   'exam_officer_class_master_teacher',
   'class_master_teacher',
+  'subject_teacher',
 ];
 
 export const STAFF_ROLE_PRESET_OPTIONS: { key: StaffRolePresetKey; label: string }[] = [
@@ -430,6 +430,7 @@ export const STAFF_ROLE_PRESET_OPTIONS: { key: StaffRolePresetKey; label: string
   { key: 'exam_officer_teacher', label: 'Exam Officer + Subject Teacher' },
   { key: 'exam_officer_class_master_teacher', label: 'Exam Officer + Subject Teacher + Class Master' },
   { key: 'class_master_teacher', label: 'Subject Teacher + Class Master' },
+  { key: 'subject_teacher', label: 'Subject Teacher' },
 ];
 
 export const STAFF_ROLE_ASSIGN_OPTIONS: { key: StaffRolePresetKey; label: string }[] = [

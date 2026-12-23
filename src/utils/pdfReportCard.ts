@@ -3,10 +3,107 @@ import type { ReportCardSnapshot, Subject } from '../types/smartreport';
 import { formatApprovalStatusDisplay, sortReportCardLines } from './academicEngine';
 import { formatReportCardUpper } from './formatting';
 
+const NAVY_R = 15;
+const NAVY_G = 42;
+const NAVY_B = 68;
+
 function detectImageFormat(dataUrl: string): 'PNG' | 'JPEG' | 'WEBP' {
   if (dataUrl.includes('image/jpeg') || dataUrl.includes('image/jpg')) return 'JPEG';
   if (dataUrl.includes('image/webp')) return 'WEBP';
   return 'PNG';
+}
+
+function drawAspectFitImage(
+  pdf: jsPDF,
+  dataUrl: string,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  alignBottom = false
+): void {
+  try {
+    const props = pdf.getImageProperties(dataUrl);
+    const imgRatio = props.width && props.height ? props.width / props.height : 1;
+    const boxRatio = boxW / boxH;
+    let drawW = boxW;
+    let drawH = boxH;
+    if (imgRatio > boxRatio) {
+      drawW = boxW;
+      drawH = boxW / imgRatio;
+    } else {
+      drawH = boxH;
+      drawW = boxH * imgRatio;
+    }
+    const drawX = boxX + (boxW - drawW) / 2;
+    const drawY = alignBottom ? boxY + (boxH - drawH) : boxY + (boxH - drawH) / 2;
+    pdf.addImage(dataUrl, detectImageFormat(dataUrl), drawX, drawY, drawW, drawH);
+  } catch {
+    // Skip unsupported or corrupt image safely
+  }
+}
+
+function drawOuterFrame(pdf: jsPDF, pageWidth: number, pageHeight: number): void {
+  const outer = 6;
+  pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.setLineWidth(0.95);
+  pdf.rect(outer, outer, pageWidth - outer * 2, pageHeight - outer * 2);
+  pdf.setLineWidth(0.28);
+  pdf.rect(outer + 1.6, outer + 1.6, pageWidth - (outer + 1.6) * 2, pageHeight - (outer + 1.6) * 2);
+}
+
+function drawLogoBox(
+  pdf: jsPDF,
+  card: ReportCardSnapshot,
+  x: number,
+  y: number,
+  size: number
+): void {
+  if (card.schoolLogoDataUrl && card.schoolLogoDataUrl.startsWith('data:image/')) {
+    pdf.setFillColor(255, 255, 255);
+    pdf.setDrawColor(203, 213, 225);
+    pdf.setLineWidth(0.25);
+    pdf.rect(x, y, size, size, 'FD');
+    drawAspectFitImage(pdf, card.schoolLogoDataUrl, x + 1, y + 1, size - 2, size - 2, false);
+  } else {
+    pdf.setFillColor(NAVY_R, NAVY_G, NAVY_B);
+    pdf.rect(x, y, size, size, 'F');
+    const initials = card.schoolName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]?.toUpperCase() ?? '')
+      .join('');
+    pdf.setTextColor(255, 255, 255);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(12);
+    pdf.text(initials, x + size / 2, y + size / 2 + 1.8, { align: 'center' });
+  }
+}
+
+function drawSubjectTableHeader(
+  pdf: jsPDF,
+  margin: number,
+  y: number,
+  contentWidth: number,
+  colWidths: number[]
+): number {
+  const headers = ['S/N', 'SUBJECT', 'C.A', 'EXAM', 'TOTAL', 'GRADE', 'REMARK'];
+  const headerH = 8;
+  pdf.setFillColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.rect(margin, y, contentWidth, headerH, 'F');
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(7.6);
+  pdf.setTextColor(255, 255, 255);
+
+  let cx = margin;
+  headers.forEach((h, i) => {
+    const isLeft = i === 1 || i === 6;
+    const tx = isLeft ? cx + 2 : cx + colWidths[i] / 2;
+    pdf.text(h, tx, y + 5.3, { align: isLeft ? 'left' : 'center' });
+    cx += colWidths[i];
+  });
+  return y + headerH;
 }
 
 function drawReportCardPage(
@@ -16,350 +113,398 @@ function drawReportCardPage(
 ): void {
   const pageWidth = pdf.internal.pageSize.getWidth(); // 210mm
   const pageHeight = pdf.internal.pageSize.getHeight(); // 297mm
-  const outer = 7;
+  const outer = 6;
   const margin = 12;
   const contentWidth = pageWidth - margin * 2; // 186mm
 
-  // Outer double institutional frame filling the full A4 portrait sheet
-  pdf.setDrawColor(15, 23, 42);
-  pdf.setLineWidth(0.7);
-  pdf.rect(outer, outer, pageWidth - outer * 2, pageHeight - outer * 2);
-  pdf.setLineWidth(0.2);
-  pdf.rect(outer + 1.5, outer + 1.5, pageWidth - (outer + 1.5) * 2, pageHeight - (outer + 1.5) * 2);
+  drawOuterFrame(pdf, pageWidth, pageHeight);
 
-  let y = 13;
+  let y = 12;
 
-  // School Header Box with Enlarged Logo & School Name
-  const headerH = 34;
-  pdf.setFillColor(248, 250, 252);
-  pdf.setDrawColor(23, 37, 84);
-  pdf.setLineWidth(0.6);
-  pdf.rect(margin, y, contentWidth, headerH, 'FD');
+  // Dual-Logo Official Header
+  const logoSize = 23;
+  const headerH = 29;
+  drawLogoBox(pdf, card, margin, y + (headerH - logoSize) / 2, logoSize);
+  drawLogoBox(
+    pdf,
+    card,
+    margin + contentWidth - logoSize,
+    y + (headerH - logoSize) / 2,
+    logoSize
+  );
 
-  const logoSize = 26;
-  const logoX = margin + 4;
-  const logoY = y + 4;
-  if (card.schoolLogoDataUrl && card.schoolLogoDataUrl.startsWith('data:image/')) {
-    pdf.setFillColor(255, 255, 255);
-    pdf.setDrawColor(203, 213, 225);
-    pdf.setLineWidth(0.25);
-    pdf.rect(logoX, logoY, logoSize, logoSize, 'FD');
-    try {
-      pdf.addImage(
-        card.schoolLogoDataUrl,
-        detectImageFormat(card.schoolLogoDataUrl),
-        logoX + 1,
-        logoY + 1,
-        logoSize - 2,
-        logoSize - 2
-      );
-    } catch {
-      // Skip unsupported image safely
-    }
-  } else {
-    pdf.setFillColor(23, 37, 84);
-    pdf.rect(logoX, logoY, logoSize, logoSize, 'F');
-    const initials = card.schoolName
-      .split(/\s+/)
-      .filter(Boolean)
-      .slice(0, 2)
-      .map((w) => w[0]?.toUpperCase() ?? '')
-      .join('');
-    pdf.setTextColor(255, 255, 255);
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(14);
-    pdf.text(initials, logoX + logoSize / 2, logoY + logoSize / 2 + 2, { align: 'center' });
-  }
-
-  const textAreaX = margin + logoSize + 8;
-  const textAreaW = contentWidth - logoSize - 12;
+  const textAreaX = margin + logoSize + 4;
+  const textAreaW = contentWidth - logoSize * 2 - 8;
   const textCenterX = textAreaX + textAreaW / 2;
 
-  pdf.setTextColor(23, 37, 84);
+  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
   pdf.setFont('helvetica', 'bold');
-  const titleLines = pdf.splitTextToSize(formatReportCardUpper(card.schoolName), textAreaW) as string[];
-  const schoolFontSize = titleLines.length > 1 ? 16 : 20;
+  let schoolFontSize = 16;
   pdf.setFontSize(schoolFontSize);
-  let titleY = titleLines.length > 1 ? y + 11 : y + 14;
+  let titleLines = pdf.splitTextToSize(formatReportCardUpper(card.schoolName), textAreaW) as string[];
+  if (titleLines.length > 2) {
+    schoolFontSize = 13;
+    pdf.setFontSize(schoolFontSize);
+    titleLines = pdf.splitTextToSize(formatReportCardUpper(card.schoolName), textAreaW) as string[];
+  }
+  const lineStep = schoolFontSize >= 15 ? 5.8 : 4.9;
+  let titleY = titleLines.length > 1 ? y + 7.5 : y + 10.5;
   titleLines.slice(0, 2).forEach((ln) => {
     pdf.text(ln, textCenterX, titleY, { align: 'center' });
-    titleY += 6.8;
+    titleY += lineStep;
   });
 
   pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(8.8);
+  pdf.setFontSize(7.8);
   pdf.setTextColor(51, 65, 85);
   if (card.schoolAddress) {
-    pdf.text(card.schoolAddress, textCenterX, Math.min(titleY + 1, y + 25.5), {
+    const addrLines = pdf.splitTextToSize(card.schoolAddress, textAreaW) as string[];
+    pdf.text(addrLines.slice(0, 2).join(' '), textCenterX, Math.min(titleY + 0.5, y + 19.5), {
       align: 'center',
       maxWidth: textAreaW,
     });
   }
-  if (card.schoolContact) {
-    pdf.setFontSize(8);
-    pdf.setTextColor(71, 85, 105);
-    pdf.text(card.schoolContact, textCenterX, y + 30.5, {
-      align: 'center',
-      maxWidth: textAreaW,
-    });
-  }
-
-  y += headerH + 3.5;
-
-  // Report Title Banner
-  pdf.setFillColor(23, 37, 84);
-  pdf.rect(margin, y, contentWidth, 9, 'F');
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(11);
-  pdf.setTextColor(255, 255, 255);
-  pdf.text('STUDENT ACADEMIC REPORT CARD', pageWidth / 2, y + 6.2, { align: 'center' });
-  y += 12.5;
+  pdf.setFontSize(7.8);
+  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.text(`${formatReportCardUpper(card.sessionName)} ACADEMIC SESSION`, textCenterX, y + 23.8, {
+    align: 'center',
+    maxWidth: textAreaW,
+  });
+  if (card.schoolContact) {
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(6.8);
+    pdf.setTextColor(100, 116, 139);
+    pdf.text(card.schoolContact, textCenterX, y + 27.6, {
+      align: 'center',
+      maxWidth: textAreaW,
+    });
+  }
 
-  // Boxed Student Bio Grid (3 columns x 2 rows)
-  const bioH = 22;
-  const colW3 = contentWidth / 3;
-  pdf.setDrawColor(15, 23, 42);
+  y += headerH + 1.5;
+  pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.setLineWidth(0.55);
+  pdf.line(margin, y, margin + contentWidth, y);
+  y += 3;
+
+  // Full-Width Navy Banner
+  pdf.setFillColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.rect(margin, y, contentWidth, 8.2, 'F');
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(10.5);
+  pdf.setTextColor(255, 255, 255);
+  pdf.text('STUDENT ACADEMIC REPORT CARD', pageWidth / 2, y + 5.6, { align: 'center' });
+  y += 11;
+
+  // Bordered Student Information Table (3 cols x 2 rows)
+  const bioH = 20;
+  const colW1 = contentWidth * 0.38;
+  const colW2 = contentWidth * 0.31;
+  const colW3 = contentWidth * 0.31;
+  pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
   pdf.setLineWidth(0.35);
   pdf.rect(margin, y, contentWidth, bioH);
   pdf.setDrawColor(148, 163, 184);
   pdf.setLineWidth(0.2);
   pdf.line(margin, y + bioH / 2, margin + contentWidth, y + bioH / 2);
-  pdf.line(margin + colW3, y, margin + colW3, y + bioH);
-  pdf.line(margin + colW3 * 2, y, margin + colW3 * 2, y + bioH);
+  pdf.line(margin + colW1, y, margin + colW1, y + bioH);
+  pdf.line(margin + colW1 + colW2, y, margin + colW1 + colW2, y + bioH);
 
   const bioFields = [
-    { label: 'STUDENT NAME', val: formatReportCardUpper(card.studentName), x: margin, y0: y },
-    { label: 'STUDENT ID', val: formatReportCardUpper(card.studentNumber), x: margin + colW3, y0: y },
-    { label: 'CLASS', val: formatReportCardUpper(card.className), x: margin + colW3 * 2, y0: y },
-    { label: 'ACADEMIC SESSION', val: formatReportCardUpper(card.sessionName), x: margin, y0: y + bioH / 2 },
-    { label: 'TERM', val: formatReportCardUpper(card.termName), x: margin + colW3, y0: y + bioH / 2 },
-    { label: 'APPROVAL STATUS', val: formatReportCardUpper(formatApprovalStatusDisplay(card.status)), x: margin + colW3 * 2, y0: y + bioH / 2 },
+    { label: 'STUDENT NAME', val: formatReportCardUpper(card.studentName), x: margin, w: colW1, y0: y },
+    { label: 'STUDENT ID', val: formatReportCardUpper(card.studentNumber), x: margin + colW1, w: colW2, y0: y },
+    { label: 'CLASS', val: formatReportCardUpper(card.className), x: margin + colW1 + colW2, w: colW3, y0: y },
+    { label: 'ACADEMIC SESSION', val: formatReportCardUpper(card.sessionName), x: margin, w: colW1, y0: y + bioH / 2 },
+    { label: 'TERM', val: formatReportCardUpper(card.termName), x: margin + colW1, w: colW2, y0: y + bioH / 2 },
+    { label: 'APPROVAL STATUS', val: formatReportCardUpper(formatApprovalStatusDisplay(card.status)), x: margin + colW1 + colW2, w: colW3, y0: y + bioH / 2 },
   ];
   bioFields.forEach((f, idx) => {
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(6.5);
+    pdf.setFontSize(5.9);
     pdf.setTextColor(100, 116, 139);
-    pdf.text(f.label, f.x + 2.5, f.y0 + 4);
+    pdf.text(f.label, f.x + 2.2, f.y0 + 3.6);
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(9.2);
+    pdf.setFontSize(8.2);
     pdf.setTextColor(idx === 5 ? 6 : 15, idx === 5 ? 95 : 23, idx === 5 ? 70 : 42);
-    pdf.text(f.val, f.x + 2.5, f.y0 + 8.8, { maxWidth: colW3 - 5 });
+    const valLine = (pdf.splitTextToSize(f.val, f.w - 4.4) as string[])[0] ?? f.val;
+    pdf.text(valLine, f.x + 2.2, f.y0 + 8);
   });
 
-  y += bioH + 5;
+  y += bioH + 3.8;
 
-  // Subject Table Header — ALL CAPITAL, S/N first, C.A only
-  const colWidths = [11, 74, 18, 18, 18, 16, 31]; // sum = 186mm
-  const headers = ['S/N', 'SUBJECT', 'C.A', 'EXAM', 'TOTAL', 'GRADE', 'REMARK'];
-  pdf.setFillColor(15, 23, 42);
-  pdf.rect(margin, y, contentWidth, 9, 'F');
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8.2);
-  pdf.setTextColor(255, 255, 255);
-
-  let cx = margin;
-  headers.forEach((h, i) => {
-    const align = i === 0 || i === 5 ? 'center' : i === 1 || i === 6 ? 'left' : 'right';
-    const tx =
-      align === 'center'
-        ? cx + colWidths[i] / 2
-        : align === 'left'
-        ? cx + 2.5
-        : cx + colWidths[i] - 2.5;
-    pdf.text(h, tx, y + 6, { align });
-    cx += colWidths[i];
-  });
-  y += 9;
-
-  // Calculate dynamic row height so table fills nicely even with 6–15 subjects
+  // Subject Table — NEVER drops rows; dynamically tightens padding/wrapping to fit 1 page A4
+  const colWidths = [12, 72, 16, 16, 16, 16, 38]; // sum = 186mm
   const orderedSubjects = sortReportCardLines(card.subjects, subjectsCatalog);
-  const subjectCount = Math.max(orderedSubjects.length, 1);
-  const availTableH = Math.min(108, Math.max(66, subjectCount * 8.2));
-  const rowH = Math.min(9.5, Math.max(6.8, availTableH / subjectCount));
 
-  pdf.setFontSize(8.8);
-  orderedSubjects.forEach((line, idx) => {
-    if (y + rowH > 205) return;
+  // Reserve space below subject table for 5-col summary, grading key, 3 remark sections, and signature footer
+  const hasGradingKey = Boolean(card.gradingConfigSnapshot && card.gradingConfigSnapshot.length > 0);
+  const footerReservedH = 22;
+  const bottomLimit = pageHeight - outer - 4 - footerReservedH; // ~265mm
+  const summaryAndSectionsMinH = 18 + (hasGradingKey ? 10 : 0) + 15 + 15 + 11 + 12; // ~81mm
+  const maxTableHeight = Math.max(70, bottomLimit - y - summaryAndSectionsMinH);
+
+  // Choose typography & row spacing that fits all subjects cleanly on 1 A4 page
+  const count = Math.max(orderedSubjects.length, 1);
+  let bodyFontSize = count >= 16 ? 7.0 : count >= 13 ? 7.5 : 8.2;
+  let lineHeightMm = count >= 16 ? 3.1 : count >= 13 ? 3.4 : 3.8;
+  let minRowH = count >= 16 ? 5.6 : count >= 13 ? 6.2 : 7.4;
+
+  const measureRows = (fontSize: number, lh: number, minH: number) => {
+    pdf.setFontSize(fontSize);
+    return orderedSubjects.map((line) => {
+      const subjLabel = `${formatReportCardUpper(line.subjectCode)} | ${formatReportCardUpper(line.subjectName)}`;
+      const remarkLabel = formatReportCardUpper(line.gradeRemark ?? line.gradeDescription);
+      const subjLines = pdf.splitTextToSize(subjLabel, colWidths[1] - 3.6) as string[];
+      const remarkLines = pdf.splitTextToSize(remarkLabel, colWidths[6] - 3.6) as string[];
+      const linesNeeded = Math.max(1, subjLines.length, remarkLines.length);
+      const h = Math.max(minH, linesNeeded * lh + 2.2);
+      return { line, subjLines, remarkLines, h };
+    });
+  };
+
+  let measured = measureRows(bodyFontSize, lineHeightMm, minRowH);
+  let totalRowsH = measured.reduce((sum, r) => sum + r.h, 0);
+  if (totalRowsH + 8 > maxTableHeight && bodyFontSize > 6.5) {
+    bodyFontSize = 6.5;
+    lineHeightMm = 2.8;
+    minRowH = 5.0;
+    measured = measureRows(bodyFontSize, lineHeightMm, minRowH);
+    totalRowsH = measured.reduce((sum, r) => sum + r.h, 0);
+  }
+
+  // Only add extra breathing room per row when there is plenty of space
+  if (totalRowsH + 8 < maxTableHeight && count <= 11) {
+    const sparePerRow = Math.min(2.0, (maxTableHeight - totalRowsH - 8) / count);
+    if (sparePerRow > 0.3) {
+      measured = measured.map((r) => ({ ...r, h: r.h + sparePerRow }));
+    }
+  }
+
+  y = drawSubjectTableHeader(pdf, margin, y, contentWidth, colWidths);
+
+  measured.forEach((row, idx) => {
+    // Only spill to a continuation page if genuinely exceeding safe page height
+    if (y + row.h > pageHeight - outer - 8) {
+      pdf.addPage();
+      drawOuterFrame(pdf, pageWidth, pageHeight);
+      y = drawSubjectTableHeader(pdf, margin, 14, contentWidth, colWidths);
+    }
+
     if (idx % 2 === 1) {
       pdf.setFillColor(248, 250, 252);
-      pdf.rect(margin, y, contentWidth, rowH, 'F');
+      pdf.rect(margin, y, contentWidth, row.h, 'F');
     }
     pdf.setDrawColor(148, 163, 184);
     pdf.setLineWidth(0.2);
 
-    const vals = [
-      String(idx + 1),
-      `${formatReportCardUpper(line.subjectCode)} | ${formatReportCardUpper(line.subjectName)}`,
-      String(line.combinedCa),
-      String(line.exam),
-      String(line.totalScore),
-      formatReportCardUpper(line.grade),
-      formatReportCardUpper(line.gradeRemark ?? line.gradeDescription),
-    ];
+    const { line, subjLines, remarkLines } = row;
     let rx = margin;
-    vals.forEach((val, i) => {
-      pdf.rect(rx, y, colWidths[i], rowH);
-      const align = i === 0 || i === 5 ? 'center' : i === 1 || i === 6 ? 'left' : 'right';
-      const tx =
-        align === 'center'
-          ? rx + colWidths[i] / 2
-          : align === 'left'
-          ? rx + 2.5
-          : rx + colWidths[i] - 2.5;
-      if (i === 1 || i === 4 || i === 5) pdf.setFont('helvetica', 'bold');
-      else pdf.setFont('helvetica', 'normal');
-      pdf.setTextColor(i === 5 ? 23 : 15, i === 5 ? 37 : 23, i === 5 ? 84 : 42);
-      pdf.text(val, tx, y + rowH / 2 + 1.2, { align });
-      rx += colWidths[i];
+    const centerBaselineY = y + row.h / 2 + bodyFontSize * 0.13;
+
+    // S/N
+    pdf.rect(rx, y, colWidths[0], row.h);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(bodyFontSize);
+    pdf.setTextColor(71, 85, 105);
+    pdf.text(String(idx + 1), rx + colWidths[0] / 2, centerBaselineY, { align: 'center' });
+    rx += colWidths[0];
+
+    // SUBJECT (wrapped)
+    pdf.rect(rx, y, colWidths[1], row.h);
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(bodyFontSize);
+    pdf.setTextColor(15, 23, 42);
+    const subjBlockH = subjLines.length * lineHeightMm;
+    const subjStartY = y + (row.h - subjBlockH) / 2 + lineHeightMm * 0.78;
+    subjLines.forEach((ln, li) => {
+      pdf.text(ln, rx + 1.8, subjStartY + li * lineHeightMm);
     });
-    y += rowH;
+    rx += colWidths[1];
+
+    // C.A, EXAM, TOTAL, GRADE
+    const numericCols = [
+      { val: String(line.combinedCa), bold: false, navy: false },
+      { val: String(line.exam), bold: false, navy: false },
+      { val: String(line.totalScore), bold: true, navy: false },
+      { val: formatReportCardUpper(line.grade), bold: true, navy: true },
+    ];
+    numericCols.forEach((col, ci) => {
+      const w = colWidths[2 + ci];
+      pdf.rect(rx, y, w, row.h);
+      pdf.setFont('helvetica', col.bold ? 'bold' : 'normal');
+      pdf.setFontSize(bodyFontSize);
+      pdf.setTextColor(col.navy ? NAVY_R : 15, col.navy ? NAVY_G : 23, col.navy ? NAVY_B : 42);
+      pdf.text(col.val, rx + w / 2, centerBaselineY, { align: 'center' });
+      rx += w;
+    });
+
+    // REMARK (wrapped)
+    pdf.rect(rx, y, colWidths[6], row.h);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(Math.max(6.2, bodyFontSize - 0.3));
+    pdf.setTextColor(30, 41, 59);
+    const remBlockH = remarkLines.length * lineHeightMm;
+    const remStartY = y + (row.h - remBlockH) / 2 + lineHeightMm * 0.78;
+    remarkLines.forEach((ln, li) => {
+      pdf.text(ln, rx + 1.8, remStartY + li * lineHeightMm);
+    });
+
+    y += row.h;
   });
 
-  y += 5;
+  y += 3.5;
 
-  // Performance Summary Box with Highlighted Average (%)
-  const kpiH = 19;
-  const kpiW = contentWidth / 4;
+  // If continuation page is needed for summary/remarks block
+  if (y + summaryAndSectionsMinH > pageHeight - outer - 4) {
+    pdf.addPage();
+    drawOuterFrame(pdf, pageWidth, pageHeight);
+    y = 14;
+  }
+
+  // 5-Column Academic Summary Table
+  const kpiH = 16.5;
+  const kpiHeaderH = 6.2;
+  const kpiW = contentWidth / 5;
   pdf.setFillColor(248, 250, 252);
-  pdf.setDrawColor(23, 37, 84);
+  pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
   pdf.setLineWidth(0.5);
   pdf.rect(margin, y, contentWidth, kpiH, 'FD');
 
-  // Highlight Average (%) cell
+  // Header tint & Average highlight
+  pdf.setFillColor(238, 242, 246);
+  pdf.rect(margin, y, contentWidth, kpiHeaderH, 'F');
   pdf.setFillColor(239, 246, 255);
   pdf.rect(margin + kpiW, y, kpiW, kpiH, 'FD');
 
   pdf.setDrawColor(148, 163, 184);
-  pdf.setLineWidth(0.2);
-  for (let i = 1; i < 4; i++) {
+  pdf.setLineWidth(0.22);
+  pdf.line(margin, y + kpiHeaderH, margin + contentWidth, y + kpiHeaderH);
+  for (let i = 1; i < 5; i++) {
     pdf.line(margin + i * kpiW, y, margin + i * kpiW, y + kpiH);
   }
 
   const kpis = [
     { label: 'AGGREGATE SCORE', value: String(card.aggregate), highlight: false },
-    { label: 'AVERAGE (%)', value: `${card.average.toFixed(2)}%`, highlight: true },
-    { label: 'CLASS POSITION', value: `${card.positionDisplay} of ${card.totalStudentsInClass}`, highlight: false },
-    { label: 'SUBJECTS OFFERED', value: String(card.subjects.length), highlight: false },
+    { label: 'AVERAGE', value: `${card.average.toFixed(2)}%`, highlight: true },
+    { label: 'CLASS POSITION', value: card.positionDisplay, highlight: false },
+    { label: 'SUBJECT OFFERED', value: String(orderedSubjects.length), highlight: false },
+    { label: 'NO. IN CLASS', value: String(card.totalStudentsInClass), highlight: false },
   ];
   kpis.forEach((k, i) => {
     const center = margin + i * kpiW + kpiW / 2;
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(6.8);
-    pdf.setTextColor(k.highlight ? 30 : 71, k.highlight ? 58 : 85, k.highlight ? 138 : 105);
-    pdf.text(k.label, center, y + 6, { align: 'center' });
+    pdf.setFontSize(5.9);
+    pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+    pdf.text(k.label, center, y + 4.1, { align: 'center' });
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(13);
-    pdf.setTextColor(k.highlight ? 23 : 15, k.highlight ? 37 : 23, k.highlight ? 84 : 42);
-    pdf.text(k.value, center, y + 14, { align: 'center' });
+    pdf.setFontSize(11.5);
+    pdf.setTextColor(k.highlight ? NAVY_R : 15, k.highlight ? NAVY_G : 23, k.highlight ? NAVY_B : 42);
+    pdf.text(k.value, center, y + 12.8, { align: 'center' });
   });
 
-  y += kpiH + 4.5;
+  y += kpiH + 3.2;
 
-  // Grading Scale Key Box
-  if (card.gradingConfigSnapshot && card.gradingConfigSnapshot.length > 0) {
-    const keyH = 12;
-    pdf.setFillColor(255, 255, 255);
-    pdf.setDrawColor(148, 163, 184);
-    pdf.setLineWidth(0.25);
-    pdf.rect(margin, y, contentWidth, keyH, 'FD');
-    pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(6.8);
-    pdf.setTextColor(71, 85, 105);
-    pdf.text('GRADING SCALE KEY:', margin + 2.5, y + 4.5);
-    pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(7.6);
-    pdf.setTextColor(15, 23, 42);
+  // Compact Grading Scale Key
+  if (hasGradingKey && card.gradingConfigSnapshot) {
     const keyLine = card.gradingConfigSnapshot
       .map((b) => `${formatReportCardUpper(b.label)}: ${b.minScore}-${b.maxScore}% (${formatReportCardUpper(b.description)})`)
-      .join('   |   ');
-    pdf.text(keyLine, margin + 2.5, y + 9.2, { maxWidth: contentWidth - 5 });
-    y += keyH + 4.5;
+      .join('  |  ');
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(6.8);
+    const keyWrapped = pdf.splitTextToSize(keyLine, contentWidth - 5) as string[];
+    const keyH = Math.max(8.5, 4.5 + keyWrapped.length * 3.1);
+    pdf.setFillColor(255, 255, 255);
+    pdf.setDrawColor(148, 163, 184);
+    pdf.setLineWidth(0.22);
+    pdf.rect(margin, y, contentWidth, keyH, 'FD');
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(5.8);
+    pdf.setTextColor(71, 85, 105);
+    pdf.text('GRADING SCALE KEY:', margin + 2.2, y + 3.4);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(6.8);
+    pdf.setTextColor(15, 23, 42);
+    keyWrapped.slice(0, 2).forEach((ln, li) => {
+      pdf.text(ln, margin + 2.2, y + 6.9 + li * 3.0);
+    });
+    y += keyH + 3.2;
   }
 
-  // Bordered Remark Boxes pinned smoothly above bottom footer
-  const footerH = 29;
-  const footerY = pageHeight - outer - 4 - footerH;
-  const remarkGap = 4;
-  const availableRemarkSpace = Math.max(38, footerY - y - 5 - remarkGap);
-  const remarkH = Math.min(28, availableRemarkSpace / 2);
+  // Three separate bordered sections pinned neatly above signature
+  const sigFooterY = pageHeight - outer - 24;
+  const availSections = Math.max(40, sigFooterY - y - 3);
+  const gap = 2.6;
+  const resumptionH = 9.5;
+  const remarkH = Math.min(20, Math.max(13, (availSections - resumptionH - gap * 2) / 2));
 
-  // Teacher's Remark Box
-  pdf.setDrawColor(15, 23, 42);
+  // 1. PRINCIPAL'S REMARK
+  pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
   pdf.setLineWidth(0.3);
   pdf.rect(margin, y, contentWidth, remarkH);
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8);
-  pdf.setTextColor(23, 37, 84);
-  pdf.text("CLASS MASTER / TEACHER'S REMARK", margin + 3, y + 5.5);
+  pdf.setFontSize(6.8);
+  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.text("PRINCIPAL'S REMARK", margin + 2.8, y + 4.4);
   pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(10);
+  pdf.setFontSize(8.4);
   pdf.setTextColor(15, 23, 42);
-  pdf.text(card.teacherRemark, margin + 3, y + 12, { maxWidth: contentWidth - 6 });
-  y += remarkH + remarkGap;
+  pdf.text(card.principalRemark || '—', margin + 2.8, y + 9.2, {
+    maxWidth: contentWidth - 5.6,
+  });
+  y += remarkH + gap;
 
-  // Principal's Remark Box
-  pdf.setDrawColor(15, 23, 42);
+  // 2. CLASS TEACHER'S REMARK
+  pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
   pdf.setLineWidth(0.3);
   pdf.rect(margin, y, contentWidth, remarkH);
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8);
-  pdf.setTextColor(23, 37, 84);
-  pdf.text("PRINCIPAL'S REMARK", margin + 3, y + 5.5);
+  pdf.setFontSize(6.8);
+  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.text("CLASS TEACHER'S REMARK", margin + 2.8, y + 4.4);
   pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(10);
+  pdf.setFontSize(8.4);
   pdf.setTextColor(15, 23, 42);
-  pdf.text(card.principalRemark, margin + 3, y + 12, { maxWidth: contentWidth - 6 });
+  pdf.text(card.teacherRemark || '—', margin + 2.8, y + 9.2, {
+    maxWidth: contentWidth - 5.6,
+  });
+  y += remarkH + gap;
 
-  // Bottom Resumption & Principal Approval / Signature Box
+  // 3. NEXT TERM RESUMPTION
+  pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.setLineWidth(0.3);
+  pdf.rect(margin, y, contentWidth, resumptionH);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(6.8);
+  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.text('NEXT TERM RESUMPTION', margin + 2.8, y + 6);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(8.8);
+  pdf.setTextColor(15, 23, 42);
+  pdf.text(card.nextTermResumptionDate || 'To be announced', margin + contentWidth - 2.8, y + 6, {
+    align: 'right',
+  });
+
+  // Bottom Principal's Sign Area (aspect-ratio preserved)
   const principalDisplay =
     card.signaturePrincipalName || card.approvedByName || 'School Principal';
+  const sigBoxW = 58;
+  const sigBoxX = margin + contentWidth - sigBoxW;
+  const sigLineY = pageHeight - outer - 10;
 
-  pdf.setFillColor(248, 250, 252);
-  pdf.setDrawColor(15, 23, 42);
-  pdf.setLineWidth(0.35);
-  pdf.rect(margin, footerY, contentWidth, footerH, 'FD');
-
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(7.5);
-  pdf.setTextColor(71, 85, 105);
-  pdf.text('NEXT TERM RESUMPTION DATE', margin + 4, footerY + 7);
-  pdf.setTextColor(15, 23, 42);
-  pdf.setFontSize(11);
-  pdf.text(card.nextTermResumptionDate || 'To be announced', margin + 4, footerY + 13.5);
-
-  if (card.approvedAt) {
-    pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(8);
-    pdf.setTextColor(51, 65, 85);
-    pdf.text(
-      `Approved by ${principalDisplay} (Principal) on ${new Date(card.approvedAt).toLocaleDateString()}`,
-      margin + 4,
-      footerY + 23
-    );
-  }
-
-  const sigRight = pageWidth - margin - 66;
   if (card.signatureDataUrl && card.signatureDataUrl.startsWith('data:image/')) {
-    try {
-      pdf.addImage(
-        card.signatureDataUrl,
-        detectImageFormat(card.signatureDataUrl),
-        sigRight + 6,
-        footerY + 2.5,
-        52,
-        15.5
-      );
-    } catch {
-      // Skip unsupported format safely
-    }
+    drawAspectFitImage(pdf, card.signatureDataUrl, sigBoxX + 4, sigLineY - 14, sigBoxW - 8, 12.5, true);
   }
-  pdf.setDrawColor(15, 23, 42);
-  pdf.setLineWidth(0.4);
-  pdf.line(sigRight, footerY + 19.5, pageWidth - margin - 4, footerY + 19.5);
+  pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.setLineWidth(0.45);
+  pdf.line(sigBoxX, sigLineY, sigBoxX + sigBoxW, sigLineY);
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8);
-  pdf.setTextColor(15, 23, 42);
-  pdf.text(`Principal · ${principalDisplay}`, sigRight + 2, footerY + 24.5);
+  pdf.setFontSize(7.6);
+  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.text("Principal's Sign", sigBoxX + sigBoxW / 2, sigLineY + 3.8, { align: 'center' });
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(6.6);
+  pdf.setTextColor(71, 85, 105);
+  pdf.text(principalDisplay, sigBoxX + sigBoxW / 2, sigLineY + 6.9, { align: 'center' });
 }
 
 function sanitizePdfFilename(raw: string): string {
@@ -425,13 +570,9 @@ export function downloadExamTimetablePdf(params: {
   const drawHeader = (): number => {
     let y = 14;
     if (schoolLogoDataUrl && schoolLogoDataUrl.startsWith('data:image/')) {
-      try {
-        pdf.addImage(schoolLogoDataUrl, detectImageFormat(schoolLogoDataUrl), margin, y, 16, 16);
-      } catch {
-        // Ignore unsupported image format safely
-      }
+      drawAspectFitImage(pdf, schoolLogoDataUrl, margin, y, 16, 16, false);
     }
-    pdf.setTextColor(15, 42, 68);
+    pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
     pdf.setFont('helvetica', 'bold');
     pdf.setFontSize(15);
     pdf.text(schoolName.toUpperCase(), pageWidth / 2, y + 6, { align: 'center' });
@@ -442,7 +583,7 @@ export function downloadExamTimetablePdf(params: {
       pdf.text(schoolAddress, pageWidth / 2, y + 11.5, { align: 'center' });
     }
     y += 18;
-    pdf.setDrawColor(15, 42, 68);
+    pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
     pdf.setLineWidth(0.6);
     pdf.line(margin, y, pageWidth - margin, y);
     y += 6;
@@ -457,7 +598,6 @@ export function downloadExamTimetablePdf(params: {
     pdf.text(`${sessionName}  ·  ${termName}`, pageWidth / 2, y, { align: 'center' });
     y += 7;
 
-    // Table header
     const cols = [
       { label: 'DATE', w: 24 },
       { label: 'TIME', w: 26 },
@@ -466,7 +606,7 @@ export function downloadExamTimetablePdf(params: {
       { label: 'VENUE', w: 26 },
       { label: 'INVIGILATOR', w: contentWidth - 158 },
     ];
-    pdf.setFillColor(15, 42, 68);
+    pdf.setFillColor(NAVY_R, NAVY_G, NAVY_B);
     pdf.rect(margin, y, contentWidth, 8, 'F');
     pdf.setTextColor(255, 255, 255);
     pdf.setFont('helvetica', 'bold');
@@ -521,4 +661,3 @@ export function downloadExamTimetablePdf(params: {
   const safeTerm = sanitizePdfFilename(termName);
   pdf.save(`${safeSchool}_${safeTerm}_Exam_Timetable.pdf`);
 }
-

@@ -58,9 +58,10 @@ test('strict separation of duties between Principal and Exam Officer', () => {
   const principalPerms = ROLE_TEMPLATE_PERMISSIONS.principal;
   const examOfficerPerms = ROLE_TEMPLATE_PERMISSIONS.exam_officer;
 
-  // Principal MUST NOT add/manage students, verify, generate, publish, print/download report cards, or manage exam schedule
-  assert.equal(principalPerms.includes('approve_results'), true);
-  assert.equal(principalPerms.includes('manage_students'), false);
+  // Principal has school-wide student registration & monitoring, NOT routine exam approval/verification/card generation/publication
+  assert.equal(principalPerms.includes('manage_students'), true);
+  assert.equal(principalPerms.includes('view_reports_analytics'), true);
+  assert.equal(principalPerms.includes('approve_results'), false);
   assert.equal(principalPerms.includes('verify_results'), false);
   assert.equal(principalPerms.includes('generate_report_cards'), false);
   assert.equal(principalPerms.includes('publish_report_cards'), false);
@@ -72,13 +73,14 @@ test('strict separation of duties between Principal and Exam Officer', () => {
   assert.equal(classMasterPerms.includes('manage_students'), true);
   assert.equal(classMasterPerms.includes('submit_class_for_approval'), true);
 
-  // Exam Officer MUST NOT approve final results, and manages exam schedule
+  // Exam Officer independently verifies, finalizes, authorizes corrections, generates, prints & publishes report cards
   assert.equal(examOfficerPerms.includes('verify_results'), true);
+  assert.equal(examOfficerPerms.includes('approve_results'), true);
+  assert.equal(examOfficerPerms.includes('authorize_corrections'), true);
   assert.equal(examOfficerPerms.includes('generate_report_cards'), true);
   assert.equal(examOfficerPerms.includes('publish_report_cards'), true);
   assert.equal(examOfficerPerms.includes('print_download_report_cards'), true);
   assert.equal(examOfficerPerms.includes('manage_exam_schedule'), true);
-  assert.equal(examOfficerPerms.includes('approve_results'), false);
 });
 
 test('buildRoleOrderedMenu returns exact role-ordered menus and merges multi-role users', () => {
@@ -93,7 +95,8 @@ test('buildRoleOrderedMenu returns exact role-ordered menus and merges multi-rol
   assert.equal(principalMenu.some((m) => m.id === 'classes' && m.label === 'All Classes'), true);
   assert.equal(principalMenu.some((m) => m.id === 'class_subjects' && m.label === 'Class Subject Setup'), true);
   assert.equal(principalMenu.some((m) => m.id === 'teachers' && m.label === 'Staffs'), true);
-  assert.equal(principalMenu.some((m) => m.id === 'approvals'), true);
+  assert.equal(principalMenu.some((m) => m.id === 'monitoring'), true);
+  assert.equal(principalMenu.some((m) => m.id === 'approvals'), false);
   assert.equal(principalMenu.some((m) => m.id === 'student_history'), true);
   assert.equal(principalMenu.some((m) => m.id === 'verification'), false);
   assert.equal(principalMenu.some((m) => m.id === 'signature'), false);
@@ -212,7 +215,7 @@ test('applyRolePresetToMember updates role, permissions, and flags cleanly', () 
   assert.equal(examCombo.permissions.includes('print_download_report_cards'), true);
   assert.equal(examCombo.permissions.includes('verify_results'), true);
   assert.equal(examCombo.permissions.includes('enter_ca'), true);
-  assert.equal(examCombo.permissions.includes('approve_results'), false);
+  assert.equal(examCombo.permissions.includes('approve_results'), true);
 
   const promoted = applyRolePresetToMember(
     makeMember({ isInitialRegistrant: true }),
@@ -235,12 +238,12 @@ test('applyRolePresetToMember updates role, permissions, and flags cleanly', () 
   assert.equal(tripleRole.permissions.includes('manage_students'), true);
   assert.equal(tripleRole.permissions.includes('assign_subject_teachers'), true);
   assert.equal(tripleRole.permissions.includes('enter_ca'), true);
-  assert.equal(tripleRole.permissions.includes('approve_results'), false);
+  assert.equal(tripleRole.permissions.includes('approve_results'), true);
 
   const doubleExamMaster = applyRolePresetToMember(teacher, 'exam_officer_class_master');
   assert.equal(doubleExamMaster.roleLabel, 'Exam Officer + Class Master');
   assert.equal(resolveRolePresetKey(doubleExamMaster), 'exam_officer_class_master');
-  assert.equal(doubleExamMaster.permissions.includes('approve_results'), false);
+  assert.equal(doubleExamMaster.permissions.includes('approve_results'), true);
 });
 
 test('canToggleMemberStatus and canRemoveSchoolMember protect self and sole approved Principal', () => {
@@ -389,7 +392,7 @@ test('validateExamOfficerAssignment strictly allows at most one Exam Officer per
   assert.equal(blockedByPending.allowed, false);
   assert.equal(blockedByPending.holderName, 'Halima Yusuf');
 
-  // Only the 4 approved school-level role combinations appear in dropdowns
+  // Exact 5 approved school-level role combinations appear in dropdowns
   assert.deepEqual(
     STAFF_ROLE_PRESET_OPTIONS.map((o) => o.label),
     [
@@ -397,9 +400,10 @@ test('validateExamOfficerAssignment strictly allows at most one Exam Officer per
       'Exam Officer + Subject Teacher',
       'Exam Officer + Subject Teacher + Class Master',
       'Subject Teacher + Class Master',
+      'Subject Teacher',
     ]
   );
-  assert.equal(STAFF_ROLE_ASSIGN_OPTIONS.length, 4);
+  assert.equal(STAFF_ROLE_ASSIGN_OPTIONS.length, 5);
 
   // System Owner never appears in school-level role selectors
   for (const opt of [...STAFF_ROLE_PRESET_OPTIONS, ...STAFF_ROLE_ASSIGN_OPTIONS]) {
