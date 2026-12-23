@@ -2087,10 +2087,43 @@ export function SchoolWorkspace({
                   console.warn('[SmartReport] Blocked duplicate Exam Officer invitation:', eoCheck.reason);
                   return false;
                 }
+                const nowIso = new Date().toISOString();
+                const tempMembersToSuspend = inv.isPrincipalTakeover
+                  ? dataset.members.filter(
+                      (m) =>
+                        !m.isApprovedPrincipal &&
+                        (m.isCommonStaff || m.isInitialRegistrant) &&
+                        m.status !== 'Suspended'
+                    )
+                  : [];
+                const suspendedMembers = tempMembersToSuspend.map((m) => ({
+                  ...m,
+                  status: 'Suspended' as const,
+                  permissions: [],
+                  revokedAt: nowIso,
+                  revokedReason: `Suspended immediately upon generating Approved Principal takeover ID (${inv.staffId}). Pending removal on activation.`,
+                  updatedAt: nowIso,
+                }));
+                const nextMembers =
+                  suspendedMembers.length > 0
+                    ? dataset.members.map(
+                        (m) => suspendedMembers.find((s) => s.uid === m.uid) ?? m
+                      )
+                    : dataset.members;
                 const aud = makeAudit('Created Staff Invitation', 'invitation', inv.id, `${inv.teacherName} (${inv.staffId})`);
+                const suspensionAudits = suspendedMembers.map((m) =>
+                  makeAudit(
+                    'Temporary Onboarding Account Suspended on Takeover ID Generation',
+                    'member',
+                    m.uid,
+                    `${m.displayName} (${m.staffId}) suspended and pushed out for Approved Principal takeover (${inv.staffId})`
+                  )
+                );
                 const ntf = makeNotification(
                   inv.isPrincipalTakeover ? 'Approved Principal Invitation Issued' : 'Staff Invitation Issued',
-                  `${currentMember.displayName} issued an activation link & code for ${inv.teacherName} (${inv.staffId}, ${inv.roleLabel}).`,
+                  inv.isPrincipalTakeover
+                    ? `${currentMember.displayName} issued Approved Principal takeover ID (${inv.staffId}) for ${inv.teacherName}. Existing temporary onboarding account(s) have been suspended immediately.`
+                    : `${currentMember.displayName} issued an activation link & code for ${inv.teacherName} (${inv.staffId}, ${inv.roleLabel}).`,
                   'staff',
                   ['principal'],
                   'teachers'
@@ -2098,14 +2131,17 @@ export function SchoolWorkspace({
                 const saved = await onMutateDataset(
                   {
                     ...dataset,
+                    members: nextMembers,
                     invitations: [inv, ...dataset.invitations],
                     notifications: [ntf, ...dataset.notifications],
-                    auditLogs: [aud, ...dataset.auditLogs],
+                    auditLogs: [...suspensionAudits, aud, ...dataset.auditLogs],
                   },
                   [
+                    ...suspendedMembers.map((m) => ({ sub: 'members', doc: m })),
                     { sub: 'invitations', doc: inv },
                     { sub: 'notifications', doc: ntf },
                     { sub: 'audit_logs', doc: aud },
+                    ...suspensionAudits.map((a) => ({ sub: 'audit_logs', doc: a })),
                   ]
                 );
                 if (saved === false) return false;

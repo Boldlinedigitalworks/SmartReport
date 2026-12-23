@@ -5,11 +5,17 @@ import {
   GoogleAuthProvider,
   setPersistence,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = initializeFirestore(
+  app,
+  {
+    experimentalAutoDetectLongPolling: true,
+  },
+  firebaseConfig.firestoreDatabaseId
+);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
@@ -91,14 +97,29 @@ export function handleFirestoreError(
 
 let connectionTested = false;
 export async function testConnection(): Promise<{ ok: boolean; message?: string }> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      ok: false,
+      message: 'Your device appears to be offline. Please check your internet connection.',
+    };
+  }
   if (connectionTested) return { ok: true };
   connectionTested = true;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return { ok: true };
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      return { ok: false, message: 'Unable to connect right now. Please check your internet connection.' };
+    const msg = error instanceof Error ? error.message : String(error);
+    if (
+      msg.includes('the client is offline') ||
+      msg.includes("Backend didn't respond") ||
+      msg.includes('Could not reach Cloud Firestore')
+    ) {
+      connectionTested = false;
+      return {
+        ok: false,
+        message: 'Unable to reach the database right now. Please check your internet connection and try again.',
+      };
     }
     return { ok: true };
   }

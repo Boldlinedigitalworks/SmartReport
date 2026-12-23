@@ -812,6 +812,14 @@ export function TeachersAndInvitesPanel({
   const inviteDirty = teacherName.trim().length > 0 || phone.trim().length > 0 || selectedSubjectIds.length > 0;
   const inviteGuard = useUnsavedGuard(inviteDirty);
 
+  const hasTemporaryOnboardingMember = useMemo(
+    () =>
+      dataset.members.some(
+        (m) => !m.isApprovedPrincipal && (m.isCommonStaff || m.isInitialRegistrant)
+      ),
+    [dataset.members]
+  );
+
   const selectInvitePreset = (preset: StaffRolePresetKey) => {
     const nextTemplates = ROLE_PRESET_TEMPLATES[preset].filter(
       (t): t is Exclude<RoleTemplate, 'platform_owner' | 'school_admin'> =>
@@ -830,15 +838,19 @@ export function TeachersAndInvitesPanel({
     setErrorMsg('');
     setRolePreset(preset);
     setInviteRoles(nextTemplates);
-    if (preset !== 'principal') setIsPrincipalTakeover(false);
+    setIsPrincipalTakeover(preset === 'principal' && hasTemporaryOnboardingMember);
   };
 
   const existingStaffIds = useMemo(
     () => [
-      ...dataset.members.map((m) => m.staffId),
-      ...dataset.invitations.map((i) => i.staffId),
+      ...dataset.members
+        .filter((m) => !(isPrincipalTakeover && !m.isApprovedPrincipal && (m.isCommonStaff || m.isInitialRegistrant)))
+        .map((m) => m.staffId),
+      ...dataset.invitations
+        .filter((i) => !(isPrincipalTakeover && i.isPrincipalTakeover && i.status === 'Revoked'))
+        .map((i) => i.staffId),
     ],
-    [dataset.members, dataset.invitations]
+    [dataset.members, dataset.invitations, isPrincipalTakeover]
   );
 
   const nextAutoStaffId = useMemo(() => {
@@ -849,8 +861,14 @@ export function TeachersAndInvitesPanel({
       : inviteRoles.includes('class_master')
       ? 'CLS'
       : 'TCH';
+    if (inviteRoles.includes('principal') && isPrincipalTakeover) {
+      const permanentPrincipalIds = dataset.members
+        .filter((m) => m.isApprovedPrincipal && !m.isCommonStaff)
+        .map((m) => m.staffId);
+      return generateNextStaffIds(permanentPrincipalIds, dataset.school.code, 1, 'PRN')[0] ?? 'PRN-001';
+    }
     return generateNextStaffIds(existingStaffIds, dataset.school.code, 1, tag)[0] ?? 'STF-001';
-  }, [existingStaffIds, dataset.school.code, inviteRoles]);
+  }, [existingStaffIds, dataset.members, dataset.school.code, inviteRoles, isPrincipalTakeover]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | StaffRolePresetKey>('all');
@@ -1576,7 +1594,9 @@ export function TeachersAndInvitesPanel({
         <div className="bg-white border border-slate-200 rounded-lg p-3.5">
           <p className="text-xs text-slate-500">Total Staff</p>
           <p className="text-2xl font-bold font-mono tabular-nums text-slate-950 mt-0.5">
-            {dataset.members.length}
+            {dataset.members.filter(
+              (m) => !(m.status === 'Suspended' && !m.isApprovedPrincipal && (m.isCommonStaff || m.isInitialRegistrant))
+            ).length}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-lg p-3.5">
@@ -1922,7 +1942,7 @@ export function TeachersAndInvitesPanel({
                 checked={isPrincipalTakeover}
                 onChange={(e) => setIsPrincipalTakeover(e.target.checked)}
               />
-              Principal takeover: automatically revoke temporary Common Staff onboarding account(s) when activated
+              Principal takeover: Staff ID starts at 001, immediately suspends &amp; logs out temporary onboarding user(s), and deletes their record on activation (Total Staff = 1)
             </label>
           )}
 

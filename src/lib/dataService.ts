@@ -507,14 +507,14 @@ export async function redeemStaffInvitation(params: {
       const membersSnap = await getDocs(query(collection(db, `${root}/members`), limit(100)));
       for (const mDoc of membersSnap.docs) {
         const m = mDoc.data() as SchoolMember;
-        if (m.uid !== uid && (m.isCommonStaff || m.isInitialRegistrant)) {
-          await updateDoc(doc(db, `${root}/members`, m.uid), {
-            status: 'Suspended',
-            permissions: [],
-            revokedAt: now,
-            revokedReason: `Automatically revoked upon approved Principal (${member.displayName} / ${member.staffId}) takeover.`,
-            updatedAt: now,
-          });
+        if (
+          m.uid !== uid &&
+          !m.isApprovedPrincipal &&
+          (m.isCommonStaff || m.isInitialRegistrant)
+        ) {
+          await deleteDoc(doc(db, `${root}/members`, m.uid));
+          // Clean up school link pointer when permitted (non-blocking)
+          await deleteDoc(doc(db, 'user_school_links', m.uid)).catch(() => undefined);
           const takeoverAudId = makeUniqueId('aud');
           await setDoc(doc(db, `${root}/audit_logs`, takeoverAudId), {
             id: takeoverAudId,
@@ -523,17 +523,17 @@ export async function redeemStaffInvitation(params: {
             schoolId: latestInv.schoolId,
             actorUid: uid,
             actorName: member.displayName,
-            action: 'Common Staff Account Revoked on Principal Takeover',
+            action: 'Temporary Onboarding Account Deleted on Principal Takeover',
             targetType: 'member',
             targetId: m.uid,
-            previousValue: m.roleLabel,
-            newValue: 'Suspended (permissions cleared)',
+            previousValue: `${m.displayName} (${m.staffId})`,
+            newValue: 'Deleted completely (Total Staff reset to 1)',
             timestamp: now,
           }).catch(() => undefined);
         }
       }
     } catch {
-      // Follow-up revocation failure should not lock out the approved Principal.
+      // Follow-up cleanup failure should not lock out the approved Principal.
     }
   }
 

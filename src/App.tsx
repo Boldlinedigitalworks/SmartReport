@@ -341,10 +341,18 @@ function SmartReportApp() {
             if (cancelled) return;
             if (ds) {
               const member = ds.members.find((m) => m.uid === user.uid);
-              if (member && member.status === 'Suspended') {
+              if (!member) {
                 setAuthError(
-                  member.isCommonStaff
-                    ? 'This temporary Common Staff onboarding account has been revoked following Principal takeover. Please sign in with your personal Staff ID.'
+                  'Your temporary onboarding account has been removed following Approved Principal takeover.'
+                );
+                await signOut(auth).catch(() => undefined);
+                setViewMode('auth');
+                return;
+              }
+              if (member.status === 'Suspended') {
+                setAuthError(
+                  member.isCommonStaff || member.isInitialRegistrant
+                    ? 'Your temporary onboarding account has been suspended and logged out following Approved Principal takeover.'
                     : `Your account is currently ${member.status.toLowerCase()}. Please contact your school Principal.`
                 );
                 await signOut(auth).catch(() => undefined);
@@ -492,13 +500,15 @@ function SmartReportApp() {
           return;
         }
 
-        // Immediate account suspension / revocation enforcement (server-confirmed only)
-        if (!meta.fromCache && !ownerViewing && patch.members) {
+        // Immediate account suspension / deletion enforcement (server-confirmed only)
+        if (!meta.fromCache && !ownerViewing && patch.members && patch.members.length > 0) {
           const liveSelf = patch.members.find((m) => m.uid === authUid);
-          if (liveSelf && liveSelf.status === 'Suspended') {
+          if (!liveSelf || liveSelf.status === 'Suspended') {
             setAuthError(
-              liveSelf.isCommonStaff
-                ? 'This temporary Common Staff account has been revoked.'
+              !liveSelf
+                ? 'Your temporary onboarding account has been deleted following Approved Principal takeover.'
+                : liveSelf.isCommonStaff || liveSelf.isInitialRegistrant
+                ? 'Your temporary onboarding account has been suspended and logged out for Approved Principal takeover.'
                 : 'Your account has been suspended by your school Principal.'
             );
             setActiveDataset(null);
