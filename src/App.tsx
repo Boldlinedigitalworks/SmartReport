@@ -41,7 +41,6 @@ import {
   persistSchoolDocsBatch,
   provisionNewSchool,
   redeemStaffInvitation,
-  resetTestingSchool,
   savePlatformRelease,
   savePlatformSettings,
   submitSchoolRegistrationRequest,
@@ -49,6 +48,14 @@ import {
   updateRegistrationRequest,
   updateSchoolRoot,
 } from './lib/dataService';
+import {
+  deleteSingleSchoolWithSubcollections,
+  fetchPlatformDataSummary,
+  type BackupExportResult,
+  type ExplicitTestDataClearResult,
+  type PlatformDataSummary,
+  type SystemResetResult,
+} from './lib/ownerDataService';
 import { SetPasswordGate } from './components/SetPasswordGate';
 import { ActionNotice } from './components/ActionNotice';
 import { isEmailAlreadyInUseError } from './utils/activationRecovery';
@@ -114,7 +121,8 @@ function SmartReportApp() {
     []
   );
   const [liveSchools, setLiveSchools] = useState<School[]>([]);
-  const [testingSchools, setTestingSchools] = useState<School[]>([]);
+  const [dataSummary, setDataSummary] = useState<PlatformDataSummary | null>(null);
+  const [dataSummaryLoading, setDataSummaryLoading] = useState(false);
   const [registrationRequests, setRegistrationRequests] = useState<
     SchoolRegistrationRequest[]
   >([]);
@@ -137,15 +145,6 @@ function SmartReportApp() {
       : 'overview'
   );
   const [accessDeniedMessage, setAccessDeniedMessage] = useState('');
-  const [testRoleView, setTestRoleView] = useState<
-    'principal' | 'exam_officer' | 'class_master' | 'subject_teacher'
-  >(() =>
-    initialRouteRef.current.kind === 'school' &&
-    initialRouteRef.current.testRole &&
-    initialRouteRef.current.testRole !== 'platform_owner'
-      ? initialRouteRef.current.testRole
-      : 'principal'
-  );
 
   // Prevents onAuthStateChanged from hijacking state during staff activation
   const activatingInviteRef = useRef(false);
@@ -176,21 +175,33 @@ function SmartReportApp() {
     link.href = logo;
   }, [platformSettings.systemLogoDataUrl]);
 
+  const refreshOwnerSummary = useCallback(async () => {
+    setDataSummaryLoading(true);
+    try {
+      const summary = await fetchPlatformDataSummary();
+      setDataSummary(summary);
+    } catch {
+      // leave previous summary intact on transient error
+    } finally {
+      setDataSummaryLoading(false);
+    }
+  }, []);
+
   const loadOwnerConsoleData = useCallback(async (user: User) => {
-    const [settings, rels, logs, lSchools, tSchools, reqs] = await Promise.all([
+    const [settings, rels, logs, lSchools, reqs, summary] = await Promise.all([
       fetchPlatformSettings(),
       fetchPlatformReleases(),
       fetchPlatformAuditLogs().catch(() => []),
       listSchoolsInEnv('live').catch(() => []),
-      listSchoolsInEnv('testing').catch(() => []),
       listRegistrationRequests().catch(() => []),
+      fetchPlatformDataSummary().catch(() => null),
     ]);
     setPlatformSettings(settings);
     setReleases(rels);
     setPlatformAuditLogs(logs);
     setLiveSchools(lSchools);
-    setTestingSchools(tSchools);
     setRegistrationRequests(reqs);
+    if (summary) setDataSummary(summary);
 
     let userLink: {
       uid: string;
@@ -256,13 +267,6 @@ function SmartReportApp() {
               }).catch(() => null);
               if (cancelled) return;
               if (ds) {
-                const nextRole =
-                  route.env === 'testing' &&
-                  route.testRole &&
-                  route.testRole !== 'platform_owner'
-                    ? route.testRole
-                    : 'principal';
-                setTestRoleView(nextRole);
                 setSchoolSection(route.section);
                 setActiveDataset(ds);
                 setAccessDeniedMessage('');
@@ -392,13 +396,6 @@ function SmartReportApp() {
           route.schoolId === activeDataset.school.id
         ) {
           setSchoolSection(route.section);
-          if (route.env === 'testing' && isVerifiedOwner) {
-            setTestRoleView(
-              route.testRole && route.testRole !== 'platform_owner'
-                ? route.testRole
-                : 'principal'
-            );
-          }
           setViewMode('school');
           setAccessDeniedMessage('');
         } else if (!isVerifiedOwner) {
@@ -851,7 +848,6 @@ function SmartReportApp() {
     setAccessDeniedMessage('');
     setSchoolSection('overview');
     setOwnerSection('overview');
-    setTestRoleView('principal');
     setViewMode('auth');
     setAuthError('');
     navigateAppPath('/', true);
@@ -891,13 +887,19 @@ function SmartReportApp() {
     targetId: string,
     reason: string
   ) => {
+    const previous = platformSettings;
     const sanitized: PlatformSettings = { ...next };
     if (!sanitized.systemLogoDataUrl) {
       delete sanitized.systemLogoDataUrl;
     }
     setPlatformSettings(sanitized);
     if (isVerifiedOwner) {
-      await savePlatformSettings(sanitized);
+      try {
+        await savePlatformSettings(sanitized);
+      } catch (err) {
+        setPlatformSettings(previous);
+        throw err;
+      }
     }
     await appendOwnerAudit(auditAction, 'platform_settings', targetId, reason);
   };
@@ -997,79 +999,44 @@ function SmartReportApp() {
     );
   };
 
-  const handleCreateManualTestSchool = async (payload: {
-    name: string;
-    code: string;
-    address: string;
-    contactPhone: string;
-    contactEmail: string;
-    motto: string;
-  }) => {
-    if (!firebaseUser) {
-      throw new Error('Please sign in as the System Owner first.');
+  const handleDeleteLiveSchool = async (school: School) => {
+    if (!isVerifiedOwner) {
+      throw new Error('Only the verified System Owner can delete a school.');
     }
-    const ds = await provisionNewSchool({
-      env: 'testing',
-      ownerUid: firebaseUser.uid,
-      ownerName: firebaseUser.displayName || 'System Owner',
-      ownerEmail: firebaseUser.email || PLATFORM_OWNER_EMAIL,
-      name: payload.name,
-      code: payload.code,
-      address: payload.address,
-      contactEmail: payload.contactEmail || firebaseUser.email || PLATFORM_OWNER_EMAIL,
-      contactPhone: payload.contactPhone,
-      motto: payload.motto,
-      isCommonStaffOnboarding: false,
-    });
-    setTestingSchools((prev) => [ds.school, ...prev.filter((s) => s.id !== ds.school.id)]);
+    await deleteSingleSchoolWithSubcollections('live', school.id);
+    setLiveSchools((prev) => prev.filter((s) => s.id !== school.id));
+    if (linkedSchool?.id === school.id) setLinkedSchool(null);
+    if (activeDataset?.school.id === school.id) setActiveDataset(null);
     await appendOwnerAudit(
-      'Created Manual Test School',
-      'testing_school',
-      ds.school.id,
-      `${ds.school.name} (${ds.school.code})`
+      'Deleted Live School',
+      'school',
+      school.id,
+      `Permanently deleted ${school.name} (${school.code})`
     );
+    await refreshOwnerSummary();
   };
 
-  const handleResetTestingSchool = async (schoolId: string) => {
-    await resetTestingSchool(schoolId);
-    setTestingSchools((prev) => prev.filter((s) => s.id !== schoolId));
-    if (activeDataset?.school.id === schoolId) {
-      setActiveDataset(null);
-    }
-    await appendOwnerAudit(
-      'Reset Testing Environment School',
-      'testing_school',
-      schoolId,
-      'Wiped testing environment records cleanly'
-    );
-  };
-
-  const handleOpenSchool = async (
-    school: School,
-    initialRole: 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher' = 'principal'
-  ) => {
+  const handleOpenSchool = async (school: School) => {
     setOpeningSchoolId(school.id);
     setAuthError('');
     try {
-      const ds = await loadSchoolDataset(school.environment, school.id, {
+      const ds = await loadSchoolDataset('live', school.id, {
         isPlatformOwner: true,
       });
       if (!ds) {
         setAuthError('Could not load the selected school workspace.');
         return;
       }
-      const nextRole = school.environment === 'testing' ? initialRole : 'principal';
-      setTestRoleView(nextRole);
       setSchoolSection('overview');
       setAccessDeniedMessage('');
       setActiveDataset(ds);
       setViewMode('school');
-      navigateAppPath(buildSchoolPath(school.environment, school.id, 'overview', nextRole));
+      navigateAppPath(buildSchoolPath('live', school.id, 'overview'));
       await appendOwnerAudit(
         'Entered School Workspace',
         'school',
         school.id,
-        `${school.name} (${school.code}) [${school.environment}]`
+        `${school.name} (${school.code})`
       );
     } catch (err) {
       console.error('Failed to open school:', err);
@@ -1110,20 +1077,13 @@ function SmartReportApp() {
   ): Promise<boolean> => {
     const previousDataset = activeDataset;
     const previousLiveSchools = liveSchools;
-    const previousTestingSchools = testingSchools;
 
     const applyState = () => {
       setActiveDataset(next);
       if (next.school.id) {
-        if (next.school.environment === 'testing') {
-          setTestingSchools((prev) =>
-            prev.map((s) => (s.id === next.school.id ? next.school : s))
-          );
-        } else {
-          setLiveSchools((prev) =>
-            prev.map((s) => (s.id === next.school.id ? next.school : s))
-          );
-        }
+        setLiveSchools((prev) =>
+          prev.map((s) => (s.id === next.school.id ? next.school : s))
+        );
       }
     };
 
@@ -1179,7 +1139,6 @@ function SmartReportApp() {
         if (!options?.commitBeforeOptimistic) {
           if (previousDataset) setActiveDataset(previousDataset);
           setLiveSchools(previousLiveSchools);
-          setTestingSchools(previousTestingSchools);
         }
         const message = toUserFriendlyMessage(err, 'general');
         if (options?.onError) {
@@ -1346,18 +1305,74 @@ function SmartReportApp() {
           navigateAppPath(buildOwnerPath(sec));
         }}
         liveSchools={liveSchools}
-        testingSchools={testingSchools}
         registrationRequests={registrationRequests}
         linkedSchool={linkedSchool}
         openingSchoolId={openingSchoolId}
         auditLogs={platformAuditLogs}
+        dataSummary={dataSummary}
+        dataSummaryLoading={dataSummaryLoading}
         onOpenSchool={handleOpenSchool}
         onToggleSchoolStatus={handleToggleSchoolStatus}
+        onDeleteLiveSchool={handleDeleteLiveSchool}
         onApproveRegistration={handleApproveRegistration}
         onRejectRegistration={handleRejectRegistration}
-        onCreateManualTestSchool={handleCreateManualTestSchool}
-        onResetTestingSchool={handleResetTestingSchool}
-        onToggleRegistration={(open, reason) =>
+        onRefreshSummary={refreshOwnerSummary}
+        onBackupCompleted={async (res: BackupExportResult) => {
+          const now = new Date().toISOString();
+          await handleUpdateSettings(
+            {
+              ...platformSettings,
+              lastBackupAt: now,
+              lastBackupBy: firebaseUser?.displayName ?? 'System Owner',
+              updatedAt: now,
+              updatedBy: firebaseUser?.displayName ?? 'System Owner',
+            },
+            'Backup Created',
+            res.filename,
+            `SHA-256 ${res.checksumHex.slice(0, 16)}... · ${res.counts.liveSchools} live, ${res.counts.legacyTestingSchools} legacy test schools, ${res.counts.totalSubcollectionDocs} sub-docs`
+          );
+        }}
+        onResetCompleted={async (res: SystemResetResult) => {
+          const now = new Date().toISOString();
+          await handleUpdateSettings(
+            {
+              ...platformSettings,
+              lastResetAt: now,
+              lastResetSummary: res.summaryText,
+              testEnvironmentRemovedAt: platformSettings.testEnvironmentRemovedAt ?? now,
+              updatedAt: now,
+              updatedBy: firebaseUser?.displayName ?? 'System Owner',
+            },
+            res.success ? 'Complete System Reset Completed' : 'Complete System Reset Partial/Failed',
+            'full_system_reset',
+            res.summaryText
+          );
+          if (firebaseUser) {
+            await loadOwnerConsoleData(firebaseUser);
+          }
+          if (res.success) {
+            setLinkedSchool(null);
+            setActiveDataset(null);
+          }
+        }}
+        onTestDataCleared={async (
+          res: ExplicitTestDataClearResult,
+          affectedSchools: string[]
+        ) => {
+          await appendOwnerAudit(
+            res.success ? 'Cleared Flagged Test Data' : 'Flagged Test Data Cleanup Partial/Failed',
+            'live_schools',
+            'flagged_test_data',
+            `${res.deletedCount} deleted, ${res.failedCount} failed. Schools: ${affectedSchools.join(', ') || 'None'}`
+          );
+          if (firebaseUser) {
+            await loadOwnerConsoleData(firebaseUser);
+          }
+        }}
+        onAuditEvent={async (action, targetType, targetId, reason) => {
+          await appendOwnerAudit(action, targetType, targetId, reason);
+        }}
+        onToggleRegistration={async (open, reason) =>
           handleUpdateSettings(
             {
               ...platformSettings,
@@ -1502,60 +1517,7 @@ function SmartReportApp() {
         ? effectiveTemplates
         : (['principal'] as const);
 
-    const isTestingSandboxOwner =
-      isVerifiedOwner && activeDataset.school.environment === 'testing';
-    const isImpersonatingTestRole = isTestingSandboxOwner;
-
-    const impersonatedMember: SchoolMember | undefined = (() => {
-      if (!isImpersonatingTestRole) return undefined;
-      const matchedRoleMember =
-        activeDataset.members.find((m) =>
-          m.roleTemplates.includes(testRoleView)
-        ) ?? null;
-      const fallbackRoleTitles: Record<typeof testRoleView, string> = {
-        principal: 'Principal',
-        exam_officer: 'Exam Officer',
-        class_master: 'Class Master',
-        subject_teacher: 'Subject Teacher',
-      };
-      const defaultName: Record<typeof testRoleView, string> = {
-        principal: 'Alh. Isyaku Ibrahim Tofa',
-        exam_officer: 'Mal. Sadiq Abdullahi',
-        class_master: 'Mal. Musa Garba',
-        subject_teacher: 'Mal. Bello Danjuma',
-      };
-      const firstClassId = activeDataset.classes[0]?.id;
-      const firstSubjectId = activeDataset.subjects[0]?.id;
-      return {
-        ...(matchedRoleMember ?? {
-          uid: `test_${testRoleView}`,
-          schoolId: activeDataset.school.id,
-          displayName: defaultName[testRoleView],
-          staffId: `TST-${testRoleView.slice(0, 3).toUpperCase()}`,
-          email: '',
-          emailVerified: false,
-          assignedClassIds: firstClassId ? [firstClassId] : [],
-          assignedSubjectAssignments:
-            firstClassId && firstSubjectId
-              ? [{ classId: firstClassId, subjectId: firstSubjectId }]
-              : [],
-          classMasterClassIds: firstClassId ? [firstClassId] : [],
-          status: 'Active' as const,
-          activationMethod: 'google' as const,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        }),
-        roleLabel: fallbackRoleTitles[testRoleView],
-        roleTemplates: [testRoleView],
-        permissions: [...ROLE_TEMPLATE_PERMISSIONS[testRoleView]],
-        isApprovedPrincipal: testRoleView === 'principal',
-        isCommonStaff: false,
-      };
-    })();
-
-    const currentMember: SchoolMember | undefined = impersonatedMember
-      ? impersonatedMember
-      : isVerifiedOwner
+    const currentMember: SchoolMember | undefined = isVerifiedOwner
       ? {
           ...(matchedMember ?? {
             uid: firebaseUser?.uid ?? 'owner',
@@ -1640,7 +1602,6 @@ function SmartReportApp() {
     }
 
     if (
-      !isImpersonatingTestRole &&
       !isVerifiedOwner &&
       currentMember.passwordSetupRequired === true &&
       auth.currentUser
@@ -1719,46 +1680,16 @@ function SmartReportApp() {
         onNavigateSection={(sec) => {
           setSchoolSection(sec);
           navigateAppPath(
-            buildSchoolPath(
-              activeDataset.school.environment,
-              activeDataset.school.id,
-              sec,
-              isTestingSandboxOwner ? testRoleView : undefined
-            )
+            buildSchoolPath('live', activeDataset.school.id, sec)
           );
         }}
-        canReturnToOwner={isVerifiedOwner && !isImpersonatingTestRole}
-        activeTestRole={isTestingSandboxOwner ? testRoleView : undefined}
-        onSwitchTestRole={
-          isTestingSandboxOwner
-            ? (role) => {
-                setTestRoleView(role);
-                navigateAppPath(
-                  buildSchoolPath(
-                    activeDataset.school.environment,
-                    activeDataset.school.id,
-                    schoolSection,
-                    role
-                  ),
-                  true
-                );
-              }
-            : undefined
-        }
+        canReturnToOwner={isVerifiedOwner}
         onMutateDataset={handleMutateDataset}
         onBackToOwner={async () => {
-          setTestRoleView('principal');
           setViewMode('owner');
           navigateAppPath(buildOwnerPath(ownerSection));
-          if (isVerifiedOwner) {
-            const [lSchools, tSchools, reqs] = await Promise.all([
-              listSchoolsInEnv('live').catch(() => liveSchools),
-              listSchoolsInEnv('testing').catch(() => testingSchools),
-              listRegistrationRequests().catch(() => registrationRequests),
-            ]);
-            setLiveSchools(lSchools);
-            setTestingSchools(tSchools);
-            setRegistrationRequests(reqs);
+          if (isVerifiedOwner && firebaseUser) {
+            await loadOwnerConsoleData(firebaseUser);
           }
         }}
         onRefresh={handleRefreshSchoolWorkspace}

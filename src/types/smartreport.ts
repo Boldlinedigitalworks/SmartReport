@@ -81,6 +81,11 @@ export interface PlatformSettings {
   dailyReadLimit: number;
   dailyWriteLimit: number;
   systemLogoDataUrl?: string;
+  lastBackupAt?: string;
+  lastBackupBy?: string;
+  lastResetAt?: string;
+  lastResetSummary?: string;
+  testEnvironmentRemovedAt?: string;
   updatedAt: string;
   updatedBy: string;
 }
@@ -119,6 +124,9 @@ export interface School {
   activeSessionId: string;
   activeTermId: string;
   ownerUid: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testSessionId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -147,6 +155,9 @@ export interface SchoolMember {
   inviteTokenHash?: string;
   revokedAt?: string;
   revokedReason?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testSessionId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -174,6 +185,9 @@ export interface TeacherInvitation {
   createdAt: string;
   usedAt?: string;
   usedByUid?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testSessionId?: string;
 }
 
 export interface StaffInvitationPublicRecord {
@@ -334,6 +348,9 @@ export interface Student {
   classId: string;
   dateOfBirth?: string;
   status: 'Active' | 'Transferred' | 'Graduated' | 'Inactive';
+  isTestData?: boolean;
+  testBatchId?: string;
+  testSessionId?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -387,6 +404,9 @@ export interface AppNotification {
   readByUids: string[];
   createdByUid: string;
   createdByName: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testSessionId?: string;
   createdAt: string;
 }
 
@@ -468,6 +488,9 @@ export interface AssessmentRecord {
   updatedBy: string;
   updatedAt: string;
   submittedAt?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testSessionId?: string;
 }
 
 export interface SignatureVersion {
@@ -550,6 +573,9 @@ export interface ReportCardSnapshot {
   publishedByName?: string;
   publishedAt?: string;
   revisionNumber: number;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testSessionId?: string;
   createdAt: string;
 }
 
@@ -589,6 +615,9 @@ export interface ResultCorrectionRequest {
   authorizedByName?: string;
   authorizedAt?: string;
   decisionNote?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testSessionId?: string;
 }
 
 export interface AuditLogEntry {
@@ -605,6 +634,9 @@ export interface AuditLogEntry {
   previousValue?: string;
   newValue?: string;
   reason?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testSessionId?: string;
   timestamp: string;
 }
 
@@ -750,6 +782,9 @@ export interface TimetableRecord {
   createdByName: string;
   createdAt: string;
   updatedAt: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testSessionId?: string;
 }
 
 export interface SchoolDataset {

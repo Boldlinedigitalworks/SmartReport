@@ -146,10 +146,8 @@ export function SchoolWorkspace({
   currentMember,
   platformSettings,
   canReturnToOwner,
-  activeTestRole,
   activeSection,
   onNavigateSection,
-  onSwitchTestRole,
   onMutateDataset,
   onBackToOwner,
   onRefresh,
@@ -160,10 +158,8 @@ export function SchoolWorkspace({
   currentMember: SchoolMember;
   platformSettings: PlatformSettings;
   canReturnToOwner: boolean;
-  activeTestRole?: 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher';
   activeSection?: SchoolNavSectionId;
   onNavigateSection?: (sec: SchoolNavSectionId) => void;
-  onSwitchTestRole?: (role: 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher') => void;
   onMutateDataset: (
     next: SchoolDataset,
     persistOps?: Array<{ sub: string; doc: { id?: string; uid?: string } }>,
@@ -215,18 +211,18 @@ export function SchoolWorkspace({
     () =>
       dataset.notifications.filter((n) =>
         isNotificationVisibleToMember(n, currentMember, {
-          allowOwnerAudit: canReturnToOwner && !activeTestRole,
+          allowOwnerAudit: canReturnToOwner,
         })
       ),
-    [dataset.notifications, currentMember, canReturnToOwner, activeTestRole]
+    [dataset.notifications, currentMember, canReturnToOwner]
   );
 
   const unreadNotifications = useMemo(
     () =>
       countUnreadNotificationsForMember(dataset.notifications, currentMember, {
-        allowOwnerAudit: canReturnToOwner && !activeTestRole,
+        allowOwnerAudit: canReturnToOwner,
       }),
-    [dataset.notifications, currentMember, canReturnToOwner, activeTestRole]
+    [dataset.notifications, currentMember, canReturnToOwner]
   );
 
   // Exact role-ordered navigation menu (identical in Live and Test; never injects System Owner overrides)
@@ -1113,7 +1109,6 @@ export function SchoolWorkspace({
     extraOps: Array<{ sub: string; doc: { id?: string; uid?: string } }>
   ) => {
     const canWriteTimetable =
-      activeTestRole === 'principal' ||
       hasPermission(perms, 'manage_timetable') ||
       hasPermission(perms, 'manage_school_profile') ||
       currentMember.roleTemplates.includes('principal');
@@ -1513,8 +1508,7 @@ export function SchoolWorkspace({
 
   const isPrincipalOrOwnerRole =
     currentMember.roleTemplates.includes('principal') ||
-    currentMember.roleTemplates.includes('school_admin') ||
-    activeTestRole === 'principal';
+    currentMember.roleTemplates.includes('school_admin');
 
   const isClassMasterRole =
     currentMember.roleTemplates.includes('class_master') ||
@@ -1543,17 +1537,13 @@ export function SchoolWorkspace({
   }, [currentMember, staffDisplayRole, activeTeacherAssignments.length]);
 
   const classMasterScopedIds = currentMember.roleTemplates.includes('principal') ||
-    currentMember.roleTemplates.includes('exam_officer') ||
-    activeTestRole === 'principal' ||
-    activeTestRole === 'exam_officer'
+    currentMember.roleTemplates.includes('exam_officer')
       ? undefined
       : currentMember.classMasterClassIds;
 
   const studentScopedClassIds =
     currentMember.roleTemplates.includes('principal') ||
-    currentMember.roleTemplates.includes('exam_officer') ||
-    activeTestRole === 'principal' ||
-    activeTestRole === 'exam_officer'
+    currentMember.roleTemplates.includes('exam_officer')
       ? undefined
       : currentMember.roleTemplates.includes('class_master')
       ? currentMember.classMasterClassIds
@@ -1685,8 +1675,6 @@ export function SchoolWorkspace({
           displayName={currentMember.displayName}
           roleLabel={`${staffDisplayRole} · ${currentMember.staffId}${currentMember.isCommonStaff ? ' · Onboarding' : ''}`}
           unreadCount={unreadNotifications}
-          badgeText={dataset.school.environment === 'testing' ? 'Test Environment' : undefined}
-          badgeTone="amber"
           onOpenMobileMenu={() => setMobileNavOpen(true)}
           onNotificationsClick={() => setSection('notifications')}
           onProfileClick={() => setSection('profile')}
@@ -1696,49 +1684,6 @@ export function SchoolWorkspace({
         />
 
         <main className="print-main flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
-          {/* Test Environment Role Switcher */}
-          {dataset.school.environment === 'testing' && onSwitchTestRole && (
-            <div className="no-print p-3.5 rounded-lg border border-amber-300 bg-amber-50 flex flex-wrap items-center justify-between gap-3">
-              <div className="text-xs text-amber-950">
-                <strong className="uppercase tracking-wide">Test Environment Role Switcher:</strong>{' '}
-                Preview exact menus and permissions for each school role.
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Switch test environment role">
-                {([
-                  ['principal', 'Principal'],
-                  ['exam_officer', 'Exam Officer'],
-                  ['class_master', 'Class Master'],
-                  ['subject_teacher', 'Subject Teacher'],
-                ] as const).map(([roleKey, roleLabel]) => {
-                  const active = (activeTestRole ?? 'principal') === roleKey;
-                  return (
-                    <button
-                      key={roleKey}
-                      type="button"
-                      onClick={() => onSwitchTestRole(roleKey)}
-                      className={`px-2.5 py-1 text-xs font-semibold rounded border transition-colors ${
-                        active
-                          ? 'bg-[#0F2A44] border-[#0F2A44] text-white'
-                          : 'bg-white border-amber-300 text-amber-950 hover:bg-amber-100'
-                      }`}
-                    >
-                      {roleLabel}
-                    </button>
-                  );
-                })}
-                {onBackToOwner && (
-                  <button
-                    type="button"
-                    onClick={onBackToOwner}
-                    className="ml-1 px-2.5 py-1 text-xs font-semibold rounded border border-slate-300 bg-white text-slate-800 hover:bg-slate-100 inline-flex items-center gap-1"
-                  >
-                    <ArrowLeft className="w-3 h-3" aria-hidden="true" />
-                    Owner Console
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
 
           {/* Temporary Common Staff Onboarding Warning */}
           {currentMember.isCommonStaff && (
@@ -2482,21 +2427,19 @@ export function SchoolWorkspace({
 
           {/* TIMETABLE MANAGEMENT (Principal manage, others strictly read-only) */}
           {section === 'timetable' && (() => {
-            const isTestingPrincipal = activeTestRole === 'principal';
             const isOwnerOversightOnly = false;
             const isPrincipalManager =
-              isTestingPrincipal ||
-              (!isOwnerOversightOnly &&
-                (hasPermission(perms, 'manage_timetable') ||
-                  hasPermission(perms, 'manage_school_profile') ||
-                  currentMember.roleTemplates.includes('principal')));
+              !isOwnerOversightOnly &&
+              (hasPermission(perms, 'manage_timetable') ||
+                hasPermission(perms, 'manage_school_profile') ||
+                currentMember.roleTemplates.includes('principal'));
             const accessMode: TimetableAccessMode = isPrincipalManager
               ? 'manage'
               : isOwnerOversightOnly
               ? 'oversight'
-              : activeTestRole === 'exam_officer' || currentMember.roleTemplates.includes('exam_officer')
+              : currentMember.roleTemplates.includes('exam_officer')
               ? 'exam_officer'
-              : activeTestRole === 'class_master' || currentMember.roleTemplates.includes('class_master')
+              : currentMember.roleTemplates.includes('class_master')
               ? 'class_master'
               : 'subject_teacher';
             const isDualSubjectTeacher =

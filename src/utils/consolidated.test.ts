@@ -52,20 +52,22 @@ test('getSerialNumber calculates sequential numbers across pages', () => {
 });
 
 test('routing helpers parse and build persistent school and owner routes', () => {
-  assert.deepEqual(parseAppRoute('/owner/testing'), { kind: 'owner', section: 'testing' });
+  assert.deepEqual(parseAppRoute('/owner/testing'), { kind: 'owner', section: 'data_management' });
+  assert.deepEqual(parseAppRoute('/owner/releases'), { kind: 'owner', section: 'maintenance' });
   assert.deepEqual(
     parseAppRoute('/school/live/sch_123/class_subjects'),
-    { kind: 'school', env: 'live', schoolId: 'sch_123', section: 'class_subjects', testRole: undefined }
+    { kind: 'school', env: 'live', schoolId: 'sch_123', section: 'class_subjects' }
   );
   assert.deepEqual(
     parseAppRoute('/school/testing/demo_01/assessments', '?role=subject_teacher'),
-    { kind: 'school', env: 'testing', schoolId: 'demo_01', section: 'assessments', testRole: 'subject_teacher' }
+    { kind: 'owner', section: 'overview' }
   );
   assert.equal(buildOwnerPath('maintenance'), '/owner/maintenance');
+  assert.equal(buildOwnerPath('data_management'), '/owner/data_management');
   assert.equal(buildSchoolPath('live', 'sch_123', 'subjects'), '/school/live/sch_123/subjects');
   assert.equal(
-    buildSchoolPath('testing', 'demo_01', 'verification', 'exam_officer'),
-    '/school/testing/demo_01/verification?role=exam_officer'
+    buildSchoolPath('testing', 'demo_01', 'verification'),
+    '/school/live/demo_01/verification'
   );
 });
 

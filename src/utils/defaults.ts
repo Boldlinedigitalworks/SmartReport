@@ -73,6 +73,7 @@ export function buildDefaultPlatformSettings(updatedBy = 'Platform Owner'): Plat
     quotaWriteEstimate: 0,
     dailyReadLimit: 50000,
     dailyWriteLimit: 40000,
+    testEnvironmentRemovedAt: now,
     updatedAt: now,
     updatedBy,
   };

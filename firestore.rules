@@ -164,7 +164,12 @@ service cloud.firestore {
         && data.updatedAt is string && data.updatedAt.size() <= 64
         && data.updatedBy is string && data.updatedBy.size() <= 160
         && data.maintenanceModules is map
-        && (!('systemLogoDataUrl' in data) || (data.systemLogoDataUrl is string && data.systemLogoDataUrl.size() <= 200000));
+        && (!('systemLogoDataUrl' in data) || (data.systemLogoDataUrl is string && data.systemLogoDataUrl.size() <= 700000))
+        && (!('lastBackupAt' in data) || (data.lastBackupAt is string && data.lastBackupAt.size() <= 64))
+        && (!('lastBackupBy' in data) || (data.lastBackupBy is string && data.lastBackupBy.size() <= 160))
+        && (!('lastResetAt' in data) || (data.lastResetAt is string && data.lastResetAt.size() <= 64))
+        && (!('lastResetSummary' in data) || (data.lastResetSummary is string && data.lastResetSummary.size() <= 600))
+        && (!('testEnvironmentRemovedAt' in data) || (data.testEnvironmentRemovedAt is string && data.testEnvironmentRemovedAt.size() <= 64));
     }
 
     function isValidRelease(data) {
@@ -184,7 +189,7 @@ service cloud.firestore {
           'id', 'name', 'code', 'address', 'contactEmail', 'contactPhone',
           'motto', 'logoDataUrl', 'schoolGender', 'configuredArms',
           'allowClassMasterSubjectAssignment', 'environment', 'status', 'activeSessionId',
-          'activeTermId', 'ownerUid', 'createdAt', 'updatedAt'
+          'activeTermId', 'ownerUid', 'isTestData', 'testBatchId', 'testSessionId', 'createdAt', 'updatedAt'
         ])
         && data.id == schoolId
         && data.environment == env
@@ -201,7 +206,10 @@ service cloud.firestore {
         && (!('schoolGender' in data) || data.schoolGender in ['Mixed', 'Male', 'Female'])
         && (!('configuredArms' in data) || (data.configuredArms is list && data.configuredArms.size() <= 40))
         && (!('allowClassMasterSubjectAssignment' in data) || data.allowClassMasterSubjectAssignment is bool)
-        && (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 180000));
+        && (!('isTestData' in data) || data.isTestData is bool)
+        && (!('testBatchId' in data) || (data.testBatchId is string && data.testBatchId.size() <= 128))
+        && (!('testSessionId' in data) || (data.testSessionId is string && data.testSessionId.size() <= 128))
+        && (!('logoDataUrl' in data) || (data.logoDataUrl is string && data.logoDataUrl.size() <= 700000));
     }
 
     function isValidMember(data, schoolId, memberUid) {
@@ -321,7 +329,7 @@ service cloud.firestore {
     // User -> School membership pointer (strictly private to owner UID or Platform Owner)
     match /user_school_links/{uid} {
       allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isPlatformOwner());
-      allow list: if false;
+      allow list: if isPlatformOwner();
       allow create, update: if isSignedIn() && isValidId(uid) && request.auth.uid == uid && isValidUserLink(incoming(), uid);
       allow delete: if isPlatformOwner() && isValidId(uid);
     }
@@ -346,7 +354,7 @@ service cloud.firestore {
     // Get-only hashed QR invitation lookup records (NO list to prevent enumeration)
     match /staff_invitations/{tokenHash} {
       allow get: if tokenHash is string && tokenHash.size() >= 32 && tokenHash.size() <= 128;
-      allow list: if false;
+      allow list: if isPlatformOwner();
       allow create: if isSignedIn()
         && tokenHash is string && tokenHash.size() >= 32 && tokenHash.size() <= 128
         && incoming().tokenHash == tokenHash
@@ -372,7 +380,7 @@ service cloud.firestore {
     // Get-only hashed activation-code lookup pointers (NO list)
     match /activation_codes/{codeHash} {
       allow get: if codeHash is string && codeHash.size() >= 32 && codeHash.size() <= 128;
-      allow list: if false;
+      allow list: if isPlatformOwner();
       allow create: if isSignedIn()
         && codeHash is string && codeHash.size() >= 32 && codeHash.size() <= 128
         && incoming().codeHash == codeHash
@@ -397,7 +405,7 @@ service cloud.firestore {
     // Get-only hashed Staff ID lookup index for central Staff ID + Password login (NO list)
     match /staff_id_index/{staffIdHash} {
       allow get: if staffIdHash is string && staffIdHash.size() >= 32 && staffIdHash.size() <= 128;
-      allow list: if false;
+      allow list: if isPlatformOwner();
       allow create: if isSignedIn()
         && staffIdHash is string && staffIdHash.size() >= 32 && staffIdHash.size() <= 128
         && incoming().staffIdHash == staffIdHash
@@ -416,15 +424,13 @@ service cloud.firestore {
     match /environments/{env}/schools/{schoolId} {
       allow get: if isValidEnv(env) && isValidId(schoolId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
       allow list: if isValidEnv(env) && isPlatformOwner();
-      allow create: if isValidEnv(env)
+      allow create: if env == 'live'
         && isValidId(schoolId)
         && isEmailVerified()
         && isValidSchool(incoming(), env, schoolId)
         && incoming().ownerUid == request.auth.uid
-        && (
-          (env == 'testing' && isPlatformOwner())
-          || (env == 'live' && isRegistrationOpen() && !isModuleUnderMaintenance('school_registration'))
-        );
+        && isRegistrationOpen()
+        && !isModuleUnderMaintenance('school_registration');
       allow update: if isValidEnv(env)
         && isValidId(schoolId)
         && isValidSchool(incoming(), env, schoolId)
@@ -436,7 +442,7 @@ service cloud.firestore {
           'motto', 'logoDataUrl', 'schoolGender', 'configuredArms', 'allowClassMasterSubjectAssignment',
           'activeSessionId', 'activeTermId', 'status', 'updatedAt'
         ]);
-      allow delete: if env == 'testing' && isPlatformOwner() && isValidId(schoolId);
+      allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(schoolId);
 
       // Members / RBAC
       match /members/{memberUid} {
@@ -502,7 +508,7 @@ service cloud.firestore {
             || (isSignedIn() && existing().status == 'Pending' && incoming().status == 'Used' && incoming().usedByUid == request.auth.uid)
           )
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedAt', 'usedByUid']);
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(inviteId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(inviteId);
       }
 
       // Academic Sessions
@@ -511,7 +517,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(sessionId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_sessions_terms'));
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(sessionId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(sessionId);
       }
 
       // Academic Terms
@@ -520,7 +526,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(termId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_sessions_terms'));
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(termId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(termId);
       }
 
       // Departments
@@ -529,7 +535,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(departmentId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments') || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
-        allow delete: if (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments')) && isValidId(departmentId);
+        allow delete: if (isPlatformOwner() || isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments')) && isValidEnv(env) && isValidId(departmentId);
       }
 
       // Reusable School-Wide Arms / Levels
@@ -538,7 +544,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(armId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments') || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(armId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(armId);
       }
 
       // Classes
@@ -547,7 +553,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(classId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(classId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(classId);
       }
 
       // Subjects (Central Catalogue)
@@ -556,7 +562,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(subjectId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(subjectId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(subjectId);
       }
 
       // Subject Teacher Assignments (deterministic ID: classId__subjectId__teacherUid)
@@ -594,7 +600,7 @@ service cloud.firestore {
               )
             )
           );
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(assignmentId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(assignmentId);
       }
 
       // Students: Principal (school-wide) and Class Master (assigned classes only) may register/edit.
@@ -620,7 +626,7 @@ service cloud.firestore {
               && isClassMasterForClass(env, schoolId, incoming().classId)
             )
           );
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(studentId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(studentId);
       }
 
       // Examination Schedules (Exam Officer manages)
@@ -629,7 +635,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(scheduleId) && isValidScopedDoc(incoming(), schoolId)
           && (hasSchoolPermission(env, schoolId, 'manage_exam_schedule') || (env == 'testing' && isPlatformOwner()));
-        allow delete: if (hasSchoolPermission(env, schoolId, 'manage_exam_schedule') || (env == 'testing' && isPlatformOwner())) && isValidId(scheduleId);
+        allow delete: if (isPlatformOwner() || hasSchoolPermission(env, schoolId, 'manage_exam_schedule')) && isValidEnv(env) && isValidId(scheduleId);
       }
 
       // Timetable Configuration (Principal only writes; school members read)
@@ -638,7 +644,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(configId) && isValidScopedDoc(incoming(), schoolId)
           && (hasSchoolPermission(env, schoolId, 'manage_timetable') || hasSchoolPermission(env, schoolId, 'manage_school_profile'));
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(configId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(configId);
       }
 
       // Timetables & Version History (Principal only writes; non-Principals read Published only)
@@ -677,7 +683,7 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['conflicts', 'errorCount', 'warningCount', 'needsRevalidation', 'revalidationSummary', 'updatedAt'])
             )
           );
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(timetableId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(timetableId);
       }
 
       // Role-scoped In-App Notifications
@@ -690,7 +696,7 @@ service cloud.firestore {
         allow update: if isValidEnv(env) && isValidId(notificationId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolMember(env, schoolId) || isPlatformOwner())
           && incoming().diff(existing()).affectedKeys().hasOnly(['readByUids']);
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(notificationId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(notificationId);
       }
 
       // Configurations (assessment max marks, grading bands, remark bands)
@@ -699,7 +705,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(configId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'configure_academics'));
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(configId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(configId);
       }
 
       match /grading_configs/{configId} {
@@ -707,7 +713,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(configId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'configure_academics'));
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(configId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(configId);
       }
 
       match /remark_configs/{configId} {
@@ -715,7 +721,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(configId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'configure_academics'));
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(configId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(configId);
       }
 
       // Assessments (CA 1, CA 2, Exam) — whole-number scores enforced server-side.
@@ -763,7 +769,7 @@ service cloud.firestore {
                 || hasSchoolPermission(env, schoolId, 'authorize_corrections')
                 || (env == 'testing' && isPlatformOwner()))
           );
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(assessmentId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(assessmentId);
       }
 
       // Report Card Snapshots — Exam Officer generates, previews during generation, and publishes.
@@ -784,7 +790,7 @@ service cloud.firestore {
           && (hasSchoolPermission(env, schoolId, 'publish_report_cards') || (env == 'testing' && isPlatformOwner()))
           && (!isModuleUnderMaintenance('report_card_publication') || isPlatformOwner())
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'publishedAt', 'publishedByUid', 'publishedByName']);
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(reportCardId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(reportCardId);
       }
 
       // Controlled Post-Approval Corrections (Exam Officer resolves directly without Principal gate)
@@ -809,7 +815,7 @@ service cloud.firestore {
               ])
             )
           );
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(correctionId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(correctionId);
       }
 
       // Principal Signature Versions
@@ -818,7 +824,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(signatureId) && isValidScopedDoc(incoming(), schoolId)
           && (hasSchoolPermission(env, schoolId, 'upload_signature') || isSchoolAdmin(env, schoolId));
-        allow delete: if env == 'testing' && isPlatformOwner() && isValidId(signatureId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(signatureId);
       }
 
       // Immutable School Audit Logs
@@ -828,7 +834,8 @@ service cloud.firestore {
         allow create: if isValidEnv(env) && isValidId(logId) && isValidAuditLog(incoming(), 'school')
           && incoming().schoolId == schoolId
           && (isSchoolMember(env, schoolId) || isPlatformOwner());
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(logId);
       }
     }
   }

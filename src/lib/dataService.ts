@@ -902,10 +902,10 @@ export async function provisionNewSchool(params: {
   isCommonStaffOnboarding?: boolean;
 }): Promise<SchoolDataset> {
   const now = new Date().toISOString();
-  const schoolId = makeUniqueId(params.env === 'testing' ? 'test_sch' : 'sch');
+  const schoolId = makeUniqueId('sch');
   const sessionId = makeUniqueId('ses');
   const termId = makeUniqueId('trm');
-  const root = schoolRootPath(params.env, schoolId);
+  const root = schoolRootPath('live', schoolId);
 
   const school: School = {
     id: schoolId,
@@ -916,7 +916,7 @@ export async function provisionNewSchool(params: {
     contactPhone: params.contactPhone.trim(),
     motto: params.motto?.trim() || '',
     configuredArms: [...DEFAULT_CLASS_ARMS],
-    environment: params.env,
+    environment: 'live',
     status: 'Active',
     activeSessionId: sessionId,
     activeTermId: termId,
@@ -1045,7 +1045,7 @@ export async function provisionNewSchool(params: {
     batch.set(doc(db, `${root}/grading_configs`, gradingCfg.id), gradingCfg);
     batch.set(doc(db, `${root}/remark_configs`, remarkCfg.id), remarkCfg);
     batch.set(doc(db, `${root}/audit_logs`, auditEntry.id), auditEntry);
-    if (params.env === 'live' && !isCommon) {
+    if (!isCommon) {
       batch.set(doc(db, 'user_school_links', params.ownerUid), {
         uid: params.ownerUid,
         schoolId,
@@ -1158,52 +1158,5 @@ export async function updateSchoolRoot(
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function resetTestingSchool(schoolId: string): Promise<void> {
-  const root = schoolRootPath('testing', schoolId);
-  const subs = [
-    'members',
-    'invitations',
-    'sessions',
-    'terms',
-    'departments',
-    'arms',
-    'classes',
-    'subjects',
-    'subject_assignments',
-    'students',
-    'exam_schedules',
-    'timetable_configs',
-    'timetables',
-    'notifications',
-    'assessment_configs',
-    'grading_configs',
-    'remark_configs',
-    'assessments',
-    'report_cards',
-    'corrections',
-    'signatures',
-    'audit_logs',
-  ];
-  try {
-    for (const sub of subs) {
-      let hasMore = true;
-      while (hasMore) {
-        const snap = await getDocs(query(collection(db, `${root}/${sub}`), limit(250)));
-        if (snap.empty) {
-          hasMore = false;
-        } else {
-          const batch = writeBatch(db);
-          snap.docs.forEach((d) => batch.delete(d.ref));
-          await batch.commit();
-          hasMore = snap.size === 250;
-        }
-      }
-    }
-    await deleteDoc(doc(db, root));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, root);
   }
 }

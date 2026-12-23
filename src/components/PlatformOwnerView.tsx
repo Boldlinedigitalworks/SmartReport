@@ -1,14 +1,15 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ClipboardList,
-  FlaskConical,
+  Database,
+  Eye,
   GitBranch,
   History,
   ImagePlus,
   LogOut,
-  RotateCcw,
   School,
   Shield,
   Sliders,
@@ -31,9 +32,21 @@ import { ActionNotice } from './ActionNotice';
 import { MyProfilePanel } from './school/OperationsAndProfilePanels';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppHeader } from './AppHeader';
-import { isSafeDataImageUrl, makeUniqueId } from '../utils/security';
-import { toUserFriendlyMessage } from '../utils/userMessages';
+import { DataManagementPanel } from './owner/DataManagementPanel';
+import {
+  compressImageFileToDataUrl,
+  isSafeDataImageUrl,
+  makeUniqueId,
+  MAX_IMAGE_UPLOAD_BYTES,
+  validateImageUpload,
+} from '../utils/security';
 import type { OwnerNavSectionId } from '../utils/routing';
+import type {
+  BackupExportResult,
+  ExplicitTestDataClearResult,
+  PlatformDataSummary,
+  SystemResetResult,
+} from '../lib/ownerDataService';
 
 type OwnerSection = OwnerNavSectionId;
 
@@ -43,11 +56,12 @@ export function PlatformOwnerView({
   settings,
   releases,
   liveSchools,
-  testingSchools,
   registrationRequests,
   linkedSchool,
   openingSchoolId,
   auditLogs,
+  dataSummary,
+  dataSummaryLoading,
   activeSection,
   onNavigateSection,
   onToggleRegistration,
@@ -55,14 +69,18 @@ export function PlatformOwnerView({
   onUpdateSystemLogo,
   onOpenSchool,
   onToggleSchoolStatus,
+  onDeleteLiveSchool,
   onApproveRegistration,
   onRejectRegistration,
-  onCreateManualTestSchool,
-  onResetTestingSchool,
   onCreateRelease,
   onUpdateRelease,
   onRollbackLive,
   onSaveOwnerProfile,
+  onRefreshSummary,
+  onBackupCompleted,
+  onResetCompleted,
+  onTestDataCleared,
+  onAuditEvent,
   onRefresh,
   isRefreshing,
   onSignOut,
@@ -72,25 +90,24 @@ export function PlatformOwnerView({
   settings: PlatformSettings;
   releases: SoftwareRelease[];
   liveSchools: SchoolType[];
-  testingSchools: SchoolType[];
   registrationRequests: SchoolRegistrationRequest[];
   linkedSchool?: SchoolType | null;
   openingSchoolId?: string | null;
   auditLogs: AuditLogEntry[];
+  dataSummary: PlatformDataSummary | null;
+  dataSummaryLoading: boolean;
   activeSection?: OwnerNavSectionId;
   onNavigateSection?: (sec: OwnerNavSectionId) => void;
-  onToggleRegistration: (open: boolean, reason: string) => void;
+  onToggleRegistration: (open: boolean, reason: string) => Promise<void> | void;
   onToggleMaintenance: (
     key: MaintenanceModuleKey,
     enabled: boolean,
     reason: string
   ) => void;
   onUpdateSystemLogo: (dataUrl: string | undefined) => void;
-  onOpenSchool: (
-    school: SchoolType,
-    initialRole?: 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher'
-  ) => void;
-  onToggleSchoolStatus: (school: SchoolType) => void;
+  onOpenSchool: (school: SchoolType) => void;
+  onToggleSchoolStatus: (school: SchoolType) => Promise<void> | void;
+  onDeleteLiveSchool: (school: SchoolType) => Promise<void>;
   onApproveRegistration: (
     req: SchoolRegistrationRequest,
     reviewNote: string
@@ -99,15 +116,6 @@ export function PlatformOwnerView({
     req: SchoolRegistrationRequest,
     reviewNote: string
   ) => Promise<void>;
-  onCreateManualTestSchool: (payload: {
-    name: string;
-    code: string;
-    address: string;
-    contactPhone: string;
-    contactEmail: string;
-    motto: string;
-  }) => Promise<void>;
-  onResetTestingSchool: (schoolId: string) => Promise<void>;
   onCreateRelease: (release: SoftwareRelease) => void;
   onUpdateRelease: (release: SoftwareRelease, auditAction: string) => void;
   onRollbackLive: (targetReleaseId: string, reason: string) => void;
@@ -116,6 +124,19 @@ export function PlatformOwnerView({
     phone: string;
     email: string;
   }) => Promise<void>;
+  onRefreshSummary: () => Promise<void>;
+  onBackupCompleted: (result: BackupExportResult) => Promise<void>;
+  onResetCompleted: (result: SystemResetResult) => Promise<void>;
+  onTestDataCleared: (
+    result: ExplicitTestDataClearResult,
+    affectedSchools: string[]
+  ) => Promise<void>;
+  onAuditEvent: (
+    action: string,
+    targetType: string,
+    targetId: string,
+    reason: string
+  ) => Promise<void>;
   onRefresh?: () => void;
   isRefreshing?: boolean;
   onSignOut: () => void;
@@ -126,12 +147,24 @@ export function PlatformOwnerView({
     setLocalSection(next);
     onNavigateSection?.(next);
   };
+
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [regReason, setRegReason] = useState('');
+  const [regConfirmTarget, setRegConfirmTarget] = useState<boolean | null>(null);
+  const [regBusy, setRegBusy] = useState(false);
+
   const [maintReasons, setMaintReasons] = useState<Record<string, string>>({});
   const [auditSearch, setAuditSearch] = useState('');
   const [schoolSearch, setSchoolSearch] = useState('');
+  const [schoolStatusFilter, setSchoolStatusFilter] = useState<'All' | 'Active' | 'Suspended'>('All');
+  const [selectedSchoolDetails, setSelectedSchoolDetails] = useState<SchoolType | null>(null);
+  const [statusConfirmSchool, setStatusConfirmSchool] = useState<SchoolType | null>(null);
+  const [deleteConfirmSchool, setDeleteConfirmSchool] = useState<SchoolType | null>(null);
+  const [deleteConfirmCode, setDeleteConfirmCode] = useState('');
+  const [schoolActionBusy, setSchoolActionBusy] = useState(false);
+
   const [logoError, setLogoError] = useState('');
+  const [logoBusy, setLogoBusy] = useState(false);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Registration review state
@@ -139,21 +172,7 @@ export function PlatformOwnerView({
   const [busyReqId, setBusyReqId] = useState<string | null>(null);
   const [reqError, setReqError] = useState('');
 
-  // Test environment state
-  const [showCreateTestForm, setShowCreateTestForm] = useState(false);
-  const [creatingTestSchool, setCreatingTestSchool] = useState(false);
-  const [testSchoolName, setTestSchoolName] = useState('');
-  const [testSchoolCode, setTestSchoolCode] = useState('');
-  const [testSchoolAddress, setTestSchoolAddress] = useState('');
-  const [testSchoolPhone, setTestSchoolPhone] = useState('');
-  const [testSchoolEmail, setTestSchoolEmail] = useState('');
-  const [testSchoolMotto, setTestSchoolMotto] = useState('');
-  const [testError, setTestError] = useState('');
-  const [resetTargetId, setResetTargetId] = useState<string | null>(null);
-  const [resetConfirmText, setResetConfirmText] = useState('');
-  const [resetting, setResetting] = useState(false);
-
-  // Release form state
+  // Release form state (inside System Settings)
   const [verNum, setVerNum] = useState('');
   const [relName, setRelName] = useState('');
   const [relDesc, setRelDesc] = useState('');
@@ -161,6 +180,7 @@ export function PlatformOwnerView({
   const [testNote, setTestNote] = useState('');
   const [rollbackReason, setRollbackReason] = useState('');
   const [feedback, setFeedback] = useState('');
+  const [errorNotice, setErrorNotice] = useState('');
 
   const activeLiveRelease = releases.find(
     (r) => r.id === settings.activeLiveReleaseId
@@ -171,6 +191,8 @@ export function PlatformOwnerView({
   const pendingRegCount = registrationRequests.filter(
     (r) => r.status === 'Pending'
   ).length;
+  const activeSchoolsCount = liveSchools.filter((s) => s.status === 'Active').length;
+  const suspendedSchoolsCount = liveSchools.filter((s) => s.status === 'Suspended').length;
 
   const navItems: {
     key: OwnerSection;
@@ -180,39 +202,35 @@ export function PlatformOwnerView({
   }[] = [
     {
       key: 'overview',
-      label: 'Platform Overview',
+      label: 'Dashboard',
       icon: <Shield className="w-4 h-4" />,
     },
     {
+      key: 'schools',
+      label: 'Schools',
+      icon: <School className="w-4 h-4" />,
+    },
+    {
       key: 'approvals',
-      label: 'Registration Approvals',
+      label: 'School Registrations',
       icon: <ClipboardList className="w-4 h-4" />,
       badge: pendingRegCount,
     },
     {
-      key: 'schools',
-      label: 'Live Schools',
-      icon: <School className="w-4 h-4" />,
-    },
-    {
-      key: 'testing',
-      label: 'Test Environment',
-      icon: <FlaskConical className="w-4 h-4" />,
-    },
-    {
-      key: 'maintenance',
-      label: 'Maintenance',
-      icon: <Sliders className="w-4 h-4" />,
-    },
-    {
-      key: 'releases',
-      label: 'Releases & Rollback',
-      icon: <GitBranch className="w-4 h-4" />,
+      key: 'data_management',
+      label: 'Data Management',
+      icon: <Database className="w-4 h-4" />,
+      badge: dataSummary && dataSummary.legacyTestingSchools > 0 ? dataSummary.legacyTestingSchools : undefined,
     },
     {
       key: 'audit',
-      label: 'Audit Logs',
+      label: 'System Activities',
       icon: <History className="w-4 h-4" />,
+    },
+    {
+      key: 'maintenance',
+      label: 'System Settings',
+      icon: <Sliders className="w-4 h-4" />,
     },
     {
       key: 'profile',
@@ -222,37 +240,111 @@ export function PlatformOwnerView({
   ];
 
   const notify = (msg: string) => {
+    setErrorNotice('');
     setFeedback(msg);
   };
 
-  const handleSystemLogoFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleSystemLogoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setLogoError('');
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      setLogoError('Please upload a PNG, JPEG, or WebP icon image.');
+    const check = validateImageUpload(file, MAX_IMAGE_UPLOAD_BYTES);
+    if (!check.valid) {
+      setLogoError(check.error ?? 'Please upload a valid PNG, JPEG, or WebP icon image (max 2 MB).');
       return;
     }
-    if (file.size > 120 * 1024) {
-      setLogoError(
-        'Logo image must be 120 KB or smaller so it loads quickly across all dashboards.'
-      );
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      if (!isSafeDataImageUrl(result)) {
+    setLogoBusy(true);
+    try {
+      const optimized = await compressImageFileToDataUrl(file, {
+        maxDimension: 512,
+        targetChars: 420_000,
+      });
+      if (!isSafeDataImageUrl(optimized.dataUrl)) {
         setLogoError('The selected file could not be read as a valid image.');
         return;
       }
-      onUpdateSystemLogo(result);
+      onUpdateSystemLogo(optimized.dataUrl);
       notify(
-        'SmartReport system icon logo updated and applied across the platform.'
+        optimized.compressed
+          ? `System icon logo updated (optimized from ${Math.round(optimized.originalBytes / 1024)} KB to ${Math.round(optimized.outputBytes / 1024)} KB).`
+          : 'SmartReport system icon logo updated and applied across the platform.'
       );
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    } catch (err) {
+      setLogoError(err instanceof Error ? err.message : 'Unable to process system logo image.');
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const handleConfirmRegistrationToggle = async () => {
+    if (regConfirmTarget === null || regBusy) return;
+    setRegBusy(true);
+    try {
+      const next = regConfirmTarget;
+      await onToggleRegistration(
+        next,
+        regReason.trim() ||
+          (next
+            ? 'System Owner opened school registration'
+            : 'System Owner closed school registration')
+      );
+      setRegReason('');
+      setRegConfirmTarget(null);
+      notify(
+        next
+          ? 'School Registration is now Open.'
+          : 'School Registration is now Closed. Existing approved schools continue operating normally.'
+      );
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error
+          ? `Failed to update registration status: ${err.message}`
+          : 'Failed to update registration status.'
+      );
+    } finally {
+      setRegBusy(false);
+    }
+  };
+
+  const handleConfirmSchoolStatusToggle = async () => {
+    if (!statusConfirmSchool || schoolActionBusy) return;
+    setSchoolActionBusy(true);
+    try {
+      const target = statusConfirmSchool;
+      await onToggleSchoolStatus(target);
+      setStatusConfirmSchool(null);
+      notify(
+        target.status === 'Active'
+          ? `${target.name} has been suspended.`
+          : `${target.name} has been reactivated.`
+      );
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error ? err.message : 'Unable to update school status.'
+      );
+    } finally {
+      setSchoolActionBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteSchool = async () => {
+    if (!deleteConfirmSchool || schoolActionBusy) return;
+    if (deleteConfirmCode.trim().toUpperCase() !== deleteConfirmSchool.code.toUpperCase()) return;
+    setSchoolActionBusy(true);
+    try {
+      const target = deleteConfirmSchool;
+      await onDeleteLiveSchool(target);
+      setDeleteConfirmSchool(null);
+      setDeleteConfirmCode('');
+      notify(`Deleted school "${target.name}" and its records.`);
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error ? err.message : 'Unable to delete school.'
+      );
+    } finally {
+      setSchoolActionBusy(false);
+    }
   };
 
   const handleNewRelease = (e: React.FormEvent) => {
@@ -267,7 +359,7 @@ export function PlatformOwnerView({
         .split('\n')
         .map((c) => c.trim())
         .filter(Boolean),
-      testingResults: 'Awaiting verification in Testing Environment.',
+      testingResults: testNote.trim() || 'Prepared for live rollout verification.',
       testingPassed: false,
       approvalStatus: 'Draft',
       deploymentStatus: 'Prepared',
@@ -280,29 +372,106 @@ export function PlatformOwnerView({
     setRelName('');
     setRelDesc('');
     setRelChanges('');
+    setTestNote('');
     notify(`Prepared release ${release.versionNumber}.`);
   };
 
-  const filteredLogs = auditLogs.filter((l) => {
-    if (!auditSearch.trim()) return true;
-    const q = auditSearch.toLowerCase();
-    return (
-      l.action.toLowerCase().includes(q) ||
-      l.actorName.toLowerCase().includes(q) ||
-      (l.reason ?? '').toLowerCase().includes(q) ||
-      l.targetId.toLowerCase().includes(q)
+  const filteredLogs = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    if (!q) return auditLogs;
+    return auditLogs.filter(
+      (l) =>
+        l.action.toLowerCase().includes(q) ||
+        l.actorName.toLowerCase().includes(q) ||
+        (l.reason ?? '').toLowerCase().includes(q) ||
+        l.targetId.toLowerCase().includes(q) ||
+        l.targetType.toLowerCase().includes(q)
     );
-  });
+  }, [auditLogs, auditSearch]);
 
-  const filteredSchools = liveSchools.filter((s) => {
-    if (!schoolSearch.trim()) return true;
-    const q = schoolSearch.toLowerCase();
-    return (
-      s.name.toLowerCase().includes(q) ||
-      s.code.toLowerCase().includes(q) ||
-      (s.contactEmail ?? '').toLowerCase().includes(q)
-    );
-  });
+  const filteredSchools = useMemo(() => {
+    const q = schoolSearch.trim().toLowerCase();
+    return liveSchools.filter((s) => {
+      if (schoolStatusFilter !== 'All' && s.status !== schoolStatusFilter) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.code.toLowerCase().includes(q) ||
+        (s.contactEmail ?? '').toLowerCase().includes(q) ||
+        (s.contactPhone ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [liveSchools, schoolSearch, schoolStatusFilter]);
+
+  const renderLogoCard = () => (
+    <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+      <div>
+        <h2 className="text-base font-semibold text-slate-950">System Icon Logo</h2>
+        <p className="text-sm text-slate-600 mt-1">
+          Upload the official SmartReport icon logo (PNG, JPEG, or WebP, max 2 MB). Large images are automatically optimized for fast loading across the favicon, landing page, and dashboards.
+        </p>
+      </div>
+
+      <ActionNotice
+        message={logoError}
+        kind="error"
+        duration="6s"
+        onDismiss={() => setLogoError('')}
+        className="rounded"
+      />
+
+      <div className="flex flex-wrap items-center gap-5">
+        <div className="w-20 h-20 border border-slate-300 bg-slate-50 rounded-lg flex items-center justify-center p-2 shrink-0">
+          {isSafeDataImageUrl(settings.systemLogoDataUrl) ? (
+            <img
+              src={settings.systemLogoDataUrl}
+              alt="Uploaded SmartReport system icon"
+              className="w-full h-full object-contain"
+            />
+          ) : (
+            <span className="text-xs font-medium text-slate-400 text-center">No icon set</span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={logoInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            onChange={handleSystemLogoFile}
+            className="sr-only"
+            aria-label="Upload system icon logo"
+          />
+          <button
+            type="button"
+            disabled={logoBusy}
+            onClick={() => logoInputRef.current?.click()}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-50"
+          >
+            <ImagePlus className="w-4 h-4" aria-hidden="true" />
+            {logoBusy
+              ? 'Optimizing...'
+              : settings.systemLogoDataUrl
+              ? 'Replace Icon Logo'
+              : 'Upload Icon Logo'}
+          </button>
+          {settings.systemLogoDataUrl && (
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateSystemLogo(undefined);
+                notify('System icon logo removed.');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium border border-red-300 text-red-700 rounded-md hover:bg-red-50"
+            >
+              <Trash2 className="w-4 h-4" aria-hidden="true" />
+              Remove Logo
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+  );
 
   return (
     <div className="min-h-screen bg-slate-50 flex">
@@ -402,12 +571,14 @@ export function PlatformOwnerView({
         <AppHeader
           brandLogoUrl={settings.systemLogoDataUrl}
           brandTitle="SmartReport"
-          brandSubtitle="Production Platform"
-          currentModuleTitle={navItems.find((n) => n.key === section)?.label ?? 'Platform Overview'}
+          brandSubtitle="Live Schools Platform"
+          currentModuleTitle={
+            navItems.find((n) => n.key === section)?.label ?? 'Dashboard'
+          }
           displayName={ownerName}
           roleLabel="System Owner"
           showNotifications={false}
-          badgeText={`Release v${activeLiveRelease?.versionNumber ?? '1.0.0'}`}
+          badgeText={`v${activeLiveRelease?.versionNumber ?? '1.0.0'}`}
           badgeTone="emerald"
           onOpenMobileMenu={() => setMobileNavOpen(true)}
           onProfileClick={() => setSection('profile')}
@@ -417,6 +588,13 @@ export function PlatformOwnerView({
         />
 
         <ActionNotice
+          message={errorNotice}
+          kind="error"
+          duration="6s"
+          onDismiss={() => setErrorNotice('')}
+          className="mx-6 mt-4 rounded-md"
+        />
+        <ActionNotice
           message={feedback}
           kind="success"
           duration="4s"
@@ -425,44 +603,37 @@ export function PlatformOwnerView({
         />
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full space-y-6">
+          {/* === DASHBOARD === */}
           {section === 'overview' && (
             <>
               <div>
-                <h2 className="text-2xl font-bold text-slate-950">
-                  Platform Status
-                </h2>
+                <h1 className="text-2xl font-bold text-slate-950">
+                  System Owner Dashboard
+                </h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Manage system branding, registration approval queue, Test Environment, selective module maintenance, and production releases.
+                  Live Schools oversight, registration control, database health, system branding, and protected audit logs.
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white border border-slate-200 rounded-lg p-4">
-                  <p className="text-xs text-slate-500">School Registration</p>
-                  <p className="text-lg font-semibold mt-1">
-                    <StatusText
-                      status={settings.registrationOpen ? 'Active' : 'Closed'}
-                    />
-                  </p>
-                  <p className="text-xs text-slate-500 mt-1">
-                    {settings.registrationOpen
-                      ? 'Accepting requests'
-                      : 'Closed to public'}
-                  </p>
+              {dataSummary && dataSummary.legacyTestingSchools > 0 && (
+                <div className="bg-amber-50 border border-amber-300 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 text-xs text-amber-950">
+                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+                    <p>
+                      <strong>{dataSummary.legacyTestingSchools}</strong> legacy Test Environment school record(s) remain in Firestore. Open <strong>Data Management</strong> to back up and complete the controlled system reset.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSection('data_management')}
+                    className="px-3 py-1.5 text-xs font-semibold bg-amber-800 text-white rounded hover:bg-amber-900 whitespace-nowrap"
+                  >
+                    Open Data Management
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSection('approvals')}
-                  className="text-left bg-white border border-slate-200 hover:border-blue-950 rounded-lg p-4 transition-colors"
-                >
-                  <p className="text-xs text-slate-500">Pending Approvals</p>
-                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-950 mt-1">
-                    {pendingRegCount}
-                  </p>
-                  <p className="text-xs font-medium text-blue-900 mt-1">
-                    Review queue →
-                  </p>
-                </button>
+              )}
+
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <button
                   type="button"
                   onClick={() => setSection('schools')}
@@ -472,32 +643,116 @@ export function PlatformOwnerView({
                   <p className="text-2xl font-bold font-mono tabular-nums text-slate-950 mt-1">
                     {liveSchools.length}
                   </p>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {activeSchoolsCount} active · {suspendedSchoolsCount} suspended
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('approvals')}
+                  className="text-left bg-white border border-slate-200 hover:border-blue-950 rounded-lg p-4 transition-colors"
+                >
+                  <p className="text-xs text-slate-500">Pending Registrations</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-950 mt-1">
+                    {pendingRegCount}
+                  </p>
                   <p className="text-xs font-medium text-blue-900 mt-1">
-                    Manage all schools →
+                    Review queue &rarr;
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSection('data_management')}
+                  className="text-left bg-white border border-slate-200 hover:border-blue-950 rounded-lg p-4 transition-colors"
+                >
+                  <p className="text-xs text-slate-500">Active Staff / Students</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-950 mt-1">
+                    {dataSummary
+                      ? `${dataSummary.totalActiveStaff} / ${dataSummary.totalStudents}`
+                      : '—'}
+                  </p>
+                  <p className="text-xs font-medium text-blue-900 mt-1">
+                    Data Management &rarr;
                   </p>
                 </button>
                 <div className="bg-white border border-slate-200 rounded-lg p-4">
-                  <p className="text-xs text-slate-500">
-                    Modules in Maintenance
-                  </p>
-                  <p className="text-2xl font-bold font-mono tabular-nums text-slate-950 mt-1">
-                    {maintenanceCount}
+                  <p className="text-xs text-slate-500">Database &amp; Maintenance</p>
+                  <p className="text-lg font-semibold mt-1">
+                    <StatusText
+                      status={
+                        dataSummary?.dbConnected === false ? 'Suspended' : 'Active'
+                      }
+                    />
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    Of {MAINTENANCE_MODULES.length} modules
+                    {maintenanceCount} of {MAINTENANCE_MODULES.length} module(s) paused
                   </p>
                 </div>
               </div>
+
+              {/* Professional School Registration Open/Close Control Card */}
+              <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold text-slate-950">
+                      School Registration Control
+                    </h2>
+                    <p
+                      className={`text-sm font-semibold ${
+                        settings.registrationOpen
+                          ? 'text-emerald-800'
+                          : 'text-slate-700'
+                      }`}
+                    >
+                      {settings.registrationOpen
+                        ? 'School Registration is Open'
+                        : 'School Registration is Currently Closed'}
+                    </p>
+                    <p className="text-xs text-slate-600">
+                      {settings.registrationOpen
+                        ? 'New schools can submit registration requests for System Owner approval.'
+                        : 'New school registration requests are paused. Existing approved schools continue operating normally.'}
+                    </p>
+                  </div>
+                  <StatusText
+                    status={settings.registrationOpen ? 'Active' : 'Closed'}
+                  />
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <input
+                    type="text"
+                    value={regReason}
+                    onChange={(e) => setRegReason(e.target.value)}
+                    placeholder="Optional note for audit trail"
+                    className="flex-1 px-3 py-2 border border-slate-300 rounded-md text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={regBusy}
+                    onClick={() => setRegConfirmTarget(!settings.registrationOpen)}
+                    className={`px-4 py-2 text-sm font-semibold rounded-md whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                      settings.registrationOpen
+                        ? 'bg-red-700 text-white hover:bg-red-800'
+                        : 'bg-blue-950 text-white hover:bg-blue-900'
+                    }`}
+                  >
+                    {settings.registrationOpen
+                      ? 'Close Registration'
+                      : 'Open Registration'}
+                  </button>
+                </div>
+              </section>
 
               {liveSchools.length > 0 && (
                 <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h2 className="text-base font-semibold text-slate-950">
-                        Quick Access to Registered Schools
+                        Registered Live Schools
                       </h2>
                       <p className="text-xs text-slate-600 mt-0.5">
-                        Open any school workspace using the exact Principal role permissions.
+                        Quick access to active and suspended school workspaces.
                       </p>
                     </div>
                     <button
@@ -522,11 +777,6 @@ export function PlatformOwnerView({
                             <span className="font-mono">{sch.code}</span>
                             <span className="mx-1.5 text-slate-300">·</span>
                             <StatusText status={sch.status} className="text-xs" />
-                            {linkedSchool?.id === sch.id && (
-                              <span className="ml-2 text-blue-900 font-medium">
-                                Your linked school
-                              </span>
-                            )}
                           </p>
                         </div>
                         <button
@@ -546,142 +796,156 @@ export function PlatformOwnerView({
                 </section>
               )}
 
-              {/* System Icon Logo Configuration */}
-              <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-                <div>
-                  <h2 className="text-base font-semibold text-slate-950">
-                    System Icon Logo
-                  </h2>
-                  <p className="text-sm text-slate-600 mt-1">
-                    Upload the official SmartReport icon logo (PNG, JPEG, or WebP, max 120 KB). It updates the browser favicon, public landing page, and Owner Console.
-                  </p>
-                </div>
-
-                <ActionNotice
-                  message={logoError}
-                  kind="error"
-                  duration="6s"
-                  onDismiss={() => setLogoError('')}
-                  className="rounded"
-                />
-
-                <div className="flex flex-wrap items-center gap-5">
-                  <div className="w-20 h-20 border border-slate-300 bg-slate-50 rounded-lg flex items-center justify-center p-2 shrink-0">
-                    {isSafeDataImageUrl(settings.systemLogoDataUrl) ? (
-                      <img
-                        src={settings.systemLogoDataUrl}
-                        alt="Uploaded SmartReport system icon"
-                        className="w-full h-full object-contain"
-                      />
-                    ) : (
-                      <span className="text-xs font-medium text-slate-400 text-center">
-                        No icon set
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <input
-                      ref={logoInputRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      onChange={handleSystemLogoFile}
-                      className="sr-only"
-                      aria-label="Upload system icon logo"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => logoInputRef.current?.click()}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800"
-                    >
-                      <ImagePlus className="w-4 h-4" aria-hidden="true" />
-                      {settings.systemLogoDataUrl
-                        ? 'Replace Icon Logo'
-                        : 'Upload Icon Logo'}
-                    </button>
-                    {settings.systemLogoDataUrl && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onUpdateSystemLogo(undefined);
-                          notify('System icon logo removed.');
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium border border-red-300 text-red-700 rounded-md hover:bg-red-50"
-                      >
-                        <Trash2 className="w-4 h-4" aria-hidden="true" />
-                        Remove Logo
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </section>
-
-              {/* Registration Gate Control */}
-              <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
-                <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-950">
-                      School Registration Gate
-                    </h2>
-                    <p className="text-sm text-slate-600 mt-1">
-                      Control whether new schools can submit onboarding requests. Every change is audited.
-                    </p>
-                  </div>
-                  <StatusText
-                    status={settings.registrationOpen ? 'Active' : 'Closed'}
-                  />
-                </div>
-
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <input
-                    type="text"
-                    value={regReason}
-                    onChange={(e) => setRegReason(e.target.value)}
-                    placeholder="Reason for opening or closing registration (logged in audit trail)"
-                    className="flex-1 px-3 py-2 border border-slate-300 rounded-md text-sm"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !settings.registrationOpen;
-                      onToggleRegistration(
-                        next,
-                        regReason.trim() ||
-                          (next
-                            ? 'Owner opened school registration'
-                            : 'Owner closed school registration')
-                      );
-                      setRegReason('');
-                      notify(
-                        next
-                          ? 'School registration is now OPEN.'
-                          : 'School registration is now CLOSED.'
-                      );
-                    }}
-                    className={`px-4 py-2 text-sm font-medium rounded-md whitespace-nowrap shrink-0 ${
-                      settings.registrationOpen
-                        ? 'bg-red-700 text-white hover:bg-red-800'
-                        : 'bg-blue-900 text-white hover:bg-blue-800'
-                    }`}
-                  >
-                    {settings.registrationOpen
-                      ? 'Close Registration'
-                      : 'Open Registration'}
-                  </button>
-                </div>
-              </section>
+              {renderLogoCard()}
             </>
           )}
 
-          {/* === SCHOOL REGISTRATION APPROVALS === */}
+          {/* === SCHOOLS === */}
+          {section === 'schools' && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <h1 className="text-2xl font-bold text-slate-950">Schools</h1>
+                  <p className="text-sm text-slate-600 mt-1">
+                    Manage approved Live Schools, inspect activity summaries, suspend/reactivate access, or remove schools safely.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={schoolStatusFilter}
+                    onChange={(e) =>
+                      setSchoolStatusFilter(e.target.value as 'All' | 'Active' | 'Suspended')
+                    }
+                    aria-label="Filter schools by status"
+                    className="px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white"
+                  >
+                    <option value="All">All Statuses</option>
+                    <option value="Active">Active Only</option>
+                    <option value="Suspended">Suspended Only</option>
+                  </select>
+                  <input
+                    type="search"
+                    value={schoolSearch}
+                    onChange={(e) => setSchoolSearch(e.target.value)}
+                    placeholder="Search name, code, or contact..."
+                    aria-label="Search registered schools"
+                    className="px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white w-64"
+                  />
+                </div>
+              </div>
+
+              {filteredSchools.length === 0 ? (
+                <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-sm text-slate-600">
+                  {liveSchools.length === 0 ? (
+                    <>
+                      No live schools are currently registered. School registration is{' '}
+                      <strong>{settings.registrationOpen ? 'Open' : 'Closed'}</strong>.
+                    </>
+                  ) : (
+                    'No schools match your current search or filter.'
+                  )}
+                </div>
+              ) : (
+                <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
+                      <tr>
+                        <th className="py-3 px-4 w-12">S/N</th>
+                        <th className="py-3 px-4">School</th>
+                        <th className="py-3 px-4">Code</th>
+                        <th className="py-3 px-4">Staff / Students</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4">Registered</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {filteredSchools.map((sch, idx) => {
+                        const counts = dataSummary?.perSchoolCounts[sch.id];
+                        return (
+                          <tr key={sch.id} className="hover:bg-slate-50">
+                            <td className="py-3 px-4 font-mono text-xs text-slate-500">
+                              {idx + 1}
+                            </td>
+                            <td className="py-3 px-4">
+                              <p className="font-semibold text-slate-900">{sch.name}</p>
+                              <p className="text-xs text-slate-500">
+                                {sch.contactEmail || sch.contactPhone || '—'}
+                              </p>
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs">{sch.code}</td>
+                            <td className="py-3 px-4 text-xs font-mono text-slate-700">
+                              {counts ? `${counts.activeStaff} / ${counts.students}` : '—'}
+                            </td>
+                            <td className="py-3 px-4">
+                              <StatusText status={sch.status} className="text-xs" />
+                            </td>
+                            <td className="py-3 px-4 font-mono text-xs text-slate-500">
+                              {new Date(sch.createdAt).toLocaleDateString()}
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedSchoolDetails(sch)}
+                                  title="View school details"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-300 text-slate-700 rounded hover:bg-slate-100"
+                                >
+                                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                  Details
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={openingSchoolId === sch.id}
+                                  onClick={() => onOpenSchool(sch)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-blue-950 text-white rounded hover:bg-blue-900 disabled:opacity-50"
+                                >
+                                  {openingSchoolId === sch.id ? 'Opening...' : 'Manage'}
+                                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setStatusConfirmSchool(sch)}
+                                  className={`px-2.5 py-1.5 text-xs font-medium rounded border ${
+                                    sch.status === 'Active'
+                                      ? 'border-amber-300 text-amber-800 hover:bg-amber-50'
+                                      : 'border-emerald-300 text-emerald-700 hover:bg-emerald-50'
+                                  }`}
+                                >
+                                  {sch.status === 'Active' ? 'Suspend' : 'Reactivate'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeleteConfirmSchool(sch);
+                                    setDeleteConfirmCode('');
+                                  }}
+                                  title="Delete school permanently"
+                                  className="px-2 py-1.5 text-xs font-medium border border-red-200 text-red-700 rounded hover:bg-red-50"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* === SCHOOL REGISTRATIONS === */}
           {section === 'approvals' && (
             <section className="space-y-4">
               <div>
                 <h1 className="text-2xl font-bold text-slate-950">
-                  School Registration Approvals
+                  School Registrations
                 </h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Approving a request provisions the live school workspace with a restricted temporary Common Staff onboarding account. Once the approved Principal activates their personal invitation, the temporary account is automatically suspended and revoked.
+                  Approving a request provisions the Live School workspace with a restricted temporary onboarding account until the approved Principal activates their personal invitation.
                 </p>
               </div>
 
@@ -694,7 +958,7 @@ export function PlatformOwnerView({
               />
 
               {registrationRequests.length === 0 ? (
-                <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-600">
+                <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-sm text-slate-600">
                   No school registration requests have been submitted yet.
                 </div>
               ) : (
@@ -776,7 +1040,7 @@ export function PlatformOwnerView({
                                   setReqError(err);
                                 } else {
                                   notify(
-                                    `Approved ${req.schoolName}. Open it from Live Schools to issue the Principal takeover invitation.`
+                                    `Approved ${req.schoolName}. Open it from Schools to issue the Principal takeover invitation.`
                                   );
                                 }
                               } finally {
@@ -829,818 +1093,39 @@ export function PlatformOwnerView({
             </section>
           )}
 
-          {/* === LIVE SCHOOLS === */}
-          {section === 'schools' && (
-            <section className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h1 className="text-2xl font-bold text-slate-950">
-                    All Schools — Full Owner Control
-                  </h1>
-                  <p className="text-sm text-slate-600 mt-1">
-                    Open any school workspace under Principal governance to issue Principal takeover invites, manage staff, classes, settings, and final approvals.
-                  </p>
-                </div>
-                <input
-                  type="search"
-                  value={schoolSearch}
-                  onChange={(e) => setSchoolSearch(e.target.value)}
-                  placeholder="Search school name or code..."
-                  aria-label="Search registered schools"
-                  className="px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white w-64"
-                />
-              </div>
-              {filteredSchools.length === 0 ? (
-                <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-600">
-                  {liveSchools.length === 0 ? (
-                    <>
-                      No live schools have been approved yet. Registration is currently{' '}
-                      <strong>
-                        {settings.registrationOpen ? 'OPEN' : 'CLOSED'}
-                      </strong>
-                      .
-                    </>
-                  ) : (
-                    'No schools match your search.'
-                  )}
-                </div>
-              ) : (
-                <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
-                      <tr>
-                        <th className="py-3 px-4 w-12">S/N</th>
-                        <th className="py-3 px-4">School</th>
-                        <th className="py-3 px-4">Code</th>
-                        <th className="py-3 px-4">Contact</th>
-                        <th className="py-3 px-4">Status</th>
-                        <th className="py-3 px-4">Registered</th>
-                        <th className="py-3 px-4 text-right">Owner Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {filteredSchools.map((sch, idx) => (
-                        <tr key={sch.id} className="hover:bg-slate-50">
-                          <td className="py-3 px-4 font-mono text-xs text-slate-500">{idx + 1}</td>
-                          <td className="py-3 px-4">
-                            <p className="font-semibold text-slate-900">
-                              {sch.name}
-                            </p>
-                            {linkedSchool?.id === sch.id && (
-                              <p className="text-xs text-blue-900 font-medium">
-                                Your linked school account
-                              </p>
-                            )}
-                          </td>
-                          <td className="py-3 px-4 font-mono text-xs">
-                            {sch.code}
-                          </td>
-                          <td className="py-3 px-4 text-slate-600 text-xs">
-                            {sch.contactEmail || sch.contactPhone || '—'}
-                          </td>
-                          <td className="py-3 px-4">
-                            <StatusText status={sch.status} className="text-xs" />
-                          </td>
-                          <td className="py-3 px-4 font-mono text-xs text-slate-500">
-                            {new Date(sch.createdAt).toLocaleDateString()}
-                          </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={openingSchoolId === sch.id}
-                                onClick={() => onOpenSchool(sch)}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-blue-950 text-white rounded hover:bg-blue-900 disabled:opacity-50"
-                              >
-                                {openingSchoolId === sch.id
-                                  ? 'Opening...'
-                                  : 'Manage School'}
-                                <ArrowRight
-                                  className="w-3.5 h-3.5"
-                                  aria-hidden="true"
-                                />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onToggleSchoolStatus(sch);
-                                  notify(
-                                    sch.status === 'Active'
-                                      ? `${sch.name} suspended.`
-                                      : `${sch.name} reactivated.`
-                                  );
-                                }}
-                                className={`px-2.5 py-1.5 text-xs font-medium rounded border ${
-                                  sch.status === 'Active'
-                                    ? 'border-red-200 text-red-700 hover:bg-red-50'
-                                    : 'border-emerald-200 text-emerald-700 hover:bg-emerald-50'
-                                }`}
-                              >
-                                {sch.status === 'Active'
-                                  ? 'Suspend'
-                                  : 'Activate'}
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
+          {/* === DATA MANAGEMENT & SYSTEM RESET === */}
+          {section === 'data_management' && (
+            <DataManagementPanel
+              ownerName={ownerName}
+              ownerEmail={ownerEmail}
+              settings={settings}
+              summary={dataSummary}
+              summaryLoading={dataSummaryLoading}
+              onRefreshSummary={onRefreshSummary}
+              onBackupCompleted={onBackupCompleted}
+              onResetCompleted={onResetCompleted}
+              onTestDataCleared={onTestDataCleared}
+              onAuditEvent={onAuditEvent}
+            />
           )}
 
-          {/* === TEST ENVIRONMENT === */}
-          {section === 'testing' && (
-            <section className="space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl font-bold text-slate-950">
-                    Test Environment
-                  </h1>
-                  <p className="text-sm text-slate-600 mt-1">
-                    Isolated workspace for manual verification. Live school records are completely separate and never affected by changes made here.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowCreateTestForm((v) => !v);
-                    setTestError('');
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900"
-                >
-                  <FlaskConical className="w-4 h-4" aria-hidden="true" />
-                  {showCreateTestForm ? 'Close Form' : 'Create Test School'}
-                </button>
-              </div>
-
-              <ActionNotice
-                message={testError}
-                kind="error"
-                duration="6s"
-                onDismiss={() => setTestError('')}
-                className="rounded-md"
-              />
-
-              {showCreateTestForm && (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    setTestError('');
-                    if (testSchoolName.trim().length < 3 || testSchoolCode.trim().length < 2) {
-                      setTestError('Enter a valid school name and code (at least 2 characters).');
-                      return;
-                    }
-                    setCreatingTestSchool(true);
-                    try {
-                      await onCreateManualTestSchool({
-                        name: testSchoolName.trim(),
-                        code: testSchoolCode.trim().toUpperCase(),
-                        address: testSchoolAddress.trim(),
-                        contactPhone: testSchoolPhone.trim(),
-                        contactEmail: testSchoolEmail.trim() || ownerEmail,
-                        motto: testSchoolMotto.trim(),
-                      });
-                      notify(
-                        `Created clean test school "${testSchoolName.trim()}". No sample staff, students, classes, subjects, or scores were added.`
-                      );
-                      setTestSchoolName('');
-                      setTestSchoolCode('');
-                      setTestSchoolAddress('');
-                      setTestSchoolPhone('');
-                      setTestSchoolEmail('');
-                      setTestSchoolMotto('');
-                      setShowCreateTestForm(false);
-                    } catch (err) {
-                      setTestError(toUserFriendlyMessage(err, 'general'));
-                    } finally {
-                      setCreatingTestSchool(false);
-                    }
-                  }}
-                  className="bg-white border border-slate-300 rounded-lg p-5 space-y-4 shadow-sm"
-                >
-                  <div className="border-b border-slate-100 pb-3">
-                    <h2 className="text-base font-bold text-slate-950">
-                      Register a Test School Manually
-                    </h2>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      Creates an empty test school workspace with zero pre-created staff, students, classes, subjects, invitations, or academic scores. You can configure and test every workflow manually.
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div className="sm:col-span-2">
-                      <label htmlFor="test-sch-name" className="block text-xs font-semibold text-slate-700 mb-1">
-                        School Name
-                      </label>
-                      <input
-                        id="test-sch-name"
-                        required
-                        value={testSchoolName}
-                        onChange={(e) => setTestSchoolName(e.target.value)}
-                        placeholder="Enter test school name"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="test-sch-code" className="block text-xs font-semibold text-slate-700 mb-1">
-                        School Code
-                      </label>
-                      <input
-                        id="test-sch-code"
-                        required
-                        maxLength={20}
-                        value={testSchoolCode}
-                        onChange={(e) => setTestSchoolCode(e.target.value.toUpperCase())}
-                        placeholder="e.g. TST"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm font-mono"
-                      />
-                    </div>
-                    <div className="sm:col-span-3">
-                      <label htmlFor="test-sch-addr" className="block text-xs font-semibold text-slate-700 mb-1">
-                        School Address
-                      </label>
-                      <input
-                        id="test-sch-addr"
-                        required
-                        value={testSchoolAddress}
-                        onChange={(e) => setTestSchoolAddress(e.target.value)}
-                        placeholder="Enter school address"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="test-sch-phone" className="block text-xs font-semibold text-slate-700 mb-1">
-                        Contact Phone
-                      </label>
-                      <input
-                        id="test-sch-phone"
-                        required
-                        value={testSchoolPhone}
-                        onChange={(e) => setTestSchoolPhone(e.target.value)}
-                        placeholder="Enter contact phone"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="test-sch-email" className="block text-xs font-semibold text-slate-700 mb-1">
-                        Contact Email (Optional)
-                      </label>
-                      <input
-                        id="test-sch-email"
-                        type="email"
-                        value={testSchoolEmail}
-                        onChange={(e) => setTestSchoolEmail(e.target.value)}
-                        placeholder="Defaults to owner email"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="test-sch-motto" className="block text-xs font-semibold text-slate-700 mb-1">
-                        Motto (Optional)
-                      </label>
-                      <input
-                        id="test-sch-motto"
-                        value={testSchoolMotto}
-                        onChange={(e) => setTestSchoolMotto(e.target.value)}
-                        placeholder="Optional school motto"
-                        className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                      />
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
-                    <button
-                      type="submit"
-                      disabled={creatingTestSchool}
-                      className="px-4 py-2 text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900 disabled:opacity-60"
-                    >
-                      {creatingTestSchool ? 'Creating Test School...' : 'Create Clean Test School'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowCreateTestForm(false)}
-                      className="px-4 py-2 text-sm font-medium border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                </form>
-              )}
-
-              {testingSchools.length === 0 ? (
-                <div className="bg-white border border-slate-200 rounded-lg p-10 text-center space-y-3">
-                  <FlaskConical className="w-8 h-8 text-slate-400 mx-auto" aria-hidden="true" />
-                  <div className="space-y-1">
-                    <h2 className="text-base font-semibold text-slate-900">
-                      No schools registered yet
-                    </h2>
-                    <p className="text-sm text-slate-600 max-w-md mx-auto">
-                      The Test Environment is completely empty and ready for manual testing. Create a test school to begin configuring staff, departments, classes, subjects, and assessments manually.
-                    </p>
-                  </div>
-                  {!showCreateTestForm && (
-                    <button
-                      type="button"
-                      onClick={() => setShowCreateTestForm(true)}
-                      className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900"
-                    >
-                      Create First Test School
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  {testingSchools.map((sch) => (
-                    <div
-                      key={sch.id}
-                      className="bg-white border border-amber-300 rounded-lg p-5 space-y-3"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="px-2 py-0.5 text-[11px] font-bold bg-amber-100 text-amber-900 rounded">
-                              TEST ENV
-                            </span>
-                            <h3 className="text-base font-bold text-slate-950">
-                              {sch.name}
-                            </h3>
-                            <span className="font-mono text-xs text-slate-600">
-                              {sch.code}
-                            </span>
-                          </div>
-                          <p className="text-xs text-slate-500 mt-1">
-                            {sch.address || 'Test school workspace'}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={openingSchoolId === sch.id}
-                            onClick={() => onOpenSchool(sch, 'principal')}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-blue-950 text-white rounded hover:bg-blue-900 disabled:opacity-50"
-                          >
-                            {openingSchoolId === sch.id
-                              ? 'Opening...'
-                              : 'Open Workspace'}
-                            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResetTargetId(
-                                resetTargetId === sch.id ? null : sch.id
-                              );
-                              setResetConfirmText('');
-                            }}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold border border-red-300 text-red-700 rounded hover:bg-red-50"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                            Reset Test Data
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="border-t border-amber-200 pt-3 flex flex-wrap items-center gap-2">
-                        <span className="text-[11px] font-semibold uppercase tracking-wide text-amber-900 mr-1">
-                          Test as Role:
-                        </span>
-                        {([
-                          ['principal', 'Principal'],
-                          ['exam_officer', 'Exam Officer'],
-                          ['class_master', 'Class Master'],
-                          ['subject_teacher', 'Subject Teacher'],
-                        ] as const).map(([roleKey, roleLabel]) => (
-                          <button
-                            key={roleKey}
-                            type="button"
-                            disabled={openingSchoolId === sch.id}
-                            onClick={() => onOpenSchool(sch, roleKey)}
-                            className="px-2.5 py-1 text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-950 rounded hover:bg-amber-100 disabled:opacity-50"
-                          >
-                            {roleLabel}
-                          </button>
-                        ))}
-                      </div>
-
-                      {resetTargetId === sch.id && (
-                        <div className="border-t border-red-200 pt-3 flex flex-col sm:flex-row sm:items-center gap-2.5 bg-red-50 p-3 rounded">
-                          <p className="text-xs text-red-900 flex-1">
-                            Type <strong>RESET</strong> to permanently wipe this test school. Live schools are unaffected.
-                          </p>
-                          <input
-                            type="text"
-                            value={resetConfirmText}
-                            onChange={(e) => setResetConfirmText(e.target.value)}
-                            placeholder="Type RESET"
-                            className="px-2.5 py-1 border border-red-300 rounded text-xs w-32 bg-white"
-                          />
-                          <button
-                            type="button"
-                            disabled={
-                              resetConfirmText.trim().toUpperCase() !== 'RESET' ||
-                              resetting
-                            }
-                            onClick={async () => {
-                              setResetting(true);
-                              try {
-                                await onResetTestingSchool(sch.id);
-                                setResetTargetId(null);
-                                setResetConfirmText('');
-                                notify('Test environment school data reset cleanly.');
-                              } finally {
-                                setResetting(false);
-                              }
-                            }}
-                            className="px-3 py-1.5 text-xs font-semibold bg-red-700 text-white rounded hover:bg-red-800 disabled:opacity-40"
-                          >
-                            {resetting ? 'Resetting...' : 'Confirm Reset'}
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </section>
-          )}
-
-          {/* === MAINTENANCE (10 MODULES) === */}
-          {section === 'maintenance' && (
-            <section className="space-y-4">
-              <div>
-                <h1 className="text-2xl font-bold text-slate-950">
-                  Selective Module Maintenance
-                </h1>
-                <p className="text-sm text-slate-600 mt-1">
-                  Pause individual modules without shutting down the entire platform. System Owner recovery access is always preserved.
-                </p>
-              </div>
-              <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
-                {MAINTENANCE_MODULES.map((mod) => {
-                  const state = settings.maintenanceModules[mod.key];
-                  return (
-                    <div
-                      key={mod.key}
-                      className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-3">
-                          <h3 className="text-sm font-semibold text-slate-950">
-                            {mod.label}
-                          </h3>
-                          <span className="text-xs text-slate-400" aria-hidden="true">
-                            ·
-                          </span>
-                          <StatusText
-                            status={state.underMaintenance ? 'Suspended' : 'Active'}
-                            className="text-xs"
-                          />
-                        </div>
-                        <p className="text-xs text-slate-600 mt-0.5">
-                          {mod.description}
-                        </p>
-                        {state.underMaintenance && (
-                          <p className="text-xs text-red-700 mt-1">
-                            Paused by {state.updatedBy} on{' '}
-                            {new Date(state.updatedAt).toLocaleString()}
-                            {state.reason ? ` — ${state.reason}` : ''}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 lg:w-96">
-                        <input
-                          type="text"
-                          value={maintReasons[mod.key] ?? ''}
-                          onChange={(e) =>
-                            setMaintReasons((prev) => ({
-                              ...prev,
-                              [mod.key]: e.target.value,
-                            }))
-                          }
-                          placeholder="Maintenance reason (audited)"
-                          className="flex-1 px-2.5 py-1.5 border border-slate-300 rounded text-xs"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = !state.underMaintenance;
-                            onToggleMaintenance(
-                              mod.key,
-                              next,
-                              maintReasons[mod.key]?.trim() ||
-                                (next
-                                  ? 'Scheduled module maintenance'
-                                  : 'Module restored')
-                            );
-                            setMaintReasons((prev) => ({
-                              ...prev,
-                              [mod.key]: '',
-                            }));
-                            notify(
-                              `${mod.label} ${
-                                next ? 'placed under maintenance' : 'restored'
-                              }.`
-                            );
-                          }}
-                          className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap shrink-0 ${
-                            state.underMaintenance
-                              ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                              : 'bg-white border border-slate-300 text-slate-800 hover:bg-slate-50'
-                          }`}
-                        >
-                          {state.underMaintenance
-                            ? 'Restore Module'
-                            : 'Pause Module'}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {/* === RELEASES & ROLLBACK === */}
-          {section === 'releases' && (
-            <section className="space-y-6">
-              <div>
-                <h1 className="text-2xl font-bold text-slate-950">
-                  Software Version &amp; Release Control
-                </h1>
-                <p className="text-sm text-slate-600 mt-1">
-                  Prepare, verify in Testing, approve, publish to Live, or roll back releases when required.
-                </p>
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col md:flex-row md:items-end justify-between gap-4">
-                <div className="flex-1 space-y-1">
-                  <p className="text-sm font-semibold text-slate-950">
-                    Production Live Version:{' '}
-                    <span className="font-mono">
-                      {activeLiveRelease?.versionNumber ?? '1.0.0'}
-                    </span>
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    Previous stable version:{' '}
-                    <span className="font-mono">
-                      {settings.previousStableReleaseId || 'None recorded yet'}
-                    </span>
-                  </p>
-                  <input
-                    value={rollbackReason}
-                    onChange={(e) => setRollbackReason(e.target.value)}
-                    placeholder="Reason for emergency rollback (required in production)"
-                    className="mt-2 w-full max-w-md px-3 py-1.5 border border-slate-300 rounded text-xs"
-                  />
-                </div>
-                <button
-                  type="button"
-                  disabled={!settings.previousStableReleaseId}
-                  onClick={() => {
-                    onRollbackLive(
-                      settings.previousStableReleaseId,
-                      rollbackReason.trim() ||
-                        'Rolled back to previous stable release'
-                    );
-                    setRollbackReason('');
-                    notify('Production rolled back to previous stable release.');
-                  }}
-                  className="px-4 py-2 text-xs font-medium border border-red-300 text-red-700 rounded-md hover:bg-red-50 disabled:opacity-40 whitespace-nowrap"
-                >
-                  Roll Back Live Version
-                </button>
-              </div>
-
-              <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
-                    <tr>
-                      <th className="py-3 px-4 w-12">S/N</th>
-                      <th className="py-3 px-4">Version</th>
-                      <th className="py-3 px-4">Release Name</th>
-                      <th className="py-3 px-4">Approval</th>
-                      <th className="py-3 px-4">Deployment</th>
-                      <th className="py-3 px-4">Test Results</th>
-                      <th className="py-3 px-4 text-right">Workflow</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {releases.map((rel, idx) => (
-                      <tr key={rel.id} className="align-top hover:bg-slate-50">
-                        <td className="py-3 px-4 font-mono text-xs text-slate-500">{idx + 1}</td>
-                        <td className="py-3 px-4 font-mono font-semibold text-slate-900">
-                          {rel.versionNumber}
-                        </td>
-                        <td className="py-3 px-4">
-                          <p className="font-medium text-slate-900">
-                            {rel.releaseName}
-                          </p>
-                          <p className="text-xs text-slate-500 mt-0.5 max-w-xs">
-                            {rel.description}
-                          </p>
-                        </td>
-                        <td className="py-3 px-4">
-                          <StatusText
-                            status={rel.approvalStatus}
-                            className="text-xs"
-                          />
-                        </td>
-                        <td className="py-3 px-4">
-                          <StatusText
-                            status={rel.deploymentStatus}
-                            className="text-xs"
-                          />
-                        </td>
-                        <td className="py-3 px-4 text-xs text-slate-600 max-w-xs">
-                          {rel.testingResults}
-                        </td>
-                        <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
-                          {rel.deploymentStatus === 'Prepared' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateRelease(
-                                  {
-                                    ...rel,
-                                    approvalStatus: 'In Testing',
-                                    deploymentStatus: 'Testing',
-                                  },
-                                  `Deployed ${rel.versionNumber} to Testing`
-                                )
-                              }
-                              className="px-2.5 py-1 text-xs font-medium bg-amber-600 text-white rounded hover:bg-amber-700"
-                            >
-                              Deploy to Testing
-                            </button>
-                          )}
-                          {rel.deploymentStatus === 'Testing' &&
-                            rel.approvalStatus !== 'Approved' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateRelease(
-                                    {
-                                      ...rel,
-                                      testingPassed: true,
-                                      testingResults:
-                                        testNote.trim() ||
-                                        'Verified calculation, security & print checks in Testing.',
-                                      approvalStatus: 'Approved',
-                                      approvedBy: ownerName,
-                                    },
-                                    `Approved Release ${rel.versionNumber}`
-                                  )
-                                }
-                                className="px-2.5 py-1 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
-                              >
-                                Approve Release
-                              </button>
-                            )}
-                          {rel.approvalStatus === 'Approved' &&
-                            rel.deploymentStatus !== 'Live' && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateRelease(
-                                    {
-                                      ...rel,
-                                      deploymentStatus: 'Live',
-                                      deploymentDate: new Date().toISOString(),
-                                      previousStableVersion:
-                                        activeLiveRelease?.versionNumber,
-                                    },
-                                    `Published ${rel.versionNumber} to Live`
-                                  )
-                                }
-                                className="px-2.5 py-1 text-xs font-medium bg-emerald-700 text-white rounded hover:bg-emerald-800"
-                              >
-                                Publish to Live
-                              </button>
-                            )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              <form
-                onSubmit={handleNewRelease}
-                className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
-              >
-                <h2 className="text-base font-semibold text-slate-950">
-                  Prepare New Software Release
-                </h2>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div>
-                    <label
-                      htmlFor="rel-ver"
-                      className="block text-xs font-medium text-slate-700 mb-1"
-                    >
-                      Version Number
-                    </label>
-                    <input
-                      id="rel-ver"
-                      required
-                      value={verNum}
-                      onChange={(e) => setVerNum(e.target.value)}
-                      placeholder="1.2.0"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm font-mono"
-                    />
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label
-                      htmlFor="rel-name"
-                      className="block text-xs font-medium text-slate-700 mb-1"
-                    >
-                      Release Name
-                    </label>
-                    <input
-                      id="rel-name"
-                      required
-                      value={relName}
-                      onChange={(e) => setRelName(e.target.value)}
-                      placeholder="Academic Term Archive Improvements"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <label
-                    htmlFor="rel-desc"
-                    className="block text-xs font-medium text-slate-700 mb-1"
-                  >
-                    Description
-                  </label>
-                  <input
-                    id="rel-desc"
-                    required
-                    value={relDesc}
-                    onChange={(e) => setRelDesc(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label
-                      htmlFor="rel-changes"
-                      className="block text-xs font-medium text-slate-700 mb-1"
-                    >
-                      Changes (one per line)
-                    </label>
-                    <textarea
-                      id="rel-changes"
-                      rows={3}
-                      value={relChanges}
-                      onChange={(e) => setRelChanges(e.target.value)}
-                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="rel-testnote"
-                      className="block text-xs font-medium text-slate-700 mb-1"
-                    >
-                      Verification Note (applied on approval)
-                    </label>
-                    <textarea
-                      id="rel-testnote"
-                      rows={3}
-                      value={testNote}
-                      onChange={(e) => setTestNote(e.target.value)}
-                      placeholder="Optional note when approving a release in Testing"
-                      className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
-                    />
-                  </div>
-                </div>
-                <button
-                  type="submit"
-                  className="px-4 py-2 text-sm font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800"
-                >
-                  Create Draft Release
-                </button>
-              </form>
-            </section>
-          )}
-
-          {/* === AUDIT LOGS === */}
+          {/* === SYSTEM ACTIVITIES / AUDIT LOGS === */}
           {section === 'audit' && (
             <section className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h1 className="text-2xl font-bold text-slate-950">
-                    Platform Audit Logs
+                    System Activities &amp; Audit Trail
                   </h1>
                   <p className="text-sm text-slate-600 mt-1">
-                    Immutable record of registration decisions, maintenance actions, releases, and Testing resets.
+                    Immutable platform record of backups, resets, test-data cleanups, registration gate toggles, school actions, maintenance, and releases.
                   </p>
                 </div>
                 <input
                   type="search"
                   value={auditSearch}
                   onChange={(e) => setAuditSearch(e.target.value)}
-                  placeholder="Filter audit logs..."
+                  placeholder="Filter activities..."
                   aria-label="Filter platform audit logs"
                   className="px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white w-64"
                 />
@@ -1664,13 +1149,15 @@ export function PlatformOwnerView({
                           colSpan={6}
                           className="py-8 text-center text-slate-500"
                         >
-                          No audit log entries match your filter.
+                          No system activities match your filter.
                         </td>
                       </tr>
                     ) : (
                       filteredLogs.map((log, idx) => (
                         <tr key={log.id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-4 font-mono text-xs text-slate-500">{idx + 1}</td>
+                          <td className="py-2.5 px-4 font-mono text-xs text-slate-500">
+                            {idx + 1}
+                          </td>
                           <td className="py-2.5 px-4 font-mono text-xs text-slate-500 whitespace-nowrap">
                             {new Date(log.timestamp).toLocaleString()}
                           </td>
@@ -1695,13 +1182,312 @@ export function PlatformOwnerView({
             </section>
           )}
 
-          {/* === MY PROFILE (SYSTEM OWNER) === */}
+          {/* === SYSTEM SETTINGS (Logo + Module Maintenance + Releases) === */}
+          {section === 'maintenance' && (
+            <div className="space-y-8">
+              <div>
+                <h1 className="text-2xl font-bold text-slate-950">System Settings</h1>
+                <p className="text-sm text-slate-600 mt-1">
+                  Configure platform branding, selective module maintenance, and Live software release records.
+                </p>
+              </div>
+
+              {renderLogoCard()}
+
+              <section className="space-y-3">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-950">
+                    Selective Module Maintenance
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Pause individual modules without shutting down SmartReport. System Owner recovery access is always preserved.
+                  </p>
+                </div>
+                <div className="bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
+                  {MAINTENANCE_MODULES.map((mod) => {
+                    const state = settings.maintenanceModules[mod.key];
+                    return (
+                      <div
+                        key={mod.key}
+                        className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-3">
+                            <h3 className="text-sm font-semibold text-slate-950">
+                              {mod.label}
+                            </h3>
+                            <span className="text-xs text-slate-400" aria-hidden="true">
+                              ·
+                            </span>
+                            <StatusText
+                              status={state.underMaintenance ? 'Suspended' : 'Active'}
+                              className="text-xs"
+                            />
+                          </div>
+                          <p className="text-xs text-slate-600 mt-0.5">
+                            {mod.description}
+                          </p>
+                          {state.underMaintenance && (
+                            <p className="text-xs text-red-700 mt-1">
+                              Paused by {state.updatedBy} on{' '}
+                              {new Date(state.updatedAt).toLocaleString()}
+                              {state.reason ? ` — ${state.reason}` : ''}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 lg:w-96">
+                          <input
+                            type="text"
+                            value={maintReasons[mod.key] ?? ''}
+                            onChange={(e) =>
+                              setMaintReasons((prev) => ({
+                                ...prev,
+                                [mod.key]: e.target.value,
+                              }))
+                            }
+                            placeholder="Maintenance reason (audited)"
+                            className="flex-1 px-2.5 py-1.5 border border-slate-300 rounded text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const next = !state.underMaintenance;
+                              onToggleMaintenance(
+                                mod.key,
+                                next,
+                                maintReasons[mod.key]?.trim() ||
+                                  (next
+                                    ? 'Scheduled module maintenance'
+                                    : 'Module restored')
+                              );
+                              setMaintReasons((prev) => ({
+                                ...prev,
+                                [mod.key]: '',
+                              }));
+                              notify(
+                                `${mod.label} ${
+                                  next ? 'placed under maintenance' : 'restored'
+                                }.`
+                              );
+                            }}
+                            className={`px-3 py-1.5 text-xs font-medium rounded whitespace-nowrap shrink-0 ${
+                              state.underMaintenance
+                                ? 'bg-emerald-700 text-white hover:bg-emerald-800'
+                                : 'bg-white border border-slate-300 text-slate-800 hover:bg-slate-50'
+                            }`}
+                          >
+                            {state.underMaintenance ? 'Restore Module' : 'Pause Module'}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <section className="space-y-4">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-950 flex items-center gap-2">
+                    <GitBranch className="w-4 h-4 text-slate-700" aria-hidden="true" />
+                    Software Releases &amp; Rollback
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Track Live production versions and roll back when required.
+                  </p>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col md:flex-row md:items-end justify-between gap-4">
+                  <div className="flex-1 space-y-1">
+                    <p className="text-sm font-semibold text-slate-950">
+                      Production Live Version:{' '}
+                      <span className="font-mono">
+                        {activeLiveRelease?.versionNumber ?? '1.0.0'}
+                      </span>
+                    </p>
+                    <p className="text-xs text-slate-600">
+                      Previous stable version:{' '}
+                      <span className="font-mono">
+                        {settings.previousStableReleaseId || 'None recorded yet'}
+                      </span>
+                    </p>
+                    <input
+                      value={rollbackReason}
+                      onChange={(e) => setRollbackReason(e.target.value)}
+                      placeholder="Reason for emergency rollback"
+                      className="mt-2 w-full max-w-md px-3 py-1.5 border border-slate-300 rounded text-xs"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!settings.previousStableReleaseId}
+                    onClick={() => {
+                      onRollbackLive(
+                        settings.previousStableReleaseId,
+                        rollbackReason.trim() ||
+                          'Rolled back to previous stable release'
+                      );
+                      setRollbackReason('');
+                      notify('Production rolled back to previous stable release.');
+                    }}
+                    className="px-4 py-2 text-xs font-medium border border-red-300 text-red-700 rounded-md hover:bg-red-50 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    Roll Back Live Version
+                  </button>
+                </div>
+
+                <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-left text-xs font-semibold text-slate-600">
+                      <tr>
+                        <th className="py-3 px-4 w-12">S/N</th>
+                        <th className="py-3 px-4">Version</th>
+                        <th className="py-3 px-4">Release Name</th>
+                        <th className="py-3 px-4">Approval</th>
+                        <th className="py-3 px-4">Deployment</th>
+                        <th className="py-3 px-4 text-right">Workflow</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {releases.map((rel, idx) => (
+                        <tr key={rel.id} className="align-top hover:bg-slate-50">
+                          <td className="py-3 px-4 font-mono text-xs text-slate-500">
+                            {idx + 1}
+                          </td>
+                          <td className="py-3 px-4 font-mono font-semibold text-slate-900">
+                            {rel.versionNumber}
+                          </td>
+                          <td className="py-3 px-4">
+                            <p className="font-medium text-slate-900">
+                              {rel.releaseName}
+                            </p>
+                            <p className="text-xs text-slate-500 mt-0.5 max-w-sm">
+                              {rel.description}
+                            </p>
+                          </td>
+                          <td className="py-3 px-4">
+                            <StatusText
+                              status={rel.approvalStatus}
+                              className="text-xs"
+                            />
+                          </td>
+                          <td className="py-3 px-4">
+                            <StatusText
+                              status={rel.deploymentStatus}
+                              className="text-xs"
+                            />
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap space-x-1.5">
+                            {rel.approvalStatus !== 'Approved' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateRelease(
+                                    {
+                                      ...rel,
+                                      testingPassed: true,
+                                      approvalStatus: 'Approved',
+                                      approvedBy: ownerName,
+                                    },
+                                    `Approved Release ${rel.versionNumber}`
+                                  )
+                                }
+                                className="px-2.5 py-1 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
+                              >
+                                Approve
+                              </button>
+                            )}
+                            {rel.approvalStatus === 'Approved' &&
+                              rel.deploymentStatus !== 'Live' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateRelease(
+                                      {
+                                        ...rel,
+                                        deploymentStatus: 'Live',
+                                        deploymentDate: new Date().toISOString(),
+                                        previousStableVersion:
+                                          activeLiveRelease?.versionNumber,
+                                      },
+                                      `Published ${rel.versionNumber} to Live`
+                                    )
+                                  }
+                                  className="px-2.5 py-1 text-xs font-medium bg-emerald-700 text-white rounded hover:bg-emerald-800"
+                                >
+                                  Publish Live
+                                </button>
+                              )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <form
+                  onSubmit={handleNewRelease}
+                  className="bg-white border border-slate-200 rounded-lg p-6 space-y-4"
+                >
+                  <h3 className="text-sm font-semibold text-slate-950">
+                    Record New Release Version
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input
+                      required
+                      value={verNum}
+                      onChange={(e) => setVerNum(e.target.value)}
+                      placeholder="Version (e.g. 1.2.0)"
+                      className="px-3 py-2 border border-slate-300 rounded-md text-sm font-mono"
+                    />
+                    <input
+                      required
+                      value={relName}
+                      onChange={(e) => setRelName(e.target.value)}
+                      placeholder="Release name"
+                      className="sm:col-span-2 px-3 py-2 border border-slate-300 rounded-md text-sm"
+                    />
+                  </div>
+                  <input
+                    required
+                    value={relDesc}
+                    onChange={(e) => setRelDesc(e.target.value)}
+                    placeholder="Release summary description"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <textarea
+                      rows={2}
+                      value={relChanges}
+                      onChange={(e) => setRelChanges(e.target.value)}
+                      placeholder="Changes (one per line)"
+                      className="px-3 py-2 border border-slate-300 rounded-md text-sm"
+                    />
+                    <textarea
+                      rows={2}
+                      value={testNote}
+                      onChange={(e) => setTestNote(e.target.value)}
+                      placeholder="Verification note"
+                      className="px-3 py-2 border border-slate-300 rounded-md text-sm"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 text-sm font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800"
+                  >
+                    Save Release Record
+                  </button>
+                </form>
+              </section>
+            </div>
+          )}
+
+          {/* === MY PROFILE === */}
           {section === 'profile' && (
             <MyProfilePanel
               displayName={ownerName}
               staffId="SYS-001"
               roleLabel="System Administrator (System Owner)"
-              responsibilities={['Platform Governance', 'All Schools Oversight']}
+              responsibilities={['Platform Governance', 'Live Schools Oversight']}
               status="Active"
               email={ownerEmail}
               authEmail={ownerEmail}
@@ -1711,6 +1497,243 @@ export function PlatformOwnerView({
           )}
         </main>
       </div>
+
+      {/* Registration Open/Close Confirmation Modal */}
+      {regConfirmTarget !== null && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reg-confirm-title"
+        >
+          <div className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-md w-full p-6 space-y-4">
+            <h3 id="reg-confirm-title" className="text-base font-bold text-slate-950">
+              {regConfirmTarget
+                ? 'Open School Registration'
+                : 'Close School Registration'}
+            </h3>
+            <p className="text-sm text-slate-700 leading-relaxed">
+              {regConfirmTarget
+                ? 'Are you sure you want to open school registration? New schools will be able to submit registration requests for approval.'
+                : 'Are you sure you want to close school registration? Existing approved schools will continue operating normally.'}
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={regBusy}
+                onClick={() => setRegConfirmTarget(null)}
+                className="px-4 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={regBusy}
+                onClick={handleConfirmRegistrationToggle}
+                className={`px-4 py-2 text-xs font-semibold text-white rounded-md disabled:opacity-50 ${
+                  regConfirmTarget
+                    ? 'bg-blue-950 hover:bg-blue-900'
+                    : 'bg-red-700 hover:bg-red-800'
+                }`}
+              >
+                {regBusy
+                  ? 'Updating...'
+                  : regConfirmTarget
+                  ? 'Confirm and Open'
+                  : 'Confirm and Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* School Details Modal */}
+      {selectedSchoolDetails && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="school-details-title"
+        >
+          <div className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 id="school-details-title" className="text-base font-bold text-slate-950">
+                  {selectedSchoolDetails.name}
+                </h3>
+                <p className="text-xs text-slate-500 font-mono mt-0.5">
+                  Code: {selectedSchoolDetails.code} · ID: {selectedSchoolDetails.id}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedSchoolDetails(null)}
+                aria-label="Close school details"
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3 text-xs bg-slate-50 border border-slate-200 rounded p-4">
+              <div>
+                <p className="text-slate-500">Status</p>
+                <p className="mt-0.5"><StatusText status={selectedSchoolDetails.status} className="text-xs" /></p>
+              </div>
+              <div>
+                <p className="text-slate-500">Registered</p>
+                <p className="font-mono text-slate-900 mt-0.5">
+                  {new Date(selectedSchoolDetails.createdAt).toLocaleString()}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Contact Email</p>
+                <p className="text-slate-900 mt-0.5">{selectedSchoolDetails.contactEmail || '—'}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Contact Phone</p>
+                <p className="text-slate-900 mt-0.5">{selectedSchoolDetails.contactPhone || '—'}</p>
+              </div>
+              <div className="col-span-2">
+                <p className="text-slate-500">Address</p>
+                <p className="text-slate-900 mt-0.5">{selectedSchoolDetails.address || '—'}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Active Staff</p>
+                <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                  {dataSummary?.perSchoolCounts[selectedSchoolDetails.id]?.activeStaff ?? '—'}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Students</p>
+                <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                  {dataSummary?.perSchoolCounts[selectedSchoolDetails.id]?.students ?? '—'}
+                </p>
+              </div>
+              <div className="col-span-2">
+                <p className="text-slate-500">Recorded School Activities</p>
+                <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                  {dataSummary?.perSchoolCounts[selectedSchoolDetails.id]?.activities ?? '—'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedSchoolDetails(null)}
+                className="px-4 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = selectedSchoolDetails;
+                  setSelectedSchoolDetails(null);
+                  onOpenSchool(target);
+                }}
+                className="px-4 py-2 text-xs font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900"
+              >
+                Open Workspace
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Suspend / Reactivate School Confirmation Modal */}
+      {statusConfirmSchool && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-md w-full p-6 space-y-4">
+            <h3 className="text-base font-bold text-slate-950">
+              {statusConfirmSchool.status === 'Active'
+                ? 'Confirm School Suspension'
+                : 'Confirm School Reactivation'}
+            </h3>
+            <p className="text-sm text-slate-700">
+              {statusConfirmSchool.status === 'Active'
+                ? `Suspend ${statusConfirmSchool.name}? Staff will not be able to access this workspace until reactivated.`
+                : `Reactivate ${statusConfirmSchool.name}? Authorized staff will regain access immediately.`}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={schoolActionBusy}
+                onClick={() => setStatusConfirmSchool(null)}
+                className="px-4 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={schoolActionBusy}
+                onClick={handleConfirmSchoolStatusToggle}
+                className={`px-4 py-2 text-xs font-semibold text-white rounded-md disabled:opacity-50 ${
+                  statusConfirmSchool.status === 'Active'
+                    ? 'bg-amber-700 hover:bg-amber-800'
+                    : 'bg-emerald-700 hover:bg-emerald-800'
+                }`}
+              >
+                {schoolActionBusy
+                  ? 'Updating...'
+                  : statusConfirmSchool.status === 'Active'
+                  ? 'Suspend School'
+                  : 'Reactivate School'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Permanent School Deletion Confirmation Modal */}
+      {deleteConfirmSchool && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white rounded-lg border-2 border-red-200 shadow-xl max-w-md w-full p-6 space-y-4">
+            <h3 className="text-base font-bold text-red-900">
+              Delete School Permanently
+            </h3>
+            <p className="text-sm text-slate-700">
+              This will permanently remove <strong>{deleteConfirmSchool.name}</strong> and all of its academic records. Type <strong className="font-mono">{deleteConfirmSchool.code}</strong> to confirm.
+            </p>
+            <input
+              type="text"
+              value={deleteConfirmCode}
+              onChange={(e) => setDeleteConfirmCode(e.target.value)}
+              placeholder={deleteConfirmSchool.code}
+              className="w-full px-3 py-2 border border-red-300 rounded-md text-sm font-mono"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={schoolActionBusy}
+                onClick={() => setDeleteConfirmSchool(null)}
+                className="px-4 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={
+                  schoolActionBusy ||
+                  deleteConfirmCode.trim().toUpperCase() !==
+                    deleteConfirmSchool.code.toUpperCase()
+                }
+                onClick={handleConfirmDeleteSchool}
+                className="px-4 py-2 text-xs font-semibold bg-red-700 text-white rounded-md hover:bg-red-800 disabled:opacity-40"
+              >
+                {schoolActionBusy ? 'Deleting...' : 'Delete School'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -26,9 +26,10 @@ import {
   validateClassMasterAssignment,
 } from '../../utils/academicStructure';
 import {
+  compressImageFileToDataUrl,
   isSafeDataImageUrl,
   makeUniqueId,
-  readFileAsDataUrl,
+  MAX_IMAGE_UPLOAD_BYTES,
   validateImageUpload,
 } from '../../utils/security';
 import { StatusText } from '../StatusText';
@@ -75,44 +76,73 @@ export function SchoolProfileSignaturePanel({
 
   const handleLogoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setError('');
+    setMessage('');
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const check = validateImageUpload(file, 120 * 1024);
+    const check = validateImageUpload(file, MAX_IMAGE_UPLOAD_BYTES);
     if (!check.valid) {
       setError(check.error ?? 'Invalid logo file.');
       return;
     }
-    const dataUrl = await readFileAsDataUrl(file);
-    setLogoDataUrl(dataUrl);
+    try {
+      const optimized = await compressImageFileToDataUrl(file, {
+        maxDimension: 640,
+        targetChars: 480_000,
+      });
+      setLogoDataUrl(optimized.dataUrl);
+      if (optimized.compressed) {
+        setMessage(
+          `School logo optimized from ${Math.round(optimized.originalBytes / 1024)} KB to ${Math.round(optimized.outputBytes / 1024)} KB. Click Save School Profile to apply.`
+        );
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to process logo image.');
+    }
   };
 
   const handleSigFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setError('');
+    setMessage('');
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    const check = validateImageUpload(file, 120 * 1024);
+    const check = validateImageUpload(file, MAX_IMAGE_UPLOAD_BYTES);
     if (!check.valid) {
       setError(check.error ?? 'Invalid signature file.');
       return;
     }
-    const dataUrl = await readFileAsDataUrl(file);
-    const nextVersion = dataset.signatures.reduce((max, s) => Math.max(max, s.version), 0) + 1;
-    const sig: SignatureVersion = {
-      id: makeUniqueId('sig'),
-      schoolId: dataset.school.id,
-      version: nextVersion,
-      principalName: principalName.trim() || 'Principal',
-      storageType: 'inline_data_url',
-      dataUrl,
-      mimeType: file.type,
-      byteSize: file.size,
-      isActive: true,
-      uploadedBy: actor.uid,
-      uploadedByName: actor.displayName,
-      uploadedAt: new Date().toISOString(),
-    };
-    onUploadSignature(sig);
-    setMessage(`Uploaded Principal signature version ${nextVersion}.`);
+    try {
+      const optimized = await compressImageFileToDataUrl(file, {
+        maxDimension: 640,
+        targetChars: 420_000,
+        preserveTransparency: true,
+      });
+      const mimeMatch = optimized.dataUrl.match(/^data:(image\/[a-z]+);base64,/);
+      const nextVersion = dataset.signatures.reduce((max, s) => Math.max(max, s.version), 0) + 1;
+      const sig: SignatureVersion = {
+        id: makeUniqueId('sig'),
+        schoolId: dataset.school.id,
+        version: nextVersion,
+        principalName: principalName.trim() || 'Principal',
+        storageType: 'inline_data_url',
+        dataUrl: optimized.dataUrl,
+        mimeType: mimeMatch?.[1] ?? file.type,
+        byteSize: optimized.outputBytes,
+        isActive: true,
+        uploadedBy: actor.uid,
+        uploadedByName: actor.displayName,
+        uploadedAt: new Date().toISOString(),
+      };
+      onUploadSignature(sig);
+      setMessage(
+        optimized.compressed
+          ? `Uploaded Principal signature version ${nextVersion} (optimized to ${Math.round(optimized.outputBytes / 1024)} KB).`
+          : `Uploaded Principal signature version ${nextVersion}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to process signature image.');
+    }
   };
 
   return (
@@ -272,7 +302,7 @@ export function SchoolProfileSignaturePanel({
             <div className="flex flex-wrap items-center gap-2">
               <label className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium border border-slate-300 rounded-md cursor-pointer hover:bg-slate-50">
                 <Upload className="w-4 h-4" aria-hidden="true" />
-                {logoDataUrl ? 'Replace School Logo' : 'Upload School Logo'} (PNG/JPEG/WebP, max 120 KB)
+                {logoDataUrl ? 'Replace School Logo' : 'Upload School Logo'} (PNG/JPEG/WebP, max 2 MB)
                 <input type="file" accept="image/png,image/jpeg,image/webp" className="sr-only" onChange={handleLogoFile} />
               </label>
               {logoDataUrl && (
@@ -305,7 +335,7 @@ export function SchoolProfileSignaturePanel({
         <div>
           <h2 className="text-base font-semibold text-slate-950">Official Principal's Signature</h2>
           <p className="text-xs text-slate-600 mt-1">
-            Upload the official Principal's signature (PNG, JPEG, or WebP, max 120 KB). Previous versions remain archived for historical report cards.
+            Upload the official Principal's signature (PNG, JPEG, or WebP, max 2 MB). Large files are automatically optimized for fast loading. Previous versions remain archived for historical report cards.
           </p>
         </div>
 

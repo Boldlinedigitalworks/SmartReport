@@ -15,22 +15,20 @@ import type { SchoolNavSectionId } from './permissions';
 
 export type OwnerNavSectionId =
   | 'overview'
-  | 'approvals'
   | 'schools'
-  | 'testing'
-  | 'maintenance'
-  | 'releases'
+  | 'approvals'
+  | 'data_management'
   | 'audit'
+  | 'maintenance'
   | 'profile';
 
 export const VALID_OWNER_SECTIONS: ReadonlySet<OwnerNavSectionId> = new Set([
   'overview',
-  'approvals',
   'schools',
-  'testing',
-  'maintenance',
-  'releases',
+  'approvals',
+  'data_management',
   'audit',
+  'maintenance',
   'profile',
 ]);
 
@@ -70,16 +68,7 @@ export type ParsedRoute =
       env: PlatformEnvironment;
       schoolId: string;
       section: SchoolNavSectionId;
-      testRole?: 'platform_owner' | 'principal' | 'exam_officer' | 'class_master' | 'subject_teacher';
     };
-
-const VALID_TEST_ROLES = new Set([
-  'platform_owner',
-  'principal',
-  'exam_officer',
-  'class_master',
-  'subject_teacher',
-]);
 
 export function parseAppRoute(pathname: string, search: string = ''): ParsedRoute {
   const params = new URLSearchParams(search);
@@ -93,7 +82,15 @@ export function parseAppRoute(pathname: string, search: string = ''): ParsedRout
   const segments = cleanPath.split('/').filter(Boolean);
 
   if (segments[0] === 'owner') {
-    const rawSection = (segments[1] ?? 'overview') as OwnerNavSectionId;
+    const rawSegment = segments[1] ?? 'overview';
+    // Legacy route redirects after Test Environment removal and Settings consolidation.
+    if (rawSegment === 'testing') {
+      return { kind: 'owner', section: 'data_management' };
+    }
+    if (rawSegment === 'releases') {
+      return { kind: 'owner', section: 'maintenance' };
+    }
+    const rawSection = rawSegment as OwnerNavSectionId;
     return {
       kind: 'owner',
       section: VALID_OWNER_SECTIONS.has(rawSection) ? rawSection : 'overview',
@@ -103,19 +100,17 @@ export function parseAppRoute(pathname: string, search: string = ''): ParsedRout
   if (segments[0] === 'school' && segments.length >= 3) {
     const rawEnv = segments[1];
     const schoolId = decodeURIComponent(segments[2]);
-    if ((rawEnv === 'live' || rawEnv === 'testing') && /^[a-zA-Z0-9_-]{1,128}$/.test(schoolId)) {
+    // Test Environment routes are permanently removed; redirect safely to System Owner console.
+    if (rawEnv === 'testing') {
+      return { kind: 'owner', section: 'overview' };
+    }
+    if (rawEnv === 'live' && /^[a-zA-Z0-9_-]{1,128}$/.test(schoolId)) {
       const rawSection = (segments[3] ?? 'overview') as SchoolNavSectionId;
-      const roleParam = params.get('role') ?? undefined;
-      const testRole =
-        rawEnv === 'testing' && roleParam && VALID_TEST_ROLES.has(roleParam)
-          ? (roleParam as ParsedRoute & { kind: 'school' } extends { testRole?: infer R } ? R : never)
-          : undefined;
       return {
         kind: 'school',
-        env: rawEnv,
+        env: 'live',
         schoolId,
         section: VALID_SCHOOL_SECTIONS.has(rawSection) ? rawSection : 'overview',
-        testRole,
       };
     }
   }
@@ -128,16 +123,11 @@ export function buildOwnerPath(section: OwnerNavSectionId): string {
 }
 
 export function buildSchoolPath(
-  env: PlatformEnvironment,
+  _env: PlatformEnvironment,
   schoolId: string,
-  section: SchoolNavSectionId,
-  testRole?: string
+  section: SchoolNavSectionId
 ): string {
-  const base = `/school/${env}/${encodeURIComponent(schoolId)}/${section}`;
-  if (env === 'testing' && testRole && testRole !== 'platform_owner' && VALID_TEST_ROLES.has(testRole)) {
-    return `${base}?role=${encodeURIComponent(testRole)}`;
-  }
-  return base;
+  return `/school/live/${encodeURIComponent(schoolId)}/${section}`;
 }
 
 export function navigateAppPath(path: string, replace = false): void {

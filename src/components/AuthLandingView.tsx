@@ -379,14 +379,14 @@ export function AuthLandingView({
               </h2>
               <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2 text-xs text-blue-50">
                 {[
-                  ['1', 'Draft', 'Subject Teachers record CA1, CA2 & Exam scores.'],
-                  ['2', 'Submitted', 'Class Masters submit completed classes.'],
-                  ['3', 'Returned for correction', 'Flagged records return cleanly for edits.'],
-                  ['4', 'Resubmitted', 'Updated scores re-enter verification queue.'],
-                  ['5', 'Verified', 'Exam Officers verify academic accuracy.'],
-                  ['6', 'Approved', 'Principals grant final official approval.'],
-                  ['7', 'Report Card Generated', 'Exam Officers generate A4 card snapshots.'],
-                  ['8', 'Published', 'Exam Officers publish & print official cards.'],
+                  ['1', 'Draft', 'Subject Teachers record CA1, CA2 & Exam whole-number scores.'],
+                  ['2', 'Submitted', 'Subject Teachers or Class Masters submit completed scores.'],
+                  ['3', 'Returned for correction', 'Exam Officers return flagged records for edits.'],
+                  ['4', 'Resubmitted', 'Subject Teachers or Class Masters resubmit updated scores.'],
+                  ['5', 'Verified', 'Exam Officers verify academic accuracy & completeness.'],
+                  ['6', 'Approved', 'Exam Officers finalize & approve verified results.'],
+                  ['7', 'Report Card Generated', 'Exam Officers generate private A4 card snapshots.'],
+                  ['8', 'Published', 'Exam Officers publish & batch-print official A4 cards.'],
                 ].map(([num, title, desc]) => (
                   <li key={num} className="flex items-start gap-2.5">
                     <span className="w-5 h-5 rounded-full bg-amber-300/20 border border-amber-300/50 text-amber-200 text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
@@ -1124,9 +1124,9 @@ export function AuthLandingView({
               </div>
               <div className="space-y-2.5">
                 <ClipboardCheck className="w-6 h-6 text-blue-950" aria-hidden="true" />
-                <h3 className="text-base font-bold text-slate-950">02. Verification &amp; Approval</h3>
+                <h3 className="text-base font-bold text-slate-950">02. Verification &amp; Finalization</h3>
                 <p className="text-sm text-slate-600 leading-relaxed">
-                  Exam Officers verify results before Principals approve them. Post-approval corrections flow from Subject Teacher to Exam Officer to Principal authorization.
+                  Exam Officers verify, finalize, and approve submitted results, and resolve post-approval corrections directly while Principals monitor school-wide progress and oversee academic settings.
                 </p>
               </div>
               <div className="space-y-2.5">
@@ -1287,7 +1287,7 @@ export function AuthLandingView({
                   By using SmartReport, participating schools agree to assign authorized personnel accurately across the five official roles: System Administrator (System Owner), Principal, Exam Officer, Class Master, and Subject Teacher.
                 </p>
                 <p>
-                  Academic integrity rules enforce separation of duties: Subject Teachers enter scores, Class Masters submit classes, Exam Officers verify results and generate/publish/print report cards, and Principals grant final academic approval and authorize post-approval corrections.
+                  Academic integrity rules enforce separation of duties: Subject Teachers enter scores, Class Masters register class students and submit completed classes, Exam Officers verify, finalize, handle corrections, and generate/publish/print official report cards, and Principals govern school setup, staff, timetables, remarks, and monitoring.
                 </p>
                 <p>
                   New school onboarding requires System Owner approval. Temporary Common Staff onboarding accounts carry restricted setup permissions and are automatically suspended once the approved Principal activates their personal account.
