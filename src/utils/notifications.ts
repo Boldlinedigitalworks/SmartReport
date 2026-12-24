@@ -5,10 +5,11 @@
  * - Sender exclusion: ordinary operational notifications NEVER appear as
  *   incoming alerts for the initiating actor (`createdByUid === member.uid` or
  *   listed in `excludedUids`).
+ * - Effective permission matching: combined-role accounts (e.g.,
+ *   "Exam Officer + Subject Teacher + Class Master") match notification targets
+ *   based on BOTH `roleTemplates` AND effective `permissions`.
  * - Exact targeting: when `targetUid` or `targetUids` is set, ONLY those
- *   exact recipients receive the notification.
- * - Role targeting: role-based notifications only reach members holding at
- *   least one of the target roles (no unintended broadcasts).
+ *   exact recipients receive the notification (deduplicated).
  * - School isolation: notification.schoolId must match member.schoolId.
  */
 
@@ -16,6 +17,7 @@ import type {
   AppNotification,
   NotificationTargetRole,
   SchoolMember,
+  SchoolPermission,
 } from '../types/smartreport';
 
 export interface TargetedNotificationInput {
@@ -34,6 +36,63 @@ export interface TargetedNotificationInput {
   actorUid: string;
   actorName: string;
   createdAt?: string;
+}
+
+const ROLE_EQUIVALENT_PERMISSIONS: Record<
+  Exclude<NotificationTargetRole, 'all'>,
+  SchoolPermission[]
+> = {
+  principal: ['manage_school_profile'],
+  exam_officer: [
+    'verify_results',
+    'publish_report_cards',
+    'generate_report_cards',
+    'handle_corrections',
+  ],
+  class_master: ['submit_class_for_approval', 'assign_subject_teachers'],
+  subject_teacher: ['enter_ca', 'enter_exam', 'submit_assessments'],
+};
+
+/**
+ * Checks whether an active school member effectively holds a target role
+ * either via `roleTemplates` or via effective `permissions`.
+ */
+export function memberMatchesTargetRole(
+  member: Pick<SchoolMember, 'roleTemplates' | 'permissions'>,
+  role: NotificationTargetRole
+): boolean {
+  if (role === 'all') return true;
+  const roleSet = new Set<string>(member.roleTemplates ?? []);
+  if (roleSet.has('school_admin')) roleSet.add('principal');
+  if (roleSet.has(role)) return true;
+  const perms = member.permissions ?? [];
+  if (perms.length === 0) return false;
+  const eqPerms = ROLE_EQUIVALENT_PERMISSIONS[role] ?? [];
+  return eqPerms.some((p) => perms.includes(p));
+}
+
+/**
+ * Resolves deduplicated active recipient UIDs in the same school matching any of
+ * the supplied effective roles, strictly excluding the initiating actor.
+ */
+export function resolveNotificationRecipientsByRoles(params: {
+  members: Array<Pick<SchoolMember, 'uid' | 'schoolId' | 'status' | 'roleTemplates' | 'permissions'>>;
+  schoolId: string;
+  targetRoles: NotificationTargetRole[];
+  actorUid: string;
+  excludedUids?: string[];
+}): string[] {
+  const excluded = new Set([params.actorUid, ...(params.excludedUids ?? [])].filter(Boolean));
+  const recipients = new Set<string>();
+  for (const m of params.members) {
+    if (!m.uid || excluded.has(m.uid)) continue;
+    if (m.status !== 'Active') continue;
+    if (m.schoolId && params.schoolId && m.schoolId !== params.schoolId) continue;
+    if (params.targetRoles.some((r) => memberMatchesTargetRole(m, r))) {
+      recipients.add(m.uid);
+    }
+  }
+  return Array.from(recipients);
 }
 
 export function buildTargetedNotification(input: TargetedNotificationInput): AppNotification {
@@ -71,7 +130,9 @@ export function buildTargetedNotification(input: TargetedNotificationInput): App
 
 export function isNotificationVisibleToMember(
   notification: AppNotification,
-  member: Pick<SchoolMember, 'uid' | 'schoolId' | 'roleTemplates'>,
+  member: Pick<SchoolMember, 'uid' | 'schoolId' | 'roleTemplates'> & {
+    permissions?: SchoolPermission[];
+  },
   options?: { allowOwnerAudit?: boolean }
 ): boolean {
   if (notification.schoolId && member.schoolId && notification.schoolId !== member.schoolId) {
@@ -108,15 +169,19 @@ export function isNotificationVisibleToMember(
     return true;
   }
 
-  // Otherwise deliver only to members holding one of the targeted roles
-  const memberRoles = new Set<string>(member.roleTemplates);
-  if (memberRoles.has('school_admin')) memberRoles.add('principal');
-  return notification.targetRoles.some((r) => memberRoles.has(r));
+  // Match by effective role templates OR effective permissions (supports combined roles cleanly)
+  const memberWithPerms = {
+    roleTemplates: member.roleTemplates ?? [],
+    permissions: member.permissions ?? [],
+  };
+  return notification.targetRoles.some((r) => memberMatchesTargetRole(memberWithPerms, r));
 }
 
 export function countUnreadNotificationsForMember(
   notifications: AppNotification[],
-  member: Pick<SchoolMember, 'uid' | 'schoolId' | 'roleTemplates'>,
+  member: Pick<SchoolMember, 'uid' | 'schoolId' | 'roleTemplates'> & {
+    permissions?: SchoolPermission[];
+  },
   options?: { allowOwnerAudit?: boolean }
 ): number {
   return notifications.filter(

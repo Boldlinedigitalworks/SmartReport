@@ -259,15 +259,19 @@ test('parseBulkStudentLines skips headers, handles serial numbers and gender', (
   assert.equal(rows[2].gender, 'Not specified');
 });
 
-test('correction workflow allows Exam Officer direct resolution and preserves legacy review compatibility', () => {
-  assert.equal(normalizeCorrectionStatus('Pending'), 'Pending Exam Officer');
+test('correction workflow enforces Exam Officer direct resolution with no Principal approval gate', () => {
+  assert.equal(normalizeCorrectionStatus('Pending'), 'Correction Requested');
+  assert.equal(normalizeCorrectionStatus('Pending Exam Officer'), 'Correction Requested');
+  assert.equal(normalizeCorrectionStatus('Awaiting Principal Approval'), 'Under Review');
+  assert.equal(canPerformCorrectionStep('Pending', 'exam_officer_review'), true);
   assert.equal(canPerformCorrectionStep('Pending', 'exam_officer_correct'), true);
   assert.equal(canPerformCorrectionStep('Pending Exam Officer', 'exam_officer_correct'), true);
   assert.equal(canPerformCorrectionStep('Pending Exam Officer', 'exam_officer_reject'), true);
   assert.equal(canPerformCorrectionStep('Pending Exam Officer', 'principal_accept'), false);
-  assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'principal_accept'), true);
-  assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'principal_reject'), true);
+  assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'principal_accept'), false);
+  assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'principal_reject'), false);
   assert.equal(canPerformCorrectionStep('Awaiting Principal Approval', 'exam_officer_correct'), true);
+  assert.equal(canPerformCorrectionStep('Correction Applied', 'exam_officer_correct'), false);
   assert.equal(canPerformCorrectionStep('Approved', 'principal_reject'), false);
   assert.equal(canPerformCorrectionStep('Rejected', 'exam_officer_correct'), false);
 });

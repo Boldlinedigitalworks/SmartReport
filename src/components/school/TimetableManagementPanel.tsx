@@ -900,7 +900,7 @@ export function TimetableManagementPanel({
             <div>
               <h3 className="text-sm font-bold text-slate-900">School Timetable Configuration</h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Configure working days, period durations, breaks, Friday differences, and applicable departments/classes.
+                Configure working days, period durations, breaks, Friday differences, and applicable sections/classes.
               </p>
             </div>
             {!configDraft ? (
@@ -1190,11 +1190,11 @@ export function TimetableManagementPanel({
             )}
           </div>
 
-          {/* Applicable Departments & Classes */}
+          {/* Applicable Sections & Classes */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-slate-200">
             <div className="space-y-1.5">
               <p className="text-xs font-semibold text-slate-800">
-                Applicable Departments (leave none selected for all)
+                Applicable Sections (leave none selected for all)
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {dataset.departments
@@ -1804,7 +1804,7 @@ export function TimetableManagementPanel({
                 onChange={(e) => setFDept(e.target.value)}
                 className="text-xs border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white"
               >
-                <option value="">All Departments</option>
+                <option value="">All Sections</option>
                 {dataset.departments.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name} ({d.code})

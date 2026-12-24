@@ -42,6 +42,7 @@ export const VALID_SCHOOL_SECTIONS: ReadonlySet<SchoolNavSectionId> = new Set([
   'class_subjects',
   'teachers',
   'students',
+  'attendance',
   'academics',
   'timetable',
   'exam_schedule',
@@ -62,6 +63,7 @@ export const VALID_SCHOOL_SECTIONS: ReadonlySet<SchoolNavSectionId> = new Set([
 
 export type ParsedRoute =
   | { kind: 'auth'; inviteToken?: string }
+  | { kind: 'verify'; verificationRef: string }
   | { kind: 'owner'; section: OwnerNavSectionId }
   | {
       kind: 'school';
@@ -73,13 +75,26 @@ export type ParsedRoute =
 export function parseAppRoute(pathname: string, search: string = ''): ParsedRoute {
   const params = new URLSearchParams(search);
   const inviteToken = params.get('invite') ?? undefined;
+  const verifyParam = params.get('verify') ?? undefined;
   const cleanPath = (pathname || '/').replace(/\/+$/, '') || '/';
+
+  if (verifyParam && /^[a-zA-Z0-9_-]{8,128}$/.test(verifyParam)) {
+    return { kind: 'verify', verificationRef: verifyParam };
+  }
 
   if (cleanPath === '/' || cleanPath === '/login' || cleanPath === '/activate') {
     return { kind: 'auth', inviteToken };
   }
 
   const segments = cleanPath.split('/').filter(Boolean);
+
+  if (segments[0] === 'verify' && segments[1]) {
+    const ref = decodeURIComponent(segments[1]);
+    if (/^[a-zA-Z0-9_-]{8,128}$/.test(ref)) {
+      return { kind: 'verify', verificationRef: ref };
+    }
+    return { kind: 'verify', verificationRef: 'invalid' };
+  }
 
   if (segments[0] === 'owner') {
     const rawSegment = segments[1] ?? 'overview';
@@ -128,6 +143,10 @@ export function buildSchoolPath(
   section: SchoolNavSectionId
 ): string {
   return `/school/live/${encodeURIComponent(schoolId)}/${section}`;
+}
+
+export function buildVerifyPath(verificationRef: string): string {
+  return `/verify/${encodeURIComponent(verificationRef)}`;
 }
 
 export function navigateAppPath(path: string, replace = false): void {

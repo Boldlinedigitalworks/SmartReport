@@ -1039,7 +1039,7 @@ export function ClassesAndSubjectsPanel({
     ? 'Classes and subjects currently assigned to your account by your Class Master.'
     : !canManage && isClassMaster
     ? 'View your assigned class, approved subjects, and active students. Assign Subject Teachers under Subjects & Subject Teachers.'
-    : 'Independently register and manage teaching classes linked to Departments and reusable Arms. Link approved subjects in Class Subject Setup.';
+    : 'Independently register and manage teaching classes linked to Sections and reusable Arms. Link approved subjects in Class Subject Setup.';
 
   return (
     <div className="space-y-6">
@@ -1054,7 +1054,7 @@ export function ClassesAndSubjectsPanel({
             onClick={() => setShowDeptArms((v) => !v)}
             className="px-3.5 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-[#0F2A44] hover:bg-slate-50"
           >
-            {showDeptArms ? 'Hide Departments & Arms' : 'Manage Departments & Arms'}
+            {showDeptArms ? 'Hide Sections & Arms' : 'Manage Sections & Arms'}
           </button>
         )}
       </div>
@@ -1156,7 +1156,7 @@ export function ClassesAndSubjectsPanel({
           <div>
             <h3 className="text-sm font-semibold text-[#0F2A44]">Register Multiple Classes</h3>
             <p className="text-xs text-slate-600 mt-0.5">
-              Uses the currently selected Department and Arm above. Enter one class per line as <code>Class Name, CODE</code> (e.g. <code>Model One, SCI-M1</code>).
+              Uses the currently selected Section and Arm above. Enter one class per line as <code>Class Name, CODE</code> (e.g. <code>Model One, SCI-M1</code>).
             </p>
           </div>
           <textarea
@@ -1205,12 +1205,12 @@ export function ClassesAndSubjectsPanel({
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
               />
               <select
-                aria-label="Filter classes by department"
+                aria-label="Filter classes by section"
                 value={clsDeptFilter}
                 onChange={(e) => setClsDeptFilter(e.target.value)}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
               >
-                <option value="all">All Departments</option>
+                <option value="all">All Sections</option>
                 {dataset.departments.map((d) => (
                   <option key={d.id} value={d.id}>{d.code} — {d.name}</option>
                 ))}
@@ -1233,7 +1233,7 @@ export function ClassesAndSubjectsPanel({
               <thead>
                 <tr className="bg-slate-50 border-b border-slate-200 text-left uppercase tracking-wide text-slate-600">
                   <th className="py-2.5 px-3 w-12 text-center">S/N</th>
-                  <th className="py-2.5 px-3">Department</th>
+                  <th className="py-2.5 px-3">Section</th>
                   <th className="py-2.5 px-3">Arm</th>
                   <th className="py-2.5 px-3">Class</th>
                   <th className="py-2.5 px-3">Abbreviation</th>
@@ -1621,7 +1621,7 @@ export function ClassesAndSubjectsPanel({
                               ))}
                           </select>
                           <select
-                            aria-label={`Department for ${cls.name}`}
+                            aria-label={`Section for ${cls.name}`}
                             value={effectiveDraft.departmentId}
                             onChange={(e) => updateCardDraft({ departmentId: e.target.value })}
                             className="px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
@@ -1773,7 +1773,7 @@ export function ClassesAndSubjectsPanel({
                   </p>
                   {cls.subjectIds.length === 0 ? (
                     <p className="text-xs text-slate-400 italic">
-                      No approved subjects configured yet. Use Departments &amp; Subjects → D. Class Subject Config.
+                      No approved subjects configured yet. Use Sections &amp; Subjects → D. Class Subject Config.
                     </p>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">

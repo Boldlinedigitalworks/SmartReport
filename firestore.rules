@@ -88,6 +88,42 @@ service cloud.firestore {
         );
     }
 
+    function isAttendanceRegisterOpen(env, schoolId, sessionId) {
+      let regPath = /databases/$(database)/documents/environments/$(env)/schools/$(schoolId)/attendance_registers/$(sessionId);
+      return !exists(regPath) || get(regPath).data.status != 'Closed';
+    }
+
+    function isValidOwnerProfile(d) {
+      return d.displayName is string && d.displayName.size() <= 120
+        && d.title is string && d.title.size() <= 140
+        && (!('bio' in d) || (d.bio is string && d.bio.size() <= 1500))
+        && (!('founderMessage' in d) || (d.founderMessage is string && d.founderMessage.size() <= 2000))
+        && (!('vision' in d) || (d.vision is string && d.vision.size() <= 1000))
+        && (!('mission' in d) || (d.mission is string && d.mission.size() <= 1000))
+        && (!('email' in d) || (d.email is string && d.email.size() <= 160))
+        && (!('phone' in d) || (d.phone is string && d.phone.size() <= 40))
+        && (!('location' in d) || (d.location is string && d.location.size() <= 160))
+        && (!('photoDataUrl' in d) || (d.photoDataUrl is string && d.photoDataUrl.size() <= 700000))
+        && (!('showSection' in d) || d.showSection is bool)
+        && (!('showPhoto' in d) || d.showPhoto is bool)
+        && (!('showBio' in d) || d.showBio is bool)
+        && (!('showFounderMessage' in d) || d.showFounderMessage is bool)
+        && (!('showVisionMission' in d) || d.showVisionMission is bool)
+        && (!('showContact' in d) || d.showContact is bool);
+    }
+
+    function isValidReportVerificationDoc(d, ref) {
+      return d.ref == ref
+        && d.schoolId is string && d.schoolId.size() > 0 && d.schoolId.size() <= 128
+        && d.status in ['Valid', 'Superseded', 'Revoked']
+        && d.keys().hasOnly([
+          'ref', 'schoolId', 'schoolName', 'schoolCode', 'studentName',
+          'maskedStudentId', 'className', 'sessionName', 'termName',
+          'revisionNumber', 'status', 'publishedAt', 'supersededAt',
+          'revokedAt', 'updatedAt'
+        ]);
+    }
+
     function isEligibleSubjectTeacherMember(env, schoolId, teacherUid) {
       return exists(memberPath(env, schoolId, teacherUid))
         && get(memberPath(env, schoolId, teacherUid)).data.status == 'Active'
@@ -306,6 +342,28 @@ service cloud.firestore {
     match /platform/settings {
       allow get: if true;
       allow create, update: if isPlatformOwner() && isValidPlatformSettings(incoming());
+      allow delete: if false;
+    }
+
+    // Publicly readable System Owner profile card (controlled by owner visibility toggles)
+    match /platform/owner_profile {
+      allow get: if true;
+      allow create, update: if isPlatformOwner() && isValidOwnerProfile(incoming());
+      allow delete: if false;
+    }
+
+    // Minimal public QR report card verification index (STRICTLY NO scores/grades/averages; get-only)
+    match /report_verifications/{ref} {
+      allow get: if ref.size() >= 12 && ref.size() <= 128;
+      allow list: if false;
+      allow create, update: if ref.size() >= 12 && ref.size() <= 128
+        && isValidReportVerificationDoc(incoming(), ref)
+        && (
+          isPlatformOwner()
+          || hasSchoolPermission('live', incoming().schoolId, 'publish_report_cards')
+          || hasSchoolPermission('live', incoming().schoolId, 'handle_corrections')
+          || hasSchoolPermission('live', incoming().schoolId, 'generate_report_cards')
+        );
       allow delete: if false;
     }
 
@@ -775,7 +833,7 @@ service cloud.firestore {
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(assessmentId);
       }
 
-      // Report Card Snapshots — Exam Officer generates, previews during generation, and publishes.
+      // Report Card Snapshots — Exam Officer generates, previews during generation, publishes, and versions on correction.
       // STRICT PRIVACY: Unpublished report cards are NEVER readable by Subject Teachers, Class Masters, or Principal.
       match /report_cards/{reportCardId} {
         allow get, list: if isValidEnv(env) && (
@@ -786,17 +844,38 @@ service cloud.firestore {
           || (isSchoolMember(env, schoolId) && resource.data.status == 'Published')
         );
         allow create: if isValidEnv(env) && isValidId(reportCardId) && isValidScopedDoc(incoming(), schoolId)
-          && (hasSchoolPermission(env, schoolId, 'generate_report_cards') || (env == 'testing' && isPlatformOwner()))
+          && (
+            hasSchoolPermission(env, schoolId, 'generate_report_cards')
+            || hasSchoolPermission(env, schoolId, 'handle_corrections')
+            || (env == 'testing' && isPlatformOwner())
+          )
           && (!isModuleUnderMaintenance('report_card_generation') || isPlatformOwner());
         allow update: if isValidEnv(env) && isValidId(reportCardId) && isValidScopedDoc(incoming(), schoolId)
-          && existing().status != 'Published'
-          && (hasSchoolPermission(env, schoolId, 'publish_report_cards') || (env == 'testing' && isPlatformOwner()))
-          && (!isModuleUnderMaintenance('report_card_publication') || isPlatformOwner())
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'publishedAt', 'publishedByUid', 'publishedByName']);
+          && (
+            (
+              existing().status != 'Published'
+              && (hasSchoolPermission(env, schoolId, 'publish_report_cards') || (env == 'testing' && isPlatformOwner()))
+              && (!isModuleUnderMaintenance('report_card_publication') || isPlatformOwner())
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'publishedAt', 'publishedByUid', 'publishedByName', 'verificationRef', 'isLatest'
+              ])
+            )
+            || (
+              existing().status == 'Published'
+              && (
+                hasSchoolPermission(env, schoolId, 'handle_corrections')
+                || hasSchoolPermission(env, schoolId, 'publish_report_cards')
+                || (env == 'testing' && isPlatformOwner())
+              )
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'isLatest', 'supersededById', 'supersededAt', 'isRepublished', 'revokedAt', 'revocationReason'
+              ])
+            )
+          );
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(reportCardId);
       }
 
-      // Controlled Post-Approval Corrections (Exam Officer resolves directly without Principal gate)
+      // Controlled Granular Corrections (Exam Officer reviews, applies, or rejects directly without Principal gate)
       match /corrections/{correctionId} {
         allow get: if isValidEnv(env) && isValidId(correctionId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
@@ -809,16 +888,65 @@ service cloud.firestore {
               (hasSchoolPermission(env, schoolId, 'handle_corrections')
                 || hasSchoolPermission(env, schoolId, 'authorize_corrections')
                 || hasSchoolPermission(env, schoolId, 'print_download_report_cards'))
-              && existing().status in ['Pending', 'Pending Exam Officer', 'Awaiting Principal Approval']
-              && incoming().status in ['Awaiting Principal Approval', 'Approved', 'Rejected']
+              && existing().status in [
+                'Pending', 'Pending Exam Officer', 'Correction Requested', 'Under Review',
+                'Correction Approved', 'Awaiting Principal Approval'
+              ]
+              && incoming().status in [
+                'Under Review', 'Correction Approved', 'Correction Applied', 'Correction Rejected',
+                'Awaiting Principal Approval', 'Approved', 'Rejected'
+              ]
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'proposedValue', 'teacherRequestedValue',
                 'correctedByUid', 'correctedByName', 'correctedAt', 'examOfficerNote',
+                'reviewedByUid', 'reviewedByName', 'reviewedAt',
+                'appliedByUid', 'appliedByName', 'appliedAt',
+                'previousSnapshotId', 'republishedSnapshotId',
                 'authorizedByUid', 'authorizedByName', 'authorizedAt', 'decisionNote'
               ])
             )
           );
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(correctionId);
+      }
+
+      // Attendance Registers — Principal closes per academic session. ONCE CLOSED, PERMANENTLY LOCKED (even for Principal & System Owner).
+      match /attendance_registers/{sessionId} {
+        allow get, list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(sessionId) && isValidScopedDoc(incoming(), schoolId)
+          && incoming().sessionId == sessionId
+          && incoming().status in ['Open', 'Closed']
+          && hasSchoolPermission(env, schoolId, 'manage_school_profile');
+        allow update: if isValidEnv(env) && isValidId(sessionId) && isValidScopedDoc(incoming(), schoolId)
+          && existing().status != 'Closed'
+          && incoming().sessionId == existing().sessionId
+          && incoming().status in ['Open', 'Closed']
+          && hasSchoolPermission(env, schoolId, 'manage_school_profile');
+        allow delete: if false;
+      }
+
+      // Daily Attendance Records — Present / Absent / Excused ONLY. Permanently locked once session register is Closed.
+      match /attendance_records/{recordId} {
+        allow get, list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(recordId) && isValidScopedDoc(incoming(), schoolId)
+          && incoming().status in ['Present', 'Absent', 'Excused']
+          && incoming().sessionId is string && incoming().classId is string
+          && isAttendanceRegisterOpen(env, schoolId, incoming().sessionId)
+          && (
+            hasSchoolPermission(env, schoolId, 'manage_school_profile')
+            || isClassMasterForClass(env, schoolId, incoming().classId)
+          );
+        allow update: if isValidEnv(env) && isValidId(recordId) && isValidScopedDoc(incoming(), schoolId)
+          && existing().schoolId == incoming().schoolId
+          && existing().sessionId == incoming().sessionId
+          && existing().classId == incoming().classId
+          && existing().studentId == incoming().studentId
+          && incoming().status in ['Present', 'Absent', 'Excused']
+          && isAttendanceRegisterOpen(env, schoolId, existing().sessionId)
+          && (
+            hasSchoolPermission(env, schoolId, 'manage_school_profile')
+            || isClassMasterForClass(env, schoolId, existing().classId)
+          );
+        allow delete: if false;
       }
 
       // Principal Signature Versions

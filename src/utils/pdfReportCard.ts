@@ -1,7 +1,12 @@
 import { jsPDF } from 'jspdf';
+import QRCode from 'qrcode';
 import type { ReportCardSnapshot, Subject } from '../types/smartreport';
 import { formatApprovalStatusDisplay, sortReportCardLines } from './academicEngine';
 import { formatReportCardUpper } from './formatting';
+import {
+  buildReportVerificationUrl,
+  formatSessionHeaderLabel,
+} from './reportVerification';
 
 const NAVY_R = 15;
 const NAVY_G = 42;
@@ -60,11 +65,7 @@ function drawLogoBox(
   size: number
 ): void {
   if (card.schoolLogoDataUrl && card.schoolLogoDataUrl.startsWith('data:image/')) {
-    pdf.setFillColor(255, 255, 255);
-    pdf.setDrawColor(203, 213, 225);
-    pdf.setLineWidth(0.25);
-    pdf.rect(x, y, size, size, 'FD');
-    drawAspectFitImage(pdf, card.schoolLogoDataUrl, x + 1, y + 1, size - 2, size - 2, false);
+    drawAspectFitImage(pdf, card.schoolLogoDataUrl, x, y, size, size, false);
   } else {
     pdf.setFillColor(NAVY_R, NAVY_G, NAVY_B);
     pdf.rect(x, y, size, size, 'F');
@@ -109,7 +110,8 @@ function drawSubjectTableHeader(
 function drawReportCardPage(
   pdf: jsPDF,
   card: ReportCardSnapshot,
-  subjectsCatalog?: Subject[]
+  subjectsCatalog?: Subject[],
+  qrDataUrl?: string
 ): void {
   const pageWidth = pdf.internal.pageSize.getWidth(); // 210mm
   const pageHeight = pdf.internal.pageSize.getHeight(); // 297mm
@@ -139,16 +141,16 @@ function drawReportCardPage(
 
   pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
   pdf.setFont('helvetica', 'bold');
-  let schoolFontSize = 16;
+  let schoolFontSize = 18;
   pdf.setFontSize(schoolFontSize);
   let titleLines = pdf.splitTextToSize(formatReportCardUpper(card.schoolName), textAreaW) as string[];
   if (titleLines.length > 2) {
-    schoolFontSize = 13;
+    schoolFontSize = 14.5;
     pdf.setFontSize(schoolFontSize);
     titleLines = pdf.splitTextToSize(formatReportCardUpper(card.schoolName), textAreaW) as string[];
   }
-  const lineStep = schoolFontSize >= 15 ? 5.8 : 4.9;
-  let titleY = titleLines.length > 1 ? y + 7.5 : y + 10.5;
+  const lineStep = schoolFontSize >= 17 ? 6.2 : 5.2;
+  let titleY = titleLines.length > 1 ? y + 7.2 : y + 10.6;
   titleLines.slice(0, 2).forEach((ln) => {
     pdf.text(ln, textCenterX, titleY, { align: 'center' });
     titleY += lineStep;
@@ -167,7 +169,7 @@ function drawReportCardPage(
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(7.8);
   pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
-  pdf.text(`${formatReportCardUpper(card.sessionName)} ACADEMIC SESSION`, textCenterX, y + 23.8, {
+  pdf.text(formatSessionHeaderLabel(card.sessionName), textCenterX, y + 23.8, {
     align: 'center',
     maxWidth: textAreaW,
   });
@@ -252,7 +254,7 @@ function drawReportCardPage(
   const measureRows = (fontSize: number, lh: number, minH: number) => {
     pdf.setFontSize(fontSize);
     return orderedSubjects.map((line) => {
-      const subjLabel = `${formatReportCardUpper(line.subjectCode)} | ${formatReportCardUpper(line.subjectName)}`;
+      const subjLabel = formatReportCardUpper(line.subjectName);
       const remarkLabel = formatReportCardUpper(line.gradeRemark ?? line.gradeDescription);
       const subjLines = pdf.splitTextToSize(subjLabel, colWidths[1] - 3.6) as string[];
       const remarkLines = pdf.splitTextToSize(remarkLabel, colWidths[6] - 3.6) as string[];
@@ -484,6 +486,26 @@ function drawReportCardPage(
     align: 'right',
   });
 
+  // Bottom-Left QR Verification Area (published cards only)
+  if (card.status === 'Published' && card.verificationRef && qrDataUrl) {
+    const qrSize = 18;
+    const qrY = pageHeight - outer - 21;
+    try {
+      pdf.addImage(qrDataUrl, 'PNG', margin, qrY, qrSize, qrSize);
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(6.2);
+      pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+      pdf.text('VERIFY REPORT', margin + qrSize + 2.5, qrY + 5);
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(5.6);
+      pdf.setTextColor(71, 85, 105);
+      pdf.text('Scan QR to verify published copy', margin + qrSize + 2.5, qrY + 8.6);
+      pdf.text(`Ref: ${card.verificationRef.slice(0, 10)}`, margin + qrSize + 2.5, qrY + 12.2);
+    } catch {
+      // Skip QR gracefully if image encoding fails
+    }
+  }
+
   // Bottom Principal's Sign Area (aspect-ratio preserved)
   const principalDisplay =
     card.signaturePrincipalName || card.approvedByName || 'School Principal';
@@ -514,31 +536,46 @@ function sanitizePdfFilename(raw: string): string {
     .replace(/^_+|_+$/g, '');
 }
 
-export function downloadReportCardPdf(
+async function generateQrForCard(card: ReportCardSnapshot): Promise<string | undefined> {
+  if (card.status !== 'Published' || !card.verificationRef) return undefined;
+  try {
+    return await QRCode.toDataURL(buildReportVerificationUrl(card.verificationRef), {
+      width: 180,
+      margin: 1,
+      errorCorrectionLevel: 'M',
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export async function downloadReportCardPdf(
   card: ReportCardSnapshot,
   subjectsCatalog?: Subject[]
-): void {
+): Promise<void> {
+  const qrDataUrl = await generateQrForCard(card);
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  drawReportCardPage(pdf, card, subjectsCatalog);
+  drawReportCardPage(pdf, card, subjectsCatalog, qrDataUrl);
   const safeStudent = sanitizePdfFilename(card.studentName);
   pdf.save(`${safeStudent}_Report_Card.pdf`);
 }
 
-export function downloadBatchReportCardsPdf(
+export async function downloadBatchReportCardsPdf(
   cards: ReportCardSnapshot[],
   filenameLabel: string,
   subjectsCatalog?: Subject[]
-): void {
+): Promise<void> {
   if (!cards.length) return;
   if (cards.length === 1) {
-    downloadReportCardPdf(cards[0], subjectsCatalog);
+    await downloadReportCardPdf(cards[0], subjectsCatalog);
     return;
   }
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  cards.forEach((card, idx) => {
+  for (let idx = 0; idx < cards.length; idx++) {
     if (idx > 0) pdf.addPage();
-    drawReportCardPage(pdf, card, subjectsCatalog);
-  });
+    const qrDataUrl = await generateQrForCard(cards[idx]);
+    drawReportCardPage(pdf, cards[idx], subjectsCatalog, qrDataUrl);
+  }
   const safeLabel = sanitizePdfFilename(filenameLabel);
   pdf.save(`${safeLabel}_Report_Cards.pdf`);
 }

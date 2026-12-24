@@ -30,6 +30,7 @@ import {
   fetchPlatformAuditLogs,
   fetchPlatformReleases,
   fetchPlatformSettings,
+  fetchSystemOwnerProfile,
   getUserSchoolLink,
   listRegistrationRequests,
   listSchoolsInEnv,
@@ -43,6 +44,7 @@ import {
   redeemStaffInvitation,
   savePlatformRelease,
   savePlatformSettings,
+  saveSystemOwnerProfile,
   submitSchoolRegistrationRequest,
   subscribeToSchoolDataset,
   updateRegistrationRequest,
@@ -64,7 +66,7 @@ import {
 } from './utils/pwaIcons';
 import { SetPasswordGate } from './components/SetPasswordGate';
 import { ActionNotice } from './components/ActionNotice';
-import { isEmailAlreadyInUseError } from './utils/activationRecovery';
+import { buildInviteAuthEmail, isEmailAlreadyInUseError } from './utils/activationRecovery';
 import {
   canStartManualRefresh,
   resolveSchoolReadScopes,
@@ -85,6 +87,7 @@ import type {
   SchoolRegistrationRequest,
   SoftwareRelease,
   StaffInvitationPublicRecord,
+  SystemOwnerProfile,
 } from './types/smartreport';
 import {
   buildDefaultPlatformSettings,
@@ -109,6 +112,8 @@ import { AuthLandingView } from './components/AuthLandingView';
 import { PlatformOwnerView } from './components/PlatformOwnerView';
 import { SchoolWorkspace } from './components/SchoolWorkspace';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { ReportVerificationView } from './components/ReportVerificationView';
+import { DEFAULT_OWNER_PROFILE } from './components/owner/OwnerProfilePanel';
 
 function SmartReportApp() {
   const [authReady, setAuthReady] = useState(false);
@@ -120,6 +125,13 @@ function SmartReportApp() {
   const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(
     () => buildDefaultPlatformSettings('System Default')
   );
+  const [ownerProfile, setOwnerProfile] = useState<SystemOwnerProfile>(
+    () => DEFAULT_OWNER_PROFILE
+  );
+  const [verifyRef, setVerifyRef] = useState<string>(() => {
+    const parsed = parseAppRoute(window.location.pathname, window.location.search);
+    return parsed.kind === 'verify' ? parsed.verificationRef : '';
+  });
   const [releases, setReleases] = useState<SoftwareRelease[]>(() =>
     buildDefaultReleases()
   );
@@ -189,6 +201,31 @@ function SmartReportApp() {
     platformSettings.systemLogoVersion,
     platformSettings.systemLogoBgColor,
   ]);
+
+  // Load public System Owner profile (safe public read, falls back to defaults)
+  useEffect(() => {
+    let cancelled = false;
+    void fetchSystemOwnerProfile().then((prof) => {
+      if (!cancelled && prof) {
+        setOwnerProfile({ ...DEFAULT_OWNER_PROFILE, ...prof });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSaveOwnerPublicProfile = useCallback(
+    async (next: SystemOwnerProfile) => {
+      await saveSystemOwnerProfile(next);
+      setOwnerProfile(next);
+      setWorkspaceNotice({
+        message: 'Public System Owner profile saved.',
+        kind: 'success',
+      });
+    },
+    []
+  );
 
   const refreshOwnerSummary = useCallback(async () => {
     setDataSummaryLoading(true);
@@ -705,15 +742,13 @@ function SmartReportApp() {
     if (platformSettings.maintenanceModules.staff_activation?.underMaintenance) {
       return 'Staff account activation is currently under maintenance. Please try again later.';
     }
-    const cleanSchoolCode = record.schoolCode
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '');
-    const cleanStaffId = record.staffId
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '');
-    const authEmail =
-      optionalEmail.trim().toLowerCase() ||
-      `${cleanStaffId}.${cleanSchoolCode}@staff.smartreport.local`;
+    const hasProvidedEmail = Boolean(optionalEmail.trim());
+    const authEmail = buildInviteAuthEmail({
+      optionalEmail,
+      schoolCode: record.schoolCode,
+      staffId: record.staffId,
+      tokenHash: record.tokenHash,
+    });
 
     activatingInviteRef.current = true;
     setAuthError('');
@@ -734,7 +769,7 @@ function SmartReportApp() {
           throw authErr;
         }
         // Safe recovery for an interrupted prior activation: prove ownership via
-        // the exact same email + password before resuming any school linkage.
+        // the exact same identity + password before resuming any school linkage.
         try {
           const existingCred = await signInWithEmailAndPassword(
             auth,
@@ -744,7 +779,9 @@ function SmartReportApp() {
           user = existingCred.user;
         } catch (signInErr) {
           logSafeDiagnostic('invite_recovery_signin', signInErr);
-          return 'An account is already registered with this email address. Enter the same password you created earlier to complete activation, or contact your school Principal for help.';
+          return hasProvidedEmail
+            ? 'An account is already registered with this email address. Enter the same password you created earlier to complete activation, or contact your school Principal for help.'
+            : 'Activation for this code was already started earlier. Enter the same password you created before to finish, or ask your school Principal for a fresh activation code.';
         }
       }
 
@@ -1308,6 +1345,19 @@ function SmartReportApp() {
     }
   };
 
+  // Public Report Card QR Verification Route (no login required, never leaks scores)
+  if (verifyRef) {
+    return (
+      <ReportVerificationView
+        verificationRef={verifyRef}
+        onBackHome={() => {
+          setVerifyRef('');
+          navigateAppPath('/', true);
+        }}
+      />
+    );
+  }
+
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 text-sm text-slate-600">
@@ -1340,6 +1390,8 @@ function SmartReportApp() {
         ownerName={firebaseUser?.displayName ?? 'System Owner'}
         ownerEmail={firebaseUser?.email ?? PLATFORM_OWNER_EMAIL}
         settings={platformSettings}
+        ownerProfile={ownerProfile}
+        onSaveOwnerPublicProfile={handleSaveOwnerPublicProfile}
         releases={releases}
         activeSection={ownerSection}
         onNavigateSection={(sec) => {
@@ -1745,6 +1797,7 @@ function SmartReportApp() {
   return (
     <AuthLandingView
       platformSettings={platformSettings}
+      ownerProfile={ownerProfile}
       inviteTokenFromUrl={inviteTokenFromUrl}
       authError={authError}
       authLoading={authLoading}

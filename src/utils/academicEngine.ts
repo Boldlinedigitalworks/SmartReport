@@ -596,6 +596,11 @@ export function parseBulkStudentLines(rawText: string): ParsedBulkStudentRow[] {
 }
 
 export type CorrectionWorkflowStatus =
+  | 'Correction Requested'
+  | 'Under Review'
+  | 'Correction Approved'
+  | 'Correction Rejected'
+  | 'Correction Applied'
   | 'Pending'
   | 'Pending Exam Officer'
   | 'Awaiting Principal Approval'
@@ -603,13 +608,26 @@ export type CorrectionWorkflowStatus =
   | 'Rejected';
 
 /**
- * Normalizes legacy 'Pending' status to 'Pending Exam Officer' so existing records
- * seamlessly follow the 3-step Teacher -> Exam Officer -> Principal workflow.
+ * Normalizes legacy correction statuses to the approved granular Exam Officer workflow.
  */
 export function normalizeCorrectionStatus(
   status: CorrectionWorkflowStatus
-): Exclude<CorrectionWorkflowStatus, 'Pending'> {
-  return status === 'Pending' ? 'Pending Exam Officer' : status;
+):
+  | 'Correction Requested'
+  | 'Under Review'
+  | 'Correction Approved'
+  | 'Correction Rejected'
+  | 'Correction Applied'
+  | 'Pending Exam Officer'
+  | 'Awaiting Principal Approval'
+  | 'Approved'
+  | 'Rejected' {
+  if (status === 'Pending') return 'Correction Requested';
+  if (status === 'Pending Exam Officer') return 'Correction Requested';
+  if (status === 'Awaiting Principal Approval') return 'Under Review';
+  if (status === 'Approved') return 'Correction Applied';
+  if (status === 'Rejected') return 'Correction Rejected';
+  return status;
 }
 
 /**
@@ -639,19 +657,28 @@ export function findDuplicateStudentsInClass(
 }
 
 /**
- * Enforces the correction workflow:
- * - Exam Officer reviews 'Pending Exam Officer' requests and may apply/approve directly or reject
- *   (or accept legacy 'Awaiting Principal Approval' records).
+ * Enforces the approved granular Exam Officer correction workflow:
+ * - Subject Teacher / Class Master creates 'Correction Requested'
+ * - Exam Officer reviews ('Under Review'), approves & applies ('Correction Applied'), or rejects ('Correction Rejected')
+ * - Principal monitors read-only (no approval gate for routine corrections).
  */
 export function canPerformCorrectionStep(
   status: CorrectionWorkflowStatus,
-  step: 'exam_officer_correct' | 'exam_officer_reject' | 'principal_accept' | 'principal_reject'
+  step: 'exam_officer_correct' | 'exam_officer_reject' | 'exam_officer_review' | 'principal_accept' | 'principal_reject'
 ): boolean {
   const normalized = normalizeCorrectionStatus(status);
-  if (step === 'exam_officer_correct' || step === 'exam_officer_reject') {
-    return normalized === 'Pending Exam Officer' || normalized === 'Awaiting Principal Approval';
+  if (step === 'exam_officer_review') {
+    return normalized === 'Correction Requested';
   }
-  return normalized === 'Awaiting Principal Approval';
+  if (step === 'exam_officer_correct' || step === 'exam_officer_reject') {
+    return (
+      normalized === 'Correction Requested' ||
+      normalized === 'Under Review' ||
+      normalized === 'Correction Approved'
+    );
+  }
+  // Routine corrections no longer require Principal acceptance.
+  return false;
 }
 
 /**

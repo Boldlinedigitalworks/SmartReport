@@ -11,7 +11,7 @@ export type SelectableSchoolRole = Exclude<RoleTemplate, 'platform_owner' | 'sch
 export const ALL_PERMISSIONS: { key: SchoolPermission; label: string; group: string }[] = [
   { key: 'manage_school_profile', label: 'Edit school profile, arms & branding', group: 'Administration' },
   { key: 'manage_sessions_terms', label: 'Manage academic sessions & terms', group: 'Administration' },
-  { key: 'manage_departments', label: 'Manage departments (e.g. SCI, ART, COM)', group: 'Administration' },
+  { key: 'manage_departments', label: 'Manage sections (e.g. SCI, ART, COM)', group: 'Administration' },
   { key: 'manage_classes_subjects', label: 'Manage classes, subjects & assignments', group: 'Administration' },
   { key: 'assign_subject_teachers', label: 'Assign Subject Teachers to approved subjects in own class', group: 'Workflow' },
   { key: 'manage_students', label: 'Add, import, edit & transfer students', group: 'Administration' },
@@ -25,13 +25,13 @@ export const ALL_PERMISSIONS: { key: SchoolPermission; label: string; group: str
   { key: 'review_class_results', label: 'Review class completeness & remarks', group: 'Workflow' },
   { key: 'submit_class_for_approval', label: 'Submit completed class for verification', group: 'Workflow' },
   { key: 'verify_results', label: 'Verify submitted class results (Exam Officer)', group: 'Workflow' },
-  { key: 'approve_results', label: 'Approve verified class results (Principal)', group: 'Workflow' },
+  { key: 'approve_results', label: 'Finalize verified class results (Exam Officer)', group: 'Workflow' },
   { key: 'return_results', label: 'Return results for correction', group: 'Workflow' },
-  { key: 'generate_report_cards', label: 'Generate approved report cards (Exam Officer)', group: 'Report Cards' },
+  { key: 'generate_report_cards', label: 'Generate report cards (Exam Officer)', group: 'Report Cards' },
   { key: 'publish_report_cards', label: 'Publish generated report cards (Exam Officer)', group: 'Report Cards' },
   { key: 'print_download_report_cards', label: 'Print & download report cards (single & bulk)', group: 'Report Cards' },
-  { key: 'handle_corrections', label: 'Review & correct score requests (Exam Officer)', group: 'Workflow' },
-  { key: 'authorize_corrections', label: 'Accept or reject Exam Officer corrections (Principal)', group: 'Workflow' },
+  { key: 'handle_corrections', label: 'Review, approve & apply score corrections (Exam Officer)', group: 'Workflow' },
+  { key: 'authorize_corrections', label: 'Finalize score corrections (Exam Officer)', group: 'Workflow' },
   { key: 'manage_exam_schedule', label: 'Manage examination schedule', group: 'Workflow' },
   { key: 'manage_timetable', label: 'Configure, generate, approve & publish timetables (Principal)', group: 'Administration' },
   { key: 'view_reports_analytics', label: 'View reports & analytics', group: 'Oversight' },
@@ -123,17 +123,17 @@ export const OFFICIAL_FIVE_ROLES: { key: Exclude<RoleTemplate, 'school_admin'>; 
   {
     key: 'principal',
     title: 'Principal',
-    summary: 'Manages school configuration, staff, school-wide students, departments, subjects, timetables, CA/Exam settings, and monitors examination progress read-only.',
+    summary: 'Manages school configuration, staff, school-wide students, sections, subjects, timetables, attendance registers, CA/Exam settings, and monitors examination progress read-only.',
   },
   {
     key: 'exam_officer',
     title: 'Exam Officer',
-    summary: 'Manages examination schedules, monitors submissions, verifies & finalizes results, resolves corrections, and generates, previews, & publishes report cards independently.',
+    summary: 'Manages examination schedules, monitors submissions, verifies & finalizes results, resolves corrections, and generates, previews, & publishes report cards.',
   },
   {
     key: 'class_master',
     title: 'Class Master',
-    summary: 'Registers students and assigns eligible Subject Teachers within assigned classes, monitors class completeness, and tracks student academic history.',
+    summary: 'Registers students, takes daily attendance, assigns eligible Subject Teachers within assigned classes, monitors class completeness, and tracks student academic history.',
   },
   {
     key: 'subject_teacher',
@@ -148,19 +148,19 @@ export const ROLE_DASHBOARD_META: Record<
 > = {
   school_admin: {
     title: 'Principal Dashboard',
-    subtitle: 'School configuration, staff & student governance, departments, classes, timetables, and read-only examination monitoring.',
+    subtitle: 'School configuration, staff & student governance, sections, classes, timetables, attendance registers, and read-only examination monitoring.',
   },
   principal: {
     title: 'Principal Dashboard',
-    subtitle: 'School configuration, staff & student governance, departments, classes, timetables, and read-only examination monitoring.',
+    subtitle: 'School configuration, staff & student governance, sections, classes, timetables, attendance registers, and read-only examination monitoring.',
   },
   exam_officer: {
     title: 'Exam Officer Dashboard',
-    subtitle: 'Independent result verification, finalization, examination schedules, score corrections, and report card generation & publication.',
+    subtitle: 'Result verification, finalization, examination schedules, score corrections, and report card generation & publication.',
   },
   class_master: {
     title: 'Class Master Dashboard',
-    subtitle: 'Register students in assigned classes, supervise class result completeness, and monitor submissions.',
+    subtitle: 'Take daily attendance, register students in assigned classes, supervise class result completeness, and monitor submissions.',
   },
   subject_teacher: {
     title: 'Subject Teacher Dashboard',
@@ -207,7 +207,7 @@ export const MAINTENANCE_MODULES: { key: MaintenanceModuleKey; label: string; de
   {
     key: 'result_verification',
     label: 'Result Verification',
-    description: 'Exam Officer verification of submitted class results prior to Principal approval.',
+    description: 'Exam Officer verification of submitted class results.',
   },
   {
     key: 'report_card_generation',
@@ -231,6 +231,7 @@ export type SchoolNavSectionId =
   | 'class_subjects'
   | 'teachers'
   | 'students'
+  | 'attendance'
   | 'academics'
   | 'timetable'
   | 'exam_schedule'
@@ -293,6 +294,7 @@ export function buildRoleOrderedMenu(
     push('class_subjects', 'Class Subject Setup');
     push('teachers', 'Staffs');
     push('students', 'Students');
+    push('attendance', 'Attendance');
     push('academics', 'CA & EXAM Settings');
     push('timetable', 'Timetable Management');
     push('exam_schedule', 'Examination Schedule');
@@ -318,6 +320,7 @@ export function buildRoleOrderedMenu(
     push('classes', hasClassMaster ? 'My Assigned Class' : 'Classes & Subjects');
     push('students', 'Students');
     if (hasClassMaster) {
+      push('attendance', 'Attendance');
       push('departments', 'Subjects & Subject Teachers');
     }
     push('timetable', 'School Timetables');
@@ -346,6 +349,7 @@ export function buildRoleOrderedMenu(
   if (hasClassMaster) {
     push('classes', 'My Assigned Class');
     push('students', 'Students');
+    push('attendance', 'Attendance');
     push('departments', 'Subjects & Subject Teachers');
     push('timetable', hasSubjectTeacher ? 'Class & My Timetable' : 'Class Timetable');
     push('monitoring', 'CA & Exam Monitoring');

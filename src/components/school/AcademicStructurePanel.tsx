@@ -195,7 +195,7 @@ export function AcademicStructurePanel(props: {
     const name = deptName.trim();
     const dup = isDuplicateDepartment(props.dataset.departments, name, code);
     if (dup.duplicate) {
-      setError(dup.message ?? 'Duplicate department.');
+      setError(dup.message ?? 'Duplicate section.');
       return;
     }
     const now = new Date().toISOString();
@@ -212,7 +212,7 @@ export function AcademicStructurePanel(props: {
     setDeptCode('');
     setDeptName('');
     setDeptDesc('');
-    flash(`Created department "${code} — ${name}".`);
+    flash(`Created section "${code} — ${name}".`);
   };
 
   const handleSaveDeptEdit = async (dept: Department) => {
@@ -221,7 +221,7 @@ export function AcademicStructurePanel(props: {
     const name = editDeptName.trim();
     const dup = isDuplicateDepartment(props.dataset.departments, name, code, dept.id);
     if (dup.duplicate) {
-      setError(dup.message ?? 'Duplicate department.');
+      setError(dup.message ?? 'Duplicate section.');
       return;
     }
     await props.onSaveDepartment(
@@ -229,7 +229,7 @@ export function AcademicStructurePanel(props: {
       dept
     );
     setEditingDeptId(null);
-    flash(`Updated department "${code} — ${name}".`);
+    flash(`Updated section "${code} — ${name}".`);
   };
 
   const handleToggleDeptActive = async (dept: Department) => {
@@ -250,7 +250,7 @@ export function AcademicStructurePanel(props: {
       return;
     }
     await props.onDeleteDepartment(dept);
-    flash(`Deleted unused department "${dept.name}".`);
+    flash(`Deleted unused section "${dept.name}".`);
   };
 
   // --- Handlers: B. Arms / Levels ---
@@ -276,7 +276,7 @@ export function AcademicStructurePanel(props: {
     });
     setArmName('');
     setArmCode('');
-    flash(`Created reusable arm/level "${name}" (${code}). You can now use it across all departments.`);
+    flash(`Created reusable arm/level "${name}" (${code}). You can now use it across all sections.`);
   };
 
   const handleSaveArmEdit = async (arm: AcademicArm) => {
@@ -446,7 +446,7 @@ export function AcademicStructurePanel(props: {
     setError('');
     if (selectedSubjectIds.length === 0) return;
     if (!bulkIsShared && bulkDeptIds.length === 0) {
-      setError('Select at least one department or choose "Shared (All Departments)".');
+      setError('Select at least one section or choose "Shared (All Sections)".');
       return;
     }
     const targetSubjects = props.dataset.subjects.filter((s) => selectedSubjectIds.includes(s.id));
@@ -461,7 +461,7 @@ export function AcademicStructurePanel(props: {
     setSelectedSubjectIds([]);
     setBulkDeptIds([]);
     setBulkIsShared(false);
-    flash(`Updated department category for ${updated.length} subject(s).`);
+    flash(`Updated section category for ${updated.length} subject(s).`);
   };
 
   // --- Handlers: D. Class Subject Configuration ---
@@ -488,7 +488,7 @@ export function AcademicStructurePanel(props: {
   };
 
   const allTabs: { id: StructureTab; label: string; icon: React.ReactNode }[] = [
-    { id: 'departments', label: 'Departments / Sections', icon: <Layers className="w-4 h-4" /> },
+    { id: 'departments', label: 'Sections', icon: <Layers className="w-4 h-4" /> },
     { id: 'arms', label: 'Arms / Levels', icon: <Sliders className="w-4 h-4" /> },
     { id: 'subjects', label: 'All Subject', icon: <BookOpen className="w-4 h-4" /> },
     { id: 'class_subjects', label: 'Class Subject Setup', icon: <CheckSquare className="w-4 h-4" /> },
@@ -506,8 +506,8 @@ export function AcademicStructurePanel(props: {
       : mode === 'class_subjects'
       ? 'Class Subject Setup'
       : mode === 'departments_arms'
-      ? 'Departments & Arms'
-      : 'Departments & Subjects';
+      ? 'Sections & Arms'
+      : 'Sections & Subjects';
 
   const headingDesc =
     mode === 'subjects'
@@ -515,8 +515,8 @@ export function AcademicStructurePanel(props: {
       : mode === 'class_subjects'
       ? 'Link approved active subjects from All Subject to each registered class in All Classes. Historical scores are always preserved.'
       : mode === 'departments_arms'
-      ? 'Manage school departments/sections and reusable arms/levels separately from individual classes.'
-      : "Configure your school's departments, reusable arms/levels, single central subject catalogue, and per-class approved subjects without duplicating records.";
+      ? 'Manage school sections and reusable arms/levels separately from individual classes.'
+      : "Configure your school's sections, reusable arms/levels, single central subject catalogue, and per-class approved subjects without duplicating records.";
 
   return (
     <div className="space-y-6">
@@ -582,13 +582,13 @@ export function AcademicStructurePanel(props: {
         onDismiss={() => setFeedback('')}
       />
 
-      {/* SECTION A: DEPARTMENTS / SECTIONS */}
+      {/* SECTION A: SECTIONS */}
       {activeTab === 'departments' && (
         <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-5">
           <div>
-            <h2 className="text-lg font-semibold text-[#0F2A44]">A. Departments / Sections</h2>
+            <h2 className="text-lg font-semibold text-[#0F2A44]">A. Sections</h2>
             <p className="text-xs text-slate-500">
-              Create academic departments with unique abbreviations (e.g. Science / SCI, Art / ART, Arabic / ARB). Deactivate instead of deleting when classes or historical results exist.
+              Create academic sections with unique abbreviations (e.g. Science / SCI, Art / ART, Arabic / ARB). Deactivate instead of deleting when classes or historical results exist.
             </p>
           </div>
 
@@ -606,7 +606,7 @@ export function AcademicStructurePanel(props: {
                 required
                 value={deptName}
                 onChange={(e) => setDeptName(e.target.value)}
-                placeholder="Department Name (e.g. Science)"
+                placeholder="Section Name (e.g. Science)"
                 className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
               <input
@@ -620,7 +620,7 @@ export function AcademicStructurePanel(props: {
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F2A44] text-white px-4 py-2 text-sm font-semibold hover:bg-[#163A5F]"
               >
                 <Plus className="w-4 h-4" />
-                Add Department
+                Add Section
               </button>
             </form>
           )}
@@ -732,7 +732,7 @@ export function AcademicStructurePanel(props: {
               );
             })}
             {sortedDepartments.length === 0 && (
-              <p className="text-sm text-slate-500 col-span-full py-4">No departments created yet.</p>
+              <p className="text-sm text-slate-500 col-span-full py-4">No sections created yet.</p>
             )}
           </div>
         </div>
@@ -744,7 +744,7 @@ export function AcademicStructurePanel(props: {
           <div>
             <h2 className="text-lg font-semibold text-[#0F2A44]">B. Arms / Levels (Reusable School-Wide)</h2>
             <p className="text-xs text-slate-500">
-              Create each arm or level ONCE (e.g. SS 1 / SS1, SS 2 / SS2). Reuse the same arm across Science, Art, Arabic, or any department — never duplicate SS1 per department.
+              Create each arm or level ONCE (e.g. SS 1 / SS1, SS 2 / SS2). Reuse the same arm across Science, Art, Arabic, or any section — never duplicate SS1 per section.
             </p>
           </div>
 
@@ -913,12 +913,12 @@ export function AcademicStructurePanel(props: {
                 />
               </div>
               <select
-                aria-label="Filter subjects by department"
+                aria-label="Filter subjects by section"
                 value={subDeptFilter}
                 onChange={(e) => setSubDeptFilter(e.target.value)}
                 className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
               >
-                <option value="all">All Departments</option>
+                <option value="all">All Sections</option>
                 <option value="shared">Shared (All)</option>
                 {sortedDepartments.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -984,7 +984,7 @@ export function AcademicStructurePanel(props: {
                     checked={subIsShared}
                     onChange={(e) => setSubIsShared(e.target.checked)}
                   />
-                  Shared across ALL departments
+                  Shared across ALL sections
                 </label>
                 <label className="inline-flex items-center gap-1.5 font-semibold text-slate-800 cursor-pointer">
                   <input
@@ -1073,12 +1073,12 @@ export function AcademicStructurePanel(props: {
             </form>
           )}
 
-          {/* Bulk multi-select department categorization */}
+          {/* Bulk multi-select section categorization */}
           {props.canManage && selectedSubjectIds.length > 0 && (
             <div className="p-3.5 rounded-lg border border-[#0F2A44]/25 bg-[#0F2A44]/5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-[#0F2A44]">
-                  {selectedSubjectIds.length} subject(s) selected — assign department category in bulk
+                  {selectedSubjectIds.length} subject(s) selected — assign section category in bulk
                 </span>
                 <button
                   type="button"
@@ -1102,7 +1102,7 @@ export function AcademicStructurePanel(props: {
                       if (e.target.checked) setBulkDeptIds([]);
                     }}
                   />
-                  Shared (All Departments)
+                  Shared (All Sections)
                 </label>
                 {sortedDepartments.map((d) => {
                   const checked = !bulkIsShared && bulkDeptIds.includes(d.id);
@@ -1338,7 +1338,7 @@ export function AcademicStructurePanel(props: {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <select
-              aria-label="Filter by Department"
+              aria-label="Filter by Section"
               value={cfgDeptId}
               onChange={(e) => {
                 setCfgDeptId(e.target.value);
@@ -1346,7 +1346,7 @@ export function AcademicStructurePanel(props: {
               }}
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
             >
-              <option value="all">All Departments</option>
+              <option value="all">All Sections</option>
               {sortedDepartments.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.code} — {d.name}
@@ -1446,7 +1446,7 @@ export function AcademicStructurePanel(props: {
                           {formatSubjectDisplay(sub.code, sub.name)}
                         </p>
                         <p className={`text-[11px] ${checked ? 'text-blue-100' : 'text-slate-500'}`}>
-                          {sub.isShared ? 'Shared across departments' : 'Department-specific'}
+                          {sub.isShared ? 'Shared across sections' : 'Section-specific'}
                         </p>
                       </div>
                     </label>

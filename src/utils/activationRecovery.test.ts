@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildInviteAuthEmail,
   isEmailAlreadyInUseError,
   resolveActivationRecoveryAction,
 } from './activationRecovery';
@@ -104,3 +105,37 @@ test('isEmailAlreadyInUseError matches structured code and raw message', () => {
   );
   assert.equal(isEmailAlreadyInUseError({ code: 'auth/wrong-password' }), false);
 });
+
+test('buildInviteAuthEmail isolates blank-email invites by tokenHash while keeping retries deterministic', () => {
+  const first = buildInviteAuthEmail({
+    optionalEmail: '',
+    schoolCode: 'KMG',
+    staffId: 'KMG-STF-001',
+    tokenHash: 'abcdef1234567890fedcba',
+  });
+  const retrySameInvite = buildInviteAuthEmail({
+    optionalEmail: '   ',
+    schoolCode: 'KMG',
+    staffId: 'KMG-STF-001',
+    tokenHash: 'abcdef1234567890fedcba',
+  });
+  const reissuedInvite = buildInviteAuthEmail({
+    optionalEmail: '',
+    schoolCode: 'KMG',
+    staffId: 'KMG-STF-001',
+    tokenHash: '99887766554433221100aa',
+  });
+  assert.equal(first, retrySameInvite);
+  assert.notEqual(first, reissuedInvite);
+  assert.equal(first, 'kmgstf001.kmg.abcdef1234@staff.smartreport.local');
+  assert.equal(
+    buildInviteAuthEmail({
+      optionalEmail: '  Teacher@School.edu.ng ',
+      schoolCode: 'KMG',
+      staffId: 'KMG-STF-001',
+      tokenHash: 'abcdef1234567890fedcba',
+    }),
+    'teacher@school.edu.ng'
+  );
+});
+

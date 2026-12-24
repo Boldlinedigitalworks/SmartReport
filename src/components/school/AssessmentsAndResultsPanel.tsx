@@ -1228,9 +1228,6 @@ export function ClassResultsApprovalPanel({
   const submittedCount = summaries.filter((r) =>
     ['Submitted', 'Resubmitted'].includes(r.overallStatus)
   ).length;
-  const verifiedCount = summaries.filter((r) =>
-    ['Verified', 'Approved', 'Report Card Generated', 'Published'].includes(r.overallStatus)
-  ).length;
   const readyForPrincipalApproval = summaries.filter((r) => r.overallStatus === 'Verified');
   const classSnapshots = dataset.reportCards.filter(
     (rc) =>
@@ -1556,12 +1553,6 @@ export function ClassResultsApprovalPanel({
           )}
         </div>
       </div>
-
-      {verifiedCount > 0 && canVerify && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-md text-xs text-emerald-900">
-          Exam Officer independent workflow: <strong>{verifiedCount}</strong> verified student result(s) can be turned into report cards directly under <strong>Report Cards</strong> without waiting for Principal approval.
-        </div>
-      )}
     </div>
   );
 }
@@ -1936,34 +1927,68 @@ export function CorrectionsPanel({
   dataset,
   actor,
   canHandleCorrections,
-  canAuthorize,
   onCreateCorrection,
-  onExamOfficerCorrect,
+  onExamOfficerReview,
   onDecideCorrection,
 }: {
   dataset: SchoolDataset;
   actor: SchoolMember;
   canHandleCorrections: boolean;
-  canAuthorize: boolean;
+  canAuthorize?: boolean;
   onCreateCorrection: (req: ResultCorrectionRequest) => void;
-  onExamOfficerCorrect: (
+  onExamOfficerReview?: (req: ResultCorrectionRequest, note: string) => void;
+  onExamOfficerCorrect?: (
     req: ResultCorrectionRequest,
-    outcome: 'Awaiting Principal Approval' | 'Rejected',
+    outcome: 'Under Review' | 'Correction Rejected' | 'Awaiting Principal Approval' | 'Rejected',
     correctedValue: number,
     note: string
   ) => void;
-  onDecideCorrection: (req: ResultCorrectionRequest, decision: 'Approved' | 'Rejected', note: string) => void;
+  onDecideCorrection: (
+    req: ResultCorrectionRequest,
+    decision: 'Approved' | 'Rejected' | 'Correction Applied' | 'Correction Rejected',
+    note: string
+  ) => void;
 }) {
+  const isExamOfficerActor = canHandleCorrections;
+  const isPrincipalOnly =
+    (actor.roleTemplates.includes('principal') || actor.roleTemplates.includes('school_admin')) &&
+    !isExamOfficerActor &&
+    !actor.roleTemplates.includes('subject_teacher') &&
+    !actor.roleTemplates.includes('class_master');
+  const assignedPairs = useMemo(() => {
+    const set = new Set<string>();
+    for (const a of actor.assignedSubjectAssignments ?? []) {
+      set.add(`${a.classId}__${a.subjectId}`);
+    }
+    for (const a of dataset.subjectAssignments ?? []) {
+      if (a.teacherUid === actor.uid && a.isActive) {
+        set.add(`${a.classId}__${a.subjectId}`);
+      }
+    }
+    return set;
+  }, [actor.assignedSubjectAssignments, actor.uid, dataset.subjectAssignments]);
+  const classMasterIds = useMemo(
+    () =>
+      new Set([
+        ...(actor.classMasterClassIds ?? []),
+        ...dataset.classes.filter((c) => c.classMasterUid === actor.uid).map((c) => c.id),
+      ]),
+    [actor.classMasterClassIds, actor.uid, dataset.classes]
+  );
+
   const approvedRecords = useMemo(
     () =>
-      dataset.assessments.filter(
-        (a) =>
+      dataset.assessments.filter((a) => {
+        const eligibleStatus =
           a.status === 'Verified' ||
           a.status === 'Approved' ||
           a.status === 'Report Card Generated' ||
-          a.status === 'Published'
-      ),
-    [dataset.assessments]
+          a.status === 'Published';
+        if (!eligibleStatus) return false;
+        if (isExamOfficerActor || isPrincipalOnly) return true;
+        return assignedPairs.has(`${a.classId}__${a.subjectId}`) || classMasterIds.has(a.classId);
+      }),
+    [dataset.assessments, isExamOfficerActor, isPrincipalOnly, assignedPairs, classMasterIds]
   );
 
   // Cascading finder state for creating a new correction request
@@ -1986,7 +2011,6 @@ export function CorrectionsPanel({
   // Per-row action state (so typing in one row never affects another)
   const [officerScores, setOfficerScores] = useState<Record<string, string>>({});
   const [officerNotes, setOfficerNotes] = useState<Record<string, string>>({});
-  const [principalNotes, setPrincipalNotes] = useState<Record<string, string>>({});
 
   // Available classes that have approved/published records
   const classesWithApproved = useMemo(() => {
@@ -2105,19 +2129,25 @@ export function CorrectionsPanel({
       requestedByUid: actor.uid,
       requestedByName: actor.displayName,
       requestedAt: new Date().toISOString(),
-      status: 'Pending Exam Officer',
+      status: 'Correction Requested',
     });
     setProposedValue('');
     setReason('');
-    setFeedback('Correction request sent to the Exam Officer for verification and update.');
+    setFeedback('Correction request submitted to the Exam Officer for review.');
   };
 
   const handleOfficerAction = (
     c: ResultCorrectionRequest,
-    outcome: 'Awaiting Principal Approval' | 'Approved' | 'Rejected'
+    outcome: 'Under Review' | 'Correction Applied' | 'Correction Rejected'
   ) => {
     setError('');
     setFeedback('');
+    if (outcome === 'Under Review') {
+      const note = (officerNotes[c.id] ?? '').trim() || 'Marked under review by Exam Officer';
+      onExamOfficerReview?.(c, note);
+      setFeedback(`Correction request for ${c.studentName} marked Under Review.`);
+      return;
+    }
     const rawScoreStr = officerScores[c.id] !== undefined ? officerScores[c.id] : String(c.proposedValue);
     const rec = dataset.assessments.find(
       (a) =>
@@ -2134,65 +2164,61 @@ export function CorrectionsPanel({
         : rec.maxExam
       : 100;
     const parsedScore = parseStrictWholeScore(rawScoreStr, max, c.field.toUpperCase());
-    if (outcome !== 'Rejected' && (parsedScore.empty || !parsedScore.valid || parsedScore.value === null)) {
+    if (outcome !== 'Correction Rejected' && (parsedScore.empty || !parsedScore.valid || parsedScore.value === null)) {
       setError(parsedScore.error || `Corrected ${c.field.toUpperCase()} score must be a whole number between 0 and ${max}.`);
       return;
     }
     const note =
       (officerNotes[c.id] ?? '').trim() ||
-      (outcome === 'Rejected' ? 'Insufficient evidence' : 'Score verified and updated by Exam Officer');
-    const finalValue = outcome === 'Rejected' ? c.proposedValue : (parsedScore.value ?? c.proposedValue);
-    if (outcome === 'Approved') {
-      onDecideCorrection({ ...c, proposedValue: finalValue }, 'Approved', note);
-      setFeedback(`Correction for ${c.studentName} applied directly. Regenerate their report card if already generated.`);
-      return;
-    }
-    onExamOfficerCorrect(c, outcome, finalValue, note);
+      (outcome === 'Correction Rejected' ? 'Insufficient evidence' : 'Score verified and applied by Exam Officer');
+    const finalValue = outcome === 'Correction Rejected' ? c.proposedValue : (parsedScore.value ?? c.proposedValue);
+    onDecideCorrection({ ...c, proposedValue: finalValue }, outcome, note);
     setFeedback(
-      outcome === 'Awaiting Principal Approval'
-        ? `Correction for ${c.studentName} updated.`
+      outcome === 'Correction Applied'
+        ? `Correction applied for ${c.studentName} (${c.subjectName} — ${c.field.toUpperCase()}). Affected totals and snapshot version updated.`
         : `Correction request for ${c.studentName} rejected.`
     );
   };
 
-  const pendingOfficerCount = dataset.corrections.filter(
-    (c) => normalizeCorrectionStatus(c.status) === 'Pending Exam Officer'
-  ).length;
-  const awaitingPrincipalCount = dataset.corrections.filter(
-    (c) => normalizeCorrectionStatus(c.status) === 'Awaiting Principal Approval'
+  const pendingOfficerCount = dataset.corrections.filter((c) => {
+    const st = normalizeCorrectionStatus(c.status);
+    return st === 'Correction Requested' || st === 'Under Review';
+  }).length;
+  const appliedCount = dataset.corrections.filter(
+    (c) => normalizeCorrectionStatus(c.status) === 'Correction Applied'
   ).length;
 
   return (
     <div className="space-y-6">
       <div>
-        <h2 className="text-xl font-bold text-slate-950">Corrections After Approval</h2>
+        <h2 className="text-xl font-bold text-slate-950">Granular Result Corrections</h2>
         <p className="text-sm text-slate-600 mt-0.5">
-          Approved and published results follow a strict 3-step audited correction workflow.
+          Correct a single Student → Subject → Component (CA 1, CA 2, or Exam) without returning the entire class or affecting other scores.
         </p>
       </div>
 
-      {/* 3-Step Role Workflow Guide */}
+      {/* Role Workflow Summary */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
         <div className="bg-white border border-slate-200 rounded-md p-3.5">
-          <p className="font-semibold text-slate-950">1. Teacher Requests</p>
+          <p className="font-semibold text-slate-950">1. Request Individual Change</p>
           <p className="text-slate-600 mt-0.5">
-            Find student by class, subject, or name and submit the correction request with evidence.
+            Subject Teacher or Class Master selects one student, subject, and score component with evidence.
           </p>
         </div>
         <div className="bg-white border border-amber-200 rounded-md p-3.5">
           <p className="font-semibold text-amber-900">
-            2. Exam Officer Corrects ({pendingOfficerCount} pending)
+            2. Exam Officer Reviews ({pendingOfficerCount} open)
           </p>
           <p className="text-slate-600 mt-0.5">
-            Verifies script, updates the score, and forwards to the Principal for final approval.
+            Reviews the script, approves &amp; applies the exact change, or rejects with an audited note.
           </p>
         </div>
-        <div className="bg-white border border-blue-200 rounded-md p-3.5">
-          <p className="font-semibold text-blue-950">
-            3. Principal Accepts ({awaitingPrincipalCount} awaiting)
+        <div className="bg-white border border-emerald-200 rounded-md p-3.5">
+          <p className="font-semibold text-emerald-900">
+            3. Audited &amp; Versioned ({appliedCount} applied)
           </p>
           <p className="text-slate-600 mt-0.5">
-            Only accepts or rejects requests already corrected and forwarded by the Exam Officer.
+            Previously published report cards stay preserved as superseded revisions when a new version is generated.
           </p>
         </div>
       </div>
@@ -2200,18 +2226,19 @@ export function CorrectionsPanel({
       <ActionNotice message={error} kind="error" duration="6s" onDismiss={() => setError('')} />
       <ActionNotice message={feedback} kind="success" duration="4s" onDismiss={() => setFeedback('')} />
 
-      {/* Teacher Correction Request Form with Cascading Finders */}
+      {/* Teacher / Class Master / Exam Officer Individual Correction Request Form */}
+      {!isPrincipalOnly && (
       <form onSubmit={handleRequest} className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-base font-semibold text-slate-950">Find Student &amp; Request Correction</h3>
+          <h3 className="text-base font-semibold text-slate-950">Request Student Score Correction</h3>
           <span className="text-xs text-slate-500">
-            {approvedRecords.length} approved/published record{approvedRecords.length === 1 ? '' : 's'}
+            {approvedRecords.length} eligible record{approvedRecords.length === 1 ? '' : 's'}
           </span>
         </div>
 
         {approvedRecords.length === 0 ? (
           <p className="text-sm text-slate-600 py-2">
-            No approved or published assessment records exist yet. Unapproved scores can be edited directly under <strong>CA &amp; Exam Entry</strong>.
+            No verified or published assessment records exist in your assigned scope yet. Unsubmitted scores can be edited directly under <strong>CA &amp; Exam Entry</strong>.
           </p>
         ) : (
           <>
@@ -2398,6 +2425,13 @@ export function CorrectionsPanel({
           </>
         )}
       </form>
+      )}
+
+      {isPrincipalOnly && (
+        <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 text-xs text-slate-700">
+          Read-only monitoring view: correction requests are reviewed and applied by the school Exam Officer.
+        </div>
+      )}
 
       {/* Queue Filters */}
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center gap-3">
@@ -2438,10 +2472,10 @@ export function CorrectionsPanel({
           className="px-3 py-1.5 border border-slate-300 rounded text-sm bg-white"
         >
           <option value="all">All Statuses</option>
-          <option value="Pending Exam Officer">Pending Exam Officer</option>
-          <option value="Awaiting Principal Approval">Awaiting Principal Approval</option>
-          <option value="Approved">Approved</option>
-          <option value="Rejected">Rejected</option>
+          <option value="Correction Requested">Correction Requested</option>
+          <option value="Under Review">Under Review</option>
+          <option value="Correction Applied">Correction Applied</option>
+          <option value="Correction Rejected">Correction Rejected</option>
         </select>
       </div>
 
@@ -2470,8 +2504,6 @@ export function CorrectionsPanel({
                 const normalized = normalizeCorrectionStatus(c.status);
                 const canOfficerAct =
                   canHandleCorrections && canPerformCorrectionStep(c.status, 'exam_officer_correct');
-                const canPrincipalAct =
-                  canAuthorize && canPerformCorrectionStep(c.status, 'principal_accept');
                 const clsName = c.className || dataset.classes.find((x) => x.id === c.classId)?.name || '';
                 const officerVal =
                   officerScores[c.id] !== undefined ? officerScores[c.id] : String(c.proposedValue);
@@ -2493,21 +2525,26 @@ export function CorrectionsPanel({
                       </p>
                       {c.teacherRequestedValue !== undefined && c.teacherRequestedValue !== c.proposedValue && (
                         <p className="text-slate-500 mt-0.5">
-                          Teacher asked: {c.teacherRequestedValue}
+                          Requested: {c.teacherRequestedValue}
                         </p>
                       )}
                       <p className="text-slate-500 mt-0.5 font-sans">By {c.requestedByName}</p>
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-700 max-w-xs space-y-1">
-                      <p><strong>Teacher:</strong> {c.reason}</p>
+                      <p><strong>Reason:</strong> {c.reason}</p>
                       {c.correctedByName && (
                         <p className="text-blue-900">
-                          <strong>Exam Officer ({c.correctedByName}):</strong> {c.examOfficerNote || 'Verified & corrected'}
+                          <strong>Exam Officer ({c.correctedByName}):</strong> {c.examOfficerNote || 'Reviewed'}
                         </p>
                       )}
-                      {c.authorizedByName && (
-                        <p className="text-slate-600">
-                          <strong>Principal ({c.authorizedByName}):</strong> {c.decisionNote || c.status}
+                      {c.appliedByName && (
+                        <p className="text-emerald-800">
+                          <strong>Applied by {c.appliedByName}:</strong> {c.decisionNote || 'Applied'}
+                        </p>
+                      )}
+                      {c.republishedSnapshotId && (
+                        <p className="text-[11px] text-emerald-700 font-medium">
+                          Updated report card revision created (prior version preserved).
                         </p>
                       )}
                     </td>
@@ -2516,7 +2553,7 @@ export function CorrectionsPanel({
                     </td>
                     <td className="py-3 px-4 text-right">
                       {canOfficerAct ? (
-                        <div className="flex flex-col items-end gap-1.5 min-w-[210px]">
+                        <div className="flex flex-col items-end gap-1.5 min-w-[220px]">
                           <div className="flex items-center gap-1.5 w-full">
                             <input
                               type="text"
@@ -2534,74 +2571,43 @@ export function CorrectionsPanel({
                               onChange={(e) =>
                                 setOfficerNotes((prev) => ({ ...prev, [c.id]: e.target.value }))
                               }
-                              placeholder="Verification note"
+                              placeholder="Review note"
                               className="flex-1 min-w-[110px] px-2 py-1 border border-slate-300 rounded text-xs"
                             />
                           </div>
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            {normalized === 'Correction Requested' && onExamOfficerReview && (
+                              <button
+                                type="button"
+                                onClick={() => handleOfficerAction(c, 'Under Review')}
+                                className="px-2.5 py-1 text-xs font-medium border border-blue-300 text-blue-900 rounded hover:bg-blue-50 whitespace-nowrap"
+                              >
+                                Review
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => handleOfficerAction(c, 'Approved')}
+                              onClick={() => handleOfficerAction(c, 'Correction Applied')}
                               className="px-2.5 py-1 text-xs font-medium bg-emerald-700 text-white rounded hover:bg-emerald-800 whitespace-nowrap"
                             >
-                              Verify &amp; Apply
+                              Approve &amp; Apply
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleOfficerAction(c, 'Rejected')}
+                              onClick={() => handleOfficerAction(c, 'Correction Rejected')}
                               className="px-2.5 py-1 text-xs font-medium border border-red-300 text-red-700 rounded hover:bg-red-50 whitespace-nowrap"
                             >
                               Reject
                             </button>
                           </div>
                         </div>
-                      ) : canPrincipalAct ? (
-                        <div className="flex flex-col items-end gap-1.5 min-w-[200px]">
-                          <input
-                            aria-label={`Principal decision note for ${c.studentName}`}
-                            value={principalNotes[c.id] ?? ''}
-                            onChange={(e) =>
-                              setPrincipalNotes((prev) => ({ ...prev, [c.id]: e.target.value }))
-                            }
-                            placeholder="Principal approval note"
-                            className="w-full px-2 py-1 border border-slate-300 rounded text-xs"
-                          />
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onDecideCorrection(
-                                  c,
-                                  'Approved',
-                                  (principalNotes[c.id] ?? '').trim() || 'Accepted Exam Officer correction'
-                                )
-                              }
-                              className="px-2.5 py-1 text-xs font-medium bg-emerald-700 text-white rounded hover:bg-emerald-800 whitespace-nowrap"
-                            >
-                              Accept Correction
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onDecideCorrection(
-                                  c,
-                                  'Rejected',
-                                  (principalNotes[c.id] ?? '').trim() || 'Rejected after Principal review'
-                                )
-                              }
-                              className="px-2.5 py-1 text-xs font-medium border border-red-300 text-red-700 rounded hover:bg-red-50 whitespace-nowrap"
-                            >
-                              Reject
-                            </button>
-                          </div>
-                        </div>
-                      ) : normalized === 'Pending Exam Officer' ? (
+                      ) : normalized === 'Correction Requested' ? (
                         <span className="text-xs text-amber-800">Awaiting Exam Officer</span>
-                      ) : normalized === 'Awaiting Principal Approval' ? (
-                        <span className="text-xs text-blue-900">Awaiting Principal</span>
+                      ) : normalized === 'Under Review' ? (
+                        <span className="text-xs text-blue-900">Under Review</span>
                       ) : (
                         <span className="text-xs text-slate-500">
-                          {c.authorizedByName ?? c.correctedByName ?? 'Completed'}
+                          {c.appliedByName ?? c.authorizedByName ?? c.correctedByName ?? 'Completed'}
                         </span>
                       )}
                     </td>

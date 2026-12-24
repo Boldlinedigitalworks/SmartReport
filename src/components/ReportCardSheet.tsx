@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
 import { Download, Lock, Printer, X } from 'lucide-react';
 import type { ReportCardSnapshot, Subject } from '../types/smartreport';
 import {
@@ -8,6 +9,10 @@ import {
 import { isSafeDataImageUrl } from '../utils/security';
 import { formatApprovalStatusDisplay, sortReportCardLines } from '../utils/academicEngine';
 import { formatReportCardUpper } from '../utils/formatting';
+import {
+  buildReportVerificationUrl,
+  formatSessionHeaderLabel,
+} from '../utils/reportVerification';
 
 function SchoolLogoBox({
   logoDataUrl,
@@ -20,7 +25,7 @@ function SchoolLogoBox({
 }) {
   if (isSafeDataImageUrl(logoDataUrl)) {
     return (
-      <div className="w-[74px] h-[74px] sm:w-[82px] sm:h-[82px] shrink-0 border border-slate-300 bg-white p-1 flex items-center justify-center">
+      <div className="w-[74px] h-[74px] sm:w-[86px] sm:h-[86px] shrink-0 flex items-center justify-center">
         <img
           src={logoDataUrl}
           alt={`${schoolName} emblem`}
@@ -31,8 +36,44 @@ function SchoolLogoBox({
     );
   }
   return (
-    <div className="w-[74px] h-[74px] sm:w-[82px] sm:h-[82px] shrink-0 border-2 border-[#0F2A44] bg-[#0F2A44] text-white flex items-center justify-center text-xl font-extrabold tracking-wider">
+    <div className="w-[74px] h-[74px] sm:w-[82px] sm:h-[82px] shrink-0 bg-[#0F2A44] text-white flex items-center justify-center text-xl font-extrabold tracking-wider">
       {initials}
+    </div>
+  );
+}
+
+function VerificationQrBlock({ verificationRef }: { verificationRef: string }) {
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  useEffect(() => {
+    let active = true;
+    const url = buildReportVerificationUrl(verificationRef);
+    QRCode.toDataURL(url, { width: 160, margin: 1, errorCorrectionLevel: 'M' })
+      .then((res) => {
+        if (active) setQrDataUrl(res);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [verificationRef]);
+
+  if (!qrDataUrl) return null;
+  return (
+    <div className="flex items-center gap-2.5">
+      <img
+        src={qrDataUrl}
+        alt="Report verification QR code"
+        className="w-[68px] h-[68px] sm:w-[74px] sm:h-[74px] object-contain shrink-0"
+      />
+      <div className="text-[9px] text-slate-600 leading-tight max-w-[140px]">
+        <p className="font-bold uppercase tracking-wider text-[#0F2A44]">Verify Report</p>
+        <p className="mt-0.5">Scan QR to confirm published authenticity</p>
+        <p className="font-mono text-[8.5px] text-slate-500 mt-0.5 break-all">
+          Ref: {verificationRef.slice(0, 10)}
+        </p>
+      </div>
     </div>
   );
 }
@@ -54,6 +95,8 @@ function SingleCardArticle({
     .map((w) => w[0]?.toUpperCase() ?? '')
     .join('');
 
+  const showQr = card.status === 'Published' && Boolean(card.verificationRef);
+
   // Tighten cell padding dynamically for schools with many subjects so 1-page A4 stays crisp
   const isDense = orderedSubjects.length >= 13;
   const isVeryDense = orderedSubjects.length >= 16;
@@ -64,8 +107,8 @@ function SingleCardArticle({
     <article className="print-only-sheet bg-white border-[3px] border-[#0F2A44] p-[3px] w-full max-w-[210mm] min-h-[290mm] mx-auto text-slate-900 shadow-sm box-border">
       <div className="border border-[#0F2A44] h-full min-h-[282mm] p-3.5 sm:p-5 flex flex-col justify-between box-border bg-white">
         <div className={isDense ? 'space-y-2.5' : 'space-y-3'}>
-          {/* Official Dual-Logo Header */}
-          <header className="flex items-center justify-between gap-3 pb-2 border-b-2 border-[#0F2A44]">
+          {/* Official Dual-Logo Header (borderless natural artwork) */}
+          <header className="flex items-center justify-between gap-3 pb-2.5 border-b-2 border-[#0F2A44]">
             <SchoolLogoBox
               logoDataUrl={card.schoolLogoDataUrl}
               schoolName={card.schoolName}
@@ -73,7 +116,7 @@ function SingleCardArticle({
             />
 
             <div className="text-center flex-1 min-w-0 px-1">
-              <h2 className="text-lg sm:text-[22px] font-extrabold text-[#0F2A44] uppercase tracking-tight leading-tight break-words">
+              <h2 className="text-xl sm:text-[26px] font-black text-[#0F2A44] uppercase tracking-tight leading-[1.12] break-words">
                 {formatReportCardUpper(card.schoolName)}
               </h2>
               {card.schoolAddress && (
@@ -82,7 +125,7 @@ function SingleCardArticle({
                 </p>
               )}
               <p className="text-[11px] font-bold uppercase tracking-wider text-[#0F2A44] mt-1">
-                {formatReportCardUpper(card.sessionName)} ACADEMIC SESSION
+                {formatSessionHeaderLabel(card.sessionName)}
               </p>
               {card.schoolContact && (
                 <p className="text-[10px] text-slate-500 mt-0.5 break-words">{card.schoolContact}</p>
@@ -163,7 +206,7 @@ function SingleCardArticle({
             </table>
           </section>
 
-          {/* Formal Subject Results Table */}
+          {/* Formal Subject Results Table (full subject names only — no subject codes) */}
           <div>
             <table className={`w-full table-fixed border-collapse border border-[#0F2A44] ${tableText}`}>
               <thead>
@@ -171,7 +214,7 @@ function SingleCardArticle({
                   <th className="py-2 px-1 font-bold text-center border border-[#1E3A5F] w-[7%]">
                     S/N
                   </th>
-                  <th className="py-2 px-2 font-bold text-left border border-[#1E3A5F] w-[39%]">
+                  <th className="py-2 px-2.5 font-bold text-left border border-[#1E3A5F] w-[39%]">
                     SUBJECT
                   </th>
                   <th className="py-2 px-1 font-bold text-center border border-[#1E3A5F] w-[9%]">
@@ -200,14 +243,8 @@ function SingleCardArticle({
                     <td className={`${cellPy} px-1 border border-slate-400 text-center font-mono tabular-nums text-slate-700 align-middle`}>
                       {index + 1}
                     </td>
-                    <td className={`${cellPy} px-2 border border-slate-400 font-semibold text-slate-950 leading-snug break-words align-middle`}>
-                      <span className="font-mono text-[10px] text-[#0F2A44] mr-1">
-                        {formatReportCardUpper(line.subjectCode)}
-                      </span>
-                      <span className="text-slate-400 mr-1" aria-hidden="true">
-                        |
-                      </span>
-                      <span>{formatReportCardUpper(line.subjectName)}</span>
+                    <td className={`${cellPy} px-2.5 border border-slate-400 font-semibold text-slate-950 leading-snug break-words align-middle`}>
+                      {formatReportCardUpper(line.subjectName)}
                     </td>
                     <td className={`${cellPy} px-1 border border-slate-400 text-center font-mono tabular-nums align-middle`}>
                       {line.combinedCa}
@@ -324,9 +361,19 @@ function SingleCardArticle({
           </section>
         </div>
 
-        {/* Bottom Principal Signature Area */}
-        <footer className="pt-4 flex items-end justify-end">
-          <div className="text-center w-60 max-w-full">
+        {/* Footer: QR Verification (Bottom-Left) & Principal Signature (Bottom-Right) */}
+        <footer className="pt-4 flex items-end justify-between gap-4">
+          <div className="min-w-0">
+            {showQr && card.verificationRef ? (
+              <VerificationQrBlock verificationRef={card.verificationRef} />
+            ) : (
+              <p className="text-[9px] text-slate-400 italic">
+                Verification QR appears once published.
+              </p>
+            )}
+          </div>
+
+          <div className="text-center w-60 max-w-full shrink-0">
             <div className="h-14 flex items-end justify-center mb-1">
               {isSafeDataImageUrl(card.signatureDataUrl) ? (
                 <img
@@ -382,7 +429,7 @@ export function ReportCardSheet({
               </button>
               <button
                 type="button"
-                onClick={() => downloadReportCardPdf(card, subjectsCatalog)}
+                onClick={() => void downloadReportCardPdf(card, subjectsCatalog)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
@@ -441,7 +488,7 @@ export function BatchReportCardsView({
           </button>
           <button
             type="button"
-            onClick={() => downloadBatchReportCardsPdf(cards, batchLabel, subjectsCatalog)}
+            onClick={() => void downloadBatchReportCardsPdf(cards, batchLabel, subjectsCatalog)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 whitespace-nowrap"
           >
             <Download className="w-4 h-4" aria-hidden="true" />

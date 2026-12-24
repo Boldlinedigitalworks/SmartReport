@@ -26,6 +26,7 @@ import type {
   School as SchoolType,
   SchoolRegistrationRequest,
   SoftwareRelease,
+  SystemOwnerProfile,
 } from '../types/smartreport';
 import { MAINTENANCE_MODULES } from '../utils/permissions';
 import { StatusText } from './StatusText';
@@ -34,6 +35,7 @@ import { MyProfilePanel } from './school/OperationsAndProfilePanels';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppHeader } from './AppHeader';
 import { DataManagementPanel } from './owner/DataManagementPanel';
+import { DEFAULT_OWNER_PROFILE, OwnerProfilePanel } from './owner/OwnerProfilePanel';
 import {
   compressImageFileToDataUrl,
   isSafeDataImageUrl,
@@ -84,6 +86,8 @@ export function PlatformOwnerView({
   onUpdateRelease,
   onRollbackLive,
   onSaveOwnerProfile,
+  ownerProfile,
+  onSaveOwnerPublicProfile,
   onRefreshSummary,
   onBackupCompleted,
   onResetCompleted,
@@ -135,6 +139,8 @@ export function PlatformOwnerView({
     phone: string;
     email: string;
   }) => Promise<void>;
+  ownerProfile?: SystemOwnerProfile;
+  onSaveOwnerPublicProfile?: (next: SystemOwnerProfile) => Promise<void>;
   onRefreshSummary: () => Promise<void>;
   onBackupCompleted: (result: BackupExportResult) => Promise<void>;
   onResetCompleted: (result: SystemResetResult) => Promise<void>;
@@ -1647,17 +1653,26 @@ export function PlatformOwnerView({
 
           {/* === MY PROFILE === */}
           {section === 'profile' && (
-            <MyProfilePanel
-              displayName={ownerName}
-              staffId="SYS-001"
-              roleLabel="System Administrator (System Owner)"
-              responsibilities={['Platform Governance', 'Live Schools Oversight']}
-              status="Active"
-              email={ownerEmail}
-              authEmail={ownerEmail}
-              schoolName="SmartReport Platform"
-              onSaveProfile={onSaveOwnerProfile}
-            />
+            <div className="space-y-6">
+              <MyProfilePanel
+                displayName={ownerName}
+                staffId="SYS-001"
+                roleLabel="System Administrator (System Owner)"
+                responsibilities={['Platform Governance', 'Live Schools Oversight']}
+                status="Active"
+                email={ownerEmail}
+                authEmail={ownerEmail}
+                schoolName="SmartReport Platform"
+                onSaveProfile={onSaveOwnerProfile}
+              />
+              {onSaveOwnerPublicProfile && (
+                <OwnerProfilePanel
+                  savedProfile={ownerProfile ?? DEFAULT_OWNER_PROFILE}
+                  actorName={ownerName}
+                  onSaveProfile={onSaveOwnerPublicProfile}
+                />
+              )}
+            </div>
           )}
         </main>
       </div>

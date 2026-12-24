@@ -16,6 +16,7 @@ import {
 import type {
   PlatformSettings,
   StaffInvitationPublicRecord,
+  SystemOwnerProfile,
 } from '../types/smartreport';
 import { OFFICIAL_FIVE_ROLES } from '../utils/permissions';
 import { isSafeDataImageUrl } from '../utils/security';
@@ -23,11 +24,13 @@ import { MaintenanceNotice } from './StatusText';
 import { PasswordInput } from './PasswordInput';
 import { PWAInstallButton } from './PWAInstallButton';
 import { validateNewPassword } from '../utils/userMessages';
+import { OwnerProfilePublicCard } from './owner/OwnerProfilePanel';
 
 export type LoginPortal = 'login' | 'register' | 'activate';
 
 export function AuthLandingView({
   platformSettings,
+  ownerProfile,
   inviteTokenFromUrl,
   authError,
   authLoading,
@@ -41,6 +44,7 @@ export function AuthLandingView({
   onActivateInviteWithGoogle,
 }: {
   platformSettings: PlatformSettings;
+  ownerProfile?: SystemOwnerProfile;
   inviteTokenFromUrl: string;
   authError: string;
   authLoading: boolean;
@@ -1204,6 +1208,12 @@ export function AuthLandingView({
             </div>
           </div>
         </section>
+
+        {ownerProfile?.showSection && (
+          <div className="border-t border-slate-200 bg-white">
+            <OwnerProfilePublicCard profile={ownerProfile} />
+          </div>
+        )}
 
         {/* Support Band */}
         <section

@@ -747,9 +747,9 @@ export function DepartmentsAndSubjectsPanel(props: {
             <Layers className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <h2 className="text-lg font-semibold text-[#0F2A44]">Departments &amp; Classes</h2>
+            <h2 className="text-lg font-semibold text-[#0F2A44]">Sections &amp; Classes</h2>
             <p className="text-xs text-slate-500">
-              Create departments (e.g. Science, Model Science, Art) and add dependent classes/arms directly under each department (e.g. Model One, Model Two).
+              Create sections (e.g. Science, Model Science, Art) and add dependent classes/arms directly under each section (e.g. Model One, Model Two).
             </p>
           </div>
         </div>
@@ -766,7 +766,7 @@ export function DepartmentsAndSubjectsPanel(props: {
             <input
               value={deptName}
               onChange={(e) => setDeptName(e.target.value)}
-              placeholder="Department Name (e.g. Model Science)"
+              placeholder="Section Name (e.g. Model Science)"
               className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0F2A44] focus:outline-none"
               required
             />
@@ -781,14 +781,14 @@ export function DepartmentsAndSubjectsPanel(props: {
               className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F2A44] text-white px-4 py-2 text-sm font-medium hover:bg-[#163A5F]"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
-              Add Department
+              Add Section
             </button>
           </form>
         )}
 
         <div className="mt-5 grid grid-cols-1 lg:grid-cols-2 gap-4">
           {props.dataset.departments.length === 0 ? (
-            <p className="text-sm text-slate-500 col-span-full py-4">No departments configured yet.</p>
+            <p className="text-sm text-slate-500 col-span-full py-4">No sections configured yet.</p>
           ) : (
             props.dataset.departments.map((dept) => {
               const deptClasses = props.dataset.classes.filter(
@@ -924,18 +924,18 @@ export function DepartmentsAndSubjectsPanel(props: {
                 {props.canManage ? 'Subject Catalog' : 'Subjects & Subject Teachers'}
               </h2>
               <p className="text-xs text-slate-500">
-                Register school-wide shared subjects (taken by all departments) or categorize subjects specifically for individual departments (e.g. Science, Art).
+                Register school-wide shared subjects (taken by all sections) or categorize subjects specifically for individual sections (e.g. Science, Art).
               </p>
             </div>
           </div>
           <select
-            aria-label="Filter subjects by department"
+            aria-label="Filter subjects by section"
             value={deptFilter}
             onChange={(e) => setDeptFilter(e.target.value)}
             className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-[#0F2A44] focus:outline-none bg-white"
           >
             <option value="all">All Subjects ({props.dataset.subjects.length})</option>
-            <option value="shared">Shared — All Departments ({sharedSubjectCount})</option>
+            <option value="shared">Shared — All Sections ({sharedSubjectCount})</option>
             {props.dataset.departments.map((d) => {
               const count = props.dataset.subjects.filter((s) => subjectBelongsToDept(s, d.id)).length;
               return (
@@ -1097,7 +1097,7 @@ export function DepartmentsAndSubjectsPanel(props: {
                 )}
                 <th className="py-2.5 px-3">Code</th>
                 <th className="py-2.5 px-3">Subject</th>
-                <th className="py-2.5 px-3">Department Category</th>
+                <th className="py-2.5 px-3">Section Category</th>
                 <th className="py-2.5 px-3">Assigned Subject Teacher(s)</th>
                 {props.canManage && <th className="py-2.5 px-3 text-right">Categorize</th>}
               </tr>

@@ -576,13 +576,44 @@ export interface ReportCardSnapshot {
   publishedByName?: string;
   publishedAt?: string;
   revisionNumber: number;
+  verificationRef?: string;
+  isLatest?: boolean;
+  supersededById?: string;
+  supersededAt?: string;
+  revokedAt?: string;
+  revocationReason?: string;
+  isRepublished?: boolean;
   isTestData?: boolean;
   testBatchId?: string;
   testSessionId?: string;
   createdAt: string;
 }
 
+export interface ReportVerificationRecord {
+  ref: string;
+  schoolId: string;
+  schoolName: string;
+  schoolCode: string;
+  studentName: string;
+  maskedStudentId: string;
+  className: string;
+  sessionName: string;
+  termName: string;
+  revisionNumber: number;
+  status: 'Valid' | 'Superseded' | 'Revoked';
+  publishedAt: string;
+  supersededAt?: string;
+  revokedAt?: string;
+  updatedAt: string;
+}
+
 export type CorrectionStatus =
+  | 'Correction Requested'
+  | 'Under Review'
+  | 'Correction Approved'
+  | 'Correction Rejected'
+  | 'Correction Applied'
+  // Legacy values preserved for safe backward compatibility with historical records
   | 'Pending'
   | 'Pending Exam Officer'
   | 'Awaiting Principal Approval'
@@ -610,10 +641,18 @@ export interface ResultCorrectionRequest {
   requestedByName: string;
   requestedAt: string;
   status: CorrectionStatus;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
   correctedByUid?: string;
   correctedByName?: string;
   correctedAt?: string;
   examOfficerNote?: string;
+  appliedByUid?: string;
+  appliedByName?: string;
+  appliedAt?: string;
+  republishedSnapshotId?: string;
+  previousSnapshotId?: string;
   authorizedByUid?: string;
   authorizedByName?: string;
   authorizedAt?: string;
@@ -790,6 +829,73 @@ export interface TimetableRecord {
   testSessionId?: string;
 }
 
+export type AttendanceStatus = 'Present' | 'Absent' | 'Excused';
+
+export interface AttendanceAuditEntry {
+  previousStatus: AttendanceStatus | null;
+  newStatus: AttendanceStatus;
+  changedByUid: string;
+  changedByName: string;
+  changedAt: string;
+  reason: string;
+}
+
+export interface AttendanceRegister {
+  id: string; // sessionId
+  schoolId: string;
+  sessionId: string;
+  sessionName: string;
+  status: 'Open' | 'Closed';
+  closedAt?: string;
+  closedByUid?: string;
+  closedByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AttendanceRecord {
+  id: string; // `${sessionId}__${classId}__${date}__${studentId}`
+  schoolId: string;
+  sessionId: string;
+  termId: string;
+  classId: string;
+  date: string; // YYYY-MM-DD
+  studentId: string;
+  studentName?: string;
+  studentNumber?: string;
+  status: AttendanceStatus;
+  markedByUid: string;
+  markedByName: string;
+  markedAt: string;
+  updatedByUid?: string;
+  updatedByName?: string;
+  updatedAt?: string;
+  previousStatus?: AttendanceStatus;
+  correctionReason?: string;
+  auditHistory?: AttendanceAuditEntry[];
+}
+
+export interface SystemOwnerProfile {
+  photoDataUrl?: string;
+  fullName: string;
+  title: string;
+  bio: string;
+  founderMessage: string;
+  vision: string;
+  mission: string;
+  email?: string;
+  phone?: string;
+  location?: string;
+  showSection: boolean;
+  showPhoto: boolean;
+  showBio: boolean;
+  showFounderMessage: boolean;
+  showVisionMission: boolean;
+  showContact: boolean;
+  updatedAt: string;
+  updatedBy: string;
+}
+
 export interface SchoolDataset {
   school: School;
   members: SchoolMember[];
@@ -814,6 +920,8 @@ export interface SchoolDataset {
   corrections: ResultCorrectionRequest[];
   signatures: SignatureVersion[];
   auditLogs: AuditLogEntry[];
+  attendanceRegisters?: AttendanceRegister[];
+  attendanceRecords?: AttendanceRecord[];
 }
 
 export interface ClassResultSummaryRow {

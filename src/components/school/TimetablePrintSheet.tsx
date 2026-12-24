@@ -293,7 +293,7 @@ export function TimetablePrintSheet({
                 schoolClass.departmentCode
               ),
             },
-            { label: 'Department', value: departmentName || schoolClass.departmentCode || 'General' },
+            { label: 'Section', value: departmentName || schoolClass.departmentCode || 'General' },
             { label: 'Session', value: sessionName },
             { label: 'Term', value: termName },
           ],

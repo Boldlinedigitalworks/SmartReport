@@ -6,6 +6,7 @@ import {
   Bell,
   BookOpen,
   Calendar,
+  CalendarCheck,
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
@@ -30,6 +31,8 @@ import type {
   AppNotification,
   AssessmentConfig,
   AssessmentRecord,
+  AttendanceRecord,
+  AttendanceRegister,
   AuditLogEntry,
   ClassResultSummaryRow,
   Department,
@@ -102,6 +105,7 @@ import {
   ReportsAnalyticsPanel,
 } from './school/OperationsAndProfilePanels';
 import { StudentAcademicHistoryPanel } from './school/StudentAcademicHistoryPanel';
+import { AttendancePanel } from './school/AttendancePanel';
 import { TimetableManagementPanel, type TimetableAccessMode } from './school/TimetableManagementPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppHeader } from './AppHeader';
@@ -109,9 +113,19 @@ import {
   buildTargetedNotification,
   countUnreadNotificationsForMember,
   isNotificationVisibleToMember,
+  resolveNotificationRecipientsByRoles,
 } from '../utils/notifications';
+import { computeRoleDashboardMetrics } from '../utils/dashboardMetrics';
+import {
+  buildReportVerificationRecord,
+  generateVerificationRef,
+} from '../utils/reportVerification';
 import { auth } from '../lib/firebase';
-import { publishPublicInvitation, revokePublicInvitation } from '../lib/dataService';
+import {
+  publishPublicInvitation,
+  revokePublicInvitation,
+  upsertReportVerification,
+} from '../lib/dataService';
 
 const SECTION_ICONS: Record<SchoolNavSectionId, React.ReactNode> = {
   overview: <LayoutDashboard className="w-4 h-4" />,
@@ -123,6 +137,7 @@ const SECTION_ICONS: Record<SchoolNavSectionId, React.ReactNode> = {
   class_subjects: <ClipboardCheck className="w-4 h-4" />,
   teachers: <Users className="w-4 h-4" />,
   students: <GraduationCap className="w-4 h-4" />,
+  attendance: <CalendarCheck className="w-4 h-4" />,
   academics: <SlidersHorizontal className="w-4 h-4" />,
   timetable: <CalendarClock className="w-4 h-4" />,
   exam_schedule: <CalendarClock className="w-4 h-4" />,
@@ -415,23 +430,61 @@ export function SchoolWorkspace({
       return a;
     });
     const aud = makeAudit('Submitted Class for Verification', 'class', classId, `${updated.length} records`);
-    const ntf = makeNotification(
-      'Class Results Ready for Verification',
-      `${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'Class'} was submitted by ${currentMember.displayName} for Exam Officer verification.`,
-      'result_submission',
-      ['exam_officer', 'principal'],
-      'verification'
-    );
+    const classLabel = cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'Class';
+    const examOfficerUids = resolveNotificationRecipientsByRoles({
+      members: dataset.members,
+      schoolId: dataset.school.id,
+      targetRoles: ['exam_officer'],
+      actorUid: currentMember.uid,
+    });
+    const principalOnlyUids = resolveNotificationRecipientsByRoles({
+      members: dataset.members,
+      schoolId: dataset.school.id,
+      targetRoles: ['principal'],
+      actorUid: currentMember.uid,
+      excludedUids: examOfficerUids,
+    });
+    const newNotifications: AppNotification[] = [];
+    if (examOfficerUids.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          'Class Results Ready for Verification',
+          `${classLabel} was submitted by ${currentMember.displayName} for Exam Officer verification.`,
+          'result_submission',
+          ['exam_officer'],
+          'verification',
+          undefined,
+          examOfficerUids,
+          'class',
+          classId
+        )
+      );
+    }
+    if (principalOnlyUids.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          'Class Results Submitted (Read-Only)',
+          `${classLabel} was submitted by ${currentMember.displayName} and routed to the Exam Officer for verification.`,
+          'result_submission',
+          ['principal'],
+          'monitoring',
+          undefined,
+          principalOnlyUids,
+          'class',
+          classId
+        )
+      );
+    }
     onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
-        notifications: [ntf, ...dataset.notifications],
+        notifications: [...newNotifications, ...dataset.notifications],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
         ...updated.map((r) => ({ sub: 'assessments', doc: r })),
-        { sub: 'notifications', doc: ntf },
+        ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
       ]
     );
@@ -469,23 +522,61 @@ export function SchoolWorkspace({
       classId,
       `${rows.length} student results verified and ready for report card generation`
     );
-    const ntf = makeNotification(
-      'Results Verified — Ready for Report Cards',
-      `${currentMember.displayName} verified ${rows.length} student result(s) for ${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class'}. Ready to generate and publish report cards.`,
-      'result_verification',
-      ['exam_officer', 'principal'],
-      'report_cards'
-    );
+    const classLabel = cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class';
+    const examOfficerUids = resolveNotificationRecipientsByRoles({
+      members: dataset.members,
+      schoolId: dataset.school.id,
+      targetRoles: ['exam_officer'],
+      actorUid: currentMember.uid,
+    });
+    const principalOnlyUids = resolveNotificationRecipientsByRoles({
+      members: dataset.members,
+      schoolId: dataset.school.id,
+      targetRoles: ['principal'],
+      actorUid: currentMember.uid,
+      excludedUids: examOfficerUids,
+    });
+    const newNotifications: AppNotification[] = [];
+    if (examOfficerUids.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          'Results Verified — Ready for Report Cards',
+          `${currentMember.displayName} verified ${rows.length} student result(s) for ${classLabel}. Ready to generate and publish report cards.`,
+          'result_verification',
+          ['exam_officer'],
+          'report_cards',
+          undefined,
+          examOfficerUids,
+          'class',
+          classId
+        )
+      );
+    }
+    if (principalOnlyUids.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          'Class Results Verified (Read-Only)',
+          `Exam Officer ${currentMember.displayName} verified ${rows.length} student result(s) for ${classLabel}.`,
+          'result_verification',
+          ['principal'],
+          'monitoring',
+          undefined,
+          principalOnlyUids,
+          'class',
+          classId
+        )
+      );
+    }
     onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
-        notifications: [ntf, ...dataset.notifications],
+        notifications: [...newNotifications, ...dataset.notifications],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
         ...updated.map((r) => ({ sub: 'assessments', doc: r })),
-        { sub: 'notifications', doc: ntf },
+        ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
       ]
     );
@@ -575,9 +666,12 @@ export function SchoolWorkspace({
       classId,
       `${rows.length} student results approved${ovrCount ? ` (${ovrCount} remark overrides)` : ''}`
     );
-    const examOfficerUids = dataset.members
-      .filter((m) => m.status === 'Active' && m.roleTemplates.includes('exam_officer'))
-      .map((m) => m.uid);
+    const examOfficerUids = resolveNotificationRecipientsByRoles({
+      members: dataset.members,
+      schoolId: dataset.school.id,
+      targetRoles: ['exam_officer'],
+      actorUid: currentMember.uid,
+    });
     const approveTargets = Array.from(
       new Set([...examOfficerUids, ...(cls?.classMasterUid ? [cls.classMasterUid] : [])])
     );
@@ -741,7 +835,7 @@ export function SchoolWorkspace({
     );
   };
 
-  // Exam Officer ONLY: publishes generated report cards
+  // Exam Officer ONLY: publishes generated report cards & creates public QR verification records
   const handlePublishSnapshots = (classId: string) => {
     const now = new Date().toISOString();
     const cls = dataset.classes.find((c) => c.id === classId);
@@ -753,9 +847,12 @@ export function SchoolWorkspace({
         rc.termId === dataset.school.activeTermId &&
         (rc.status === 'Report Card Generated' || rc.status === 'Approved')
       ) {
+        const verificationRef = rc.verificationRef || generateVerificationRef();
         const pub: ReportCardSnapshot = {
           ...rc,
           status: 'Published',
+          verificationRef,
+          isLatest: true,
           publishedByUid: currentMember.uid,
           publishedByName: currentMember.displayName,
           publishedAt: now,
@@ -802,16 +899,62 @@ export function SchoolWorkspace({
         { sub: 'audit_logs', doc: aud },
       ]
     );
+    // Write minimal public QR verification records (zero scores/grades/averages)
+    updatedCards.forEach((pub) => {
+      if (!pub.verificationRef) return;
+      const verRec = buildReportVerificationRecord({
+        snapshot: pub,
+        schoolCode: dataset.school.code,
+        verificationRef: pub.verificationRef,
+        status: 'Valid',
+        nowIso: now,
+      });
+      void upsertReportVerification(verRec).catch((err) => {
+        console.warn('Could not persist public verification record:', err);
+      });
+    });
+  };
+
+  const handleExamOfficerReview = (req: ResultCorrectionRequest, note: string) => {
+    if (!canPerformCorrectionStep(req.status, 'exam_officer_review')) return;
+    const now = new Date().toISOString();
+    const updatedReq: ResultCorrectionRequest = {
+      ...req,
+      status: 'Under Review',
+      reviewedByUid: currentMember.uid,
+      reviewedByName: currentMember.displayName,
+      reviewedAt: now,
+      examOfficerNote: note || req.examOfficerNote,
+    };
+    const aud = makeAudit(
+      'Correction Marked Under Review',
+      'correction',
+      req.id,
+      `${req.studentName} ${req.subjectName} (${req.field.toUpperCase()})`
+    );
+    onMutateDataset(
+      {
+        ...dataset,
+        corrections: upsertById(dataset.corrections, updatedReq),
+        auditLogs: [aud, ...dataset.auditLogs],
+      },
+      [
+        { sub: 'corrections', doc: updatedReq },
+        { sub: 'audit_logs', doc: aud },
+      ]
+    );
   };
 
   const handleExamOfficerCorrect = (
     req: ResultCorrectionRequest,
-    outcome: 'Awaiting Principal Approval' | 'Rejected',
+    outcome: 'Under Review' | 'Correction Rejected' | 'Awaiting Principal Approval' | 'Rejected',
     correctedValue: number,
     note: string
   ) => {
     if (!canPerformCorrectionStep(req.status, 'exam_officer_correct')) return;
     const now = new Date().toISOString();
+    const normalizedOutcome =
+      outcome === 'Awaiting Principal Approval' ? 'Under Review' : outcome === 'Rejected' ? 'Correction Rejected' : outcome;
     const updatedReq: ResultCorrectionRequest = {
       ...req,
       proposedValue: correctedValue,
@@ -819,25 +962,25 @@ export function SchoolWorkspace({
       correctedByName: currentMember.displayName,
       correctedAt: now,
       examOfficerNote: note,
-      status: outcome,
+      status: normalizedOutcome,
     };
     const aud = makeAudit(
-      outcome === 'Awaiting Principal Approval'
-        ? 'Exam Officer Corrected & Forwarded Request'
-        : 'Exam Officer Rejected Correction Request',
+      normalizedOutcome === 'Correction Rejected'
+        ? 'Exam Officer Rejected Correction Request'
+        : 'Exam Officer Reviewed Correction Request',
       'correction',
       req.id,
       `${req.studentName} ${req.subjectName} (${req.field}: ${req.originalValue} -> ${correctedValue}) — ${note}`
     );
     const ntf = makeNotification(
-      outcome === 'Awaiting Principal Approval'
-        ? 'Correction Request Awaiting Principal Acceptance'
-        : 'Correction Request Rejected',
+      normalizedOutcome === 'Correction Rejected'
+        ? 'Correction Request Rejected'
+        : 'Correction Request Under Review',
       `${currentMember.displayName} updated correction for ${req.studentName} (${req.subjectName}: ${req.originalValue} → ${correctedValue}).`,
       'correction',
-      outcome === 'Awaiting Principal Approval' ? ['principal'] : ['subject_teacher'],
+      normalizedOutcome === 'Correction Rejected' ? ['subject_teacher', 'class_master'] : ['exam_officer'],
       'corrections',
-      outcome === 'Rejected' ? req.requestedByUid : undefined
+      normalizedOutcome === 'Correction Rejected' ? req.requestedByUid : undefined
     );
     onMutateDataset(
       {
@@ -856,32 +999,34 @@ export function SchoolWorkspace({
 
   const handleDecideCorrection = (
     req: ResultCorrectionRequest,
-    decision: 'Approved' | 'Rejected',
+    decision: 'Approved' | 'Rejected' | 'Correction Applied' | 'Correction Rejected',
     note: string
   ) => {
+    const isApply = decision === 'Approved' || decision === 'Correction Applied';
     if (
-      !canPerformCorrectionStep(req.status, 'exam_officer_correct') &&
-      !canPerformCorrectionStep(req.status, 'principal_accept')
+      !canPerformCorrectionStep(req.status, isApply ? 'exam_officer_correct' : 'exam_officer_reject')
     ) {
       return;
     }
     const now = new Date().toISOString();
-    const updatedReq: ResultCorrectionRequest = {
-      ...req,
-      status: decision,
-      authorizedByUid: currentMember.uid,
-      authorizedByName: currentMember.displayName,
-      authorizedAt: now,
-      decisionNote: note,
-    };
+    const finalStatus: ResultCorrectionRequest['status'] = isApply
+      ? 'Correction Applied'
+      : 'Correction Rejected';
 
     let nextAssessments = dataset.assessments;
-    const ops: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [
-      { sub: 'corrections', doc: updatedReq },
-    ];
+    let nextReportCards = dataset.reportCards;
+    let previousSnapshotId: string | undefined;
+    let republishedSnapshotId: string | undefined;
+    let supersededVerRec: ReturnType<typeof buildReportVerificationRecord> | null = null;
+    let republishedVerRec: ReturnType<typeof buildReportVerificationRecord> | null = null;
 
-    if (decision === 'Approved') {
+    const ops: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [];
+
+    if (isApply) {
       const gradeBands = dataset.gradingConfigs[0]?.bands ?? [];
+      const remarkBands = dataset.remarkConfigs[0]?.bands ?? [];
+      const activeSig = dataset.signatures.find((s) => s.isActive);
+
       nextAssessments = dataset.assessments.map((a) => {
         if (
           a.studentId === req.studentId &&
@@ -889,7 +1034,12 @@ export function SchoolWorkspace({
           a.sessionId === req.sessionId &&
           a.termId === req.termId
         ) {
-          const updated = { ...a, [req.field]: req.proposedValue, updatedAt: now, status: 'Approved' as const };
+          const updated = {
+            ...a,
+            [req.field]: req.proposedValue,
+            updatedAt: now,
+            status: 'Published' as const,
+          };
           const ca1 = updated.ca1 ?? 0;
           const ca2 = updated.ca2 ?? 0;
           const exam = updated.exam ?? 0;
@@ -903,39 +1053,258 @@ export function SchoolWorkspace({
         }
         return a;
       });
+
+      // If this student already had a Published report card, version & supersede it cleanly.
+      const prevPublished = dataset.reportCards
+        .filter(
+          (rc) =>
+            rc.studentId === req.studentId &&
+            rc.sessionId === req.sessionId &&
+            rc.termId === req.termId &&
+            rc.status === 'Published' &&
+            rc.isLatest !== false
+        )
+        .sort((a, b) => b.revisionNumber - a.revisionNumber)[0];
+
+      const cls = dataset.classes.find((c) => c.id === (prevPublished?.classId ?? req.classId));
+      if (prevPublished && cls) {
+        const summaries = buildClassResultSummaries({
+          schoolClass: cls,
+          students: dataset.students,
+          subjects: dataset.subjects,
+          assessments: nextAssessments,
+          sessionId: req.sessionId,
+          termId: req.termId,
+          gradeBands,
+          remarkBands,
+        });
+        const studentRow = summaries.find((r) => r.studentId === req.studentId);
+        if (studentRow) {
+          const newId = makeUniqueId('rc');
+          const newVerRef = generateVerificationRef();
+          previousSnapshotId = prevPublished.id;
+          republishedSnapshotId = newId;
+
+          const supersededPrev: ReportCardSnapshot = {
+            ...prevPublished,
+            isLatest: false,
+            supersededById: newId,
+            supersededAt: now,
+          };
+          const newSnap: ReportCardSnapshot = {
+            ...prevPublished,
+            id: newId,
+            subjects: studentRow.lines,
+            aggregate: studentRow.aggregate,
+            average: studentRow.average,
+            position: studentRow.position,
+            positionDisplay: studentRow.positionDisplay,
+            totalStudentsInClass: summaries.length,
+            teacherRemark: studentRow.teacherRemark,
+            principalRemark: studentRow.principalRemark,
+            signatureVersionId: activeSig?.id ?? prevPublished.signatureVersionId,
+            signatureDataUrl: activeSig?.dataUrl ?? prevPublished.signatureDataUrl,
+            signaturePrincipalName: principalDisplayName,
+            status: 'Published',
+            verificationRef: newVerRef,
+            isLatest: true,
+            isRepublished: true,
+            revisionNumber: prevPublished.revisionNumber + 1,
+            publishedByUid: currentMember.uid,
+            publishedByName: currentMember.displayName,
+            publishedAt: now,
+            generatedByUid: currentMember.uid,
+            generatedByName: currentMember.displayName,
+            generatedAt: now,
+            createdAt: now,
+          };
+
+          nextReportCards = [
+            ...dataset.reportCards.map((rc) => (rc.id === prevPublished.id ? supersededPrev : rc)),
+            newSnap,
+          ];
+          ops.push({ sub: 'report_cards', doc: supersededPrev });
+          ops.push({ sub: 'report_cards', doc: newSnap });
+
+          if (prevPublished.verificationRef) {
+            supersededVerRec = buildReportVerificationRecord({
+              snapshot: supersededPrev,
+              schoolCode: dataset.school.code,
+              verificationRef: prevPublished.verificationRef,
+              status: 'Superseded',
+              nowIso: now,
+            });
+          }
+          republishedVerRec = buildReportVerificationRecord({
+            snapshot: newSnap,
+            schoolCode: dataset.school.code,
+            verificationRef: newVerRef,
+            status: 'Valid',
+            nowIso: now,
+          });
+        }
+      }
     }
 
+    const updatedReq: ResultCorrectionRequest = {
+      ...req,
+      status: finalStatus,
+      authorizedByUid: currentMember.uid,
+      authorizedByName: currentMember.displayName,
+      authorizedAt: now,
+      appliedByUid: isApply ? currentMember.uid : undefined,
+      appliedByName: isApply ? currentMember.displayName : undefined,
+      appliedAt: isApply ? now : undefined,
+      previousSnapshotId,
+      republishedSnapshotId,
+      decisionNote: note,
+    };
+    ops.unshift({ sub: 'corrections', doc: updatedReq });
+
     const aud = makeAudit(
-      `Correction ${decision}`,
+      `Correction ${finalStatus}`,
       'correction',
       req.id,
-      `${req.studentName} ${req.subjectName} (${req.field}: ${req.originalValue} -> ${req.proposedValue}) — ${note}`
+      `${req.studentName} ${req.subjectName} (${req.field}: ${req.originalValue} -> ${req.proposedValue})${republishedSnapshotId ? ' [Republished new card revision]' : ''} — ${note}`
     );
-    const ntf = makeNotification(
-      `Correction Request ${decision}`,
-      `Exam Officer ${currentMember.displayName} ${decision.toLowerCase()} the correction for ${req.studentName} (${req.subjectName}).${decision === 'Approved' ? ' Updated report card may now be regenerated.' : ''}`,
-      'correction',
-      ['exam_officer', 'subject_teacher', 'principal'],
-      'corrections'
-    );
-    ops.push({ sub: 'notifications', doc: ntf });
+
+    const teacherAndMasterUids = resolveNotificationRecipientsByRoles({
+      members: dataset.members,
+      schoolId: dataset.school.id,
+      targetRoles: ['subject_teacher', 'class_master'],
+      actorUid: currentMember.uid,
+    });
+    const principalOnlyUids = resolveNotificationRecipientsByRoles({
+      members: dataset.members,
+      schoolId: dataset.school.id,
+      targetRoles: ['principal'],
+      actorUid: currentMember.uid,
+    });
+    const newNotifications: AppNotification[] = [];
+    if (teacherAndMasterUids.length > 0 || req.requestedByUid !== currentMember.uid) {
+      newNotifications.push(
+        makeNotification(
+          `Correction ${finalStatus}`,
+          `Exam Officer ${currentMember.displayName} ${isApply ? 'applied' : 'rejected'} the correction for ${req.studentName} (${req.subjectName}).${republishedSnapshotId ? ' A new report card revision has been published.' : ''}`,
+          'correction',
+          ['subject_teacher', 'class_master'],
+          'corrections',
+          undefined,
+          Array.from(
+            new Set([
+              ...teacherAndMasterUids,
+              ...(req.requestedByUid && req.requestedByUid !== currentMember.uid ? [req.requestedByUid] : []),
+            ])
+          )
+        )
+      );
+    }
+    if (principalOnlyUids.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          `Correction ${finalStatus} (Read-Only)`,
+          `Exam Officer ${currentMember.displayName} ${isApply ? 'applied' : 'rejected'} a correction for ${req.studentName} (${req.subjectName}).`,
+          'correction',
+          ['principal'],
+          'monitoring',
+          undefined,
+          principalOnlyUids
+        )
+      );
+    }
+    newNotifications.forEach((n) => ops.push({ sub: 'notifications', doc: n }));
     ops.push({ sub: 'audit_logs', doc: aud });
 
     onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
+        reportCards: nextReportCards,
         corrections: upsertById(dataset.corrections, updatedReq),
-        notifications: [ntf, ...dataset.notifications],
+        notifications: [...newNotifications, ...dataset.notifications],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       ops
     );
+
+    if (supersededVerRec) {
+      void upsertReportVerification(supersededVerRec).catch((err) => {
+        console.warn('Failed to mark superseded verification record:', err);
+      });
+    }
+    if (republishedVerRec) {
+      void upsertReportVerification(republishedVerRec).catch((err) => {
+        console.warn('Failed to write republished verification record:', err);
+      });
+    }
+  };
+
+  const handleSaveAttendance = async (records: AttendanceRecord[], summaryMessage: string): Promise<boolean> => {
+    const existing = dataset.attendanceRecords ?? [];
+    const byId = new Map<string, AttendanceRecord>(existing.map((r) => [r.id, r]));
+    records.forEach((r) => byId.set(r.id, r));
+    const nextRecords = Array.from(byId.values());
+    const aud = makeAudit('Recorded Daily Attendance', 'attendance', records[0]?.classId ?? 'attendance', summaryMessage);
+    const result = await onMutateDataset(
+      {
+        ...dataset,
+        attendanceRecords: nextRecords,
+        auditLogs: [aud, ...dataset.auditLogs],
+      },
+      [
+        ...records.map((r) => ({ sub: 'attendance_records', doc: r })),
+        { sub: 'audit_logs', doc: aud },
+      ]
+    );
+    return result !== false;
+  };
+
+  const handleCloseAttendanceRegister = async (sessionId: string, sessionName: string): Promise<boolean> => {
+    const now = new Date().toISOString();
+    const existing = dataset.attendanceRegisters ?? [];
+    const current = existing.find((r) => r.sessionId === sessionId);
+    const reg: AttendanceRegister = {
+      id: sessionId,
+      schoolId: dataset.school.id,
+      sessionId,
+      sessionName,
+      status: 'Closed',
+      closedAt: now,
+      closedByUid: currentMember.uid,
+      closedByName: currentMember.displayName,
+      updatedAt: now,
+      createdAt: current?.createdAt ?? now,
+    };
+    const nextRegisters = [
+      ...existing.filter((r) => r.sessionId !== sessionId),
+      reg,
+    ];
+    const aud = makeAudit(
+      'Permanently Closed Attendance Register',
+      'attendance_register',
+      sessionId,
+      `Session ${sessionName} attendance register locked permanently by ${currentMember.displayName}`
+    );
+    const result = await onMutateDataset(
+      {
+        ...dataset,
+        attendanceRegisters: nextRegisters,
+        auditLogs: [aud, ...dataset.auditLogs],
+      },
+      [
+        { sub: 'attendance_registers', doc: reg },
+        { sub: 'audit_logs', doc: aud },
+      ],
+      undefined,
+      undefined,
+      { commitBeforeOptimistic: true }
+    );
+    return result !== false;
   };
 
   const handleSaveDepartment = (dept: Department, previous?: Department) => {
     const aud = makeAudit(
-      previous ? 'Updated Department' : 'Created Department',
+      previous ? 'Updated Section' : 'Created Section',
       'department',
       dept.id,
       `${dept.code} — ${dept.name}`,
@@ -949,7 +1318,7 @@ export function SchoolWorkspace({
   };
 
   const handleDeleteDepartment = (dept: Department) => {
-    const aud = makeAudit('Deleted Unused Department', 'department', dept.id, `${dept.code} — ${dept.name}`);
+    const aud = makeAudit('Deleted Unused Section', 'department', dept.id, `${dept.code} — ${dept.name}`);
     onMutateDataset(
       {
         ...dataset,
@@ -1482,29 +1851,12 @@ export function SchoolWorkspace({
     );
   };
 
-  // Real Overview KPIs
-  const activeStudentsCount = dataset.students.filter((s) => s.status === 'Active').length;
-  const activeStaffCount = dataset.members.filter((m) => m.status === 'Active').length;
-  const termAssessments = dataset.assessments.filter(
-    (a) => a.sessionId === dataset.school.activeSessionId && a.termId === dataset.school.activeTermId
+  // Role-scoped overview metrics (Subject Teachers never see school-wide counts)
+  const roleDashboardMetrics = useMemo(
+    () => computeRoleDashboardMetrics(dataset, currentMember),
+    [dataset, currentMember]
   );
-  const pendingVerificationCount = termAssessments.filter(
-    (a) => a.status === 'Submitted' || a.status === 'Resubmitted'
-  ).length;
-  const pendingApprovalCount = termAssessments.filter((a) => a.status === 'Verified').length;
-  const returnedCount = termAssessments.filter((a) => a.status === 'Returned for correction').length;
-  const publishedCardCount = dataset.reportCards.filter(
-    (rc) =>
-      rc.sessionId === dataset.school.activeSessionId &&
-      rc.termId === dataset.school.activeTermId &&
-      rc.status === 'Published'
-  ).length;
-  const pendingCorrections = dataset.corrections.filter(
-    (c) =>
-      c.status === 'Pending' ||
-      c.status === 'Pending Exam Officer' ||
-      c.status === 'Awaiting Principal Approval'
-  ).length;
+  const returnedCount = roleDashboardMetrics.returnedCount;
 
   const isPrincipalOrOwnerRole =
     currentMember.roleTemplates.includes('principal') ||
@@ -1705,67 +2057,39 @@ export function SchoolWorkspace({
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
-                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">Active Students</p>
-                  <p className="text-3xl font-bold font-mono tabular-nums text-[#0F2A44] mt-1">
-                    {activeStudentsCount}
-                  </p>
+              {roleDashboardMetrics.primaryCards.length > 0 && (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  {roleDashboardMetrics.primaryCards.map((card) => (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={() => card.targetSection && setSection(card.targetSection)}
+                      className="text-left bg-white border border-slate-200 hover:border-[#0F2A44] rounded-xl p-5 shadow-sm transition-colors"
+                    >
+                      <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">{card.label}</p>
+                      <p className="text-3xl font-bold font-mono tabular-nums text-[#0F2A44] mt-1">
+                        {card.value}
+                      </p>
+                    </button>
+                  ))}
                 </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
-                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">Departments</p>
-                  <p className="text-3xl font-bold font-mono tabular-nums text-[#0F2A44] mt-1">
-                    {dataset.departments.length}
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
-                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">Classes</p>
-                  <p className="text-3xl font-bold font-mono tabular-nums text-[#0F2A44] mt-1">
-                    {dataset.classes.length}
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
-                  <p className="text-xs font-medium text-slate-500 uppercase tracking-wide">Total Staff</p>
-                  <p className="text-3xl font-bold font-mono tabular-nums text-[#0F2A44] mt-1">
-                    {activeStaffCount}
-                  </p>
-                </div>
-              </div>
+              )}
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <button
-                  type="button"
-                  onClick={() => setSection(canVerifyResults ? 'verification' : 'monitoring')}
-                  className="text-left bg-white border border-slate-200 hover:border-[#0F2A44] rounded-xl p-4 transition-colors"
-                >
-                  <p className="text-xs text-slate-500">Awaiting Verification</p>
-                  <p className="text-2xl font-bold font-mono text-indigo-700 mt-1">{pendingVerificationCount}</p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSection(canGenerateCards ? 'report_cards' : 'monitoring')}
-                  className="text-left bg-white border border-slate-200 hover:border-[#0F2A44] rounded-xl p-4 transition-colors"
-                >
-                  <p className="text-xs text-slate-500">Verified (Ready for Cards)</p>
-                  <p className="text-2xl font-bold font-mono text-[#0F2A44] mt-1">{pendingApprovalCount}</p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSection('corrections')}
-                  className="text-left bg-white border border-slate-200 hover:border-[#0F2A44] rounded-xl p-4 transition-colors"
-                >
-                  <p className="text-xs text-slate-500">Open Corrections</p>
-                  <p className="text-2xl font-bold font-mono text-amber-800 mt-1">{pendingCorrections}</p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSection('report_cards')}
-                  className="text-left bg-white border border-slate-200 hover:border-[#0F2A44] rounded-xl p-4 transition-colors"
-                >
-                  <p className="text-xs text-slate-500">Published Report Cards</p>
-                  <p className="text-2xl font-bold font-mono text-emerald-700 mt-1">{publishedCardCount}</p>
-                </button>
-              </div>
+              {roleDashboardMetrics.secondaryCards.length > 0 && (
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  {roleDashboardMetrics.secondaryCards.map((card) => (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={() => card.targetSection && setSection(card.targetSection)}
+                      className="text-left bg-white border border-slate-200 hover:border-[#0F2A44] rounded-xl p-4 transition-colors"
+                    >
+                      <p className="text-xs text-slate-500">{card.label}</p>
+                      <p className="text-2xl font-bold font-mono text-[#0F2A44] mt-1">{card.value}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {returnedCount > 0 && (
                 <div className="p-4 rounded-lg border border-red-200 bg-red-50 text-red-900 text-sm flex flex-wrap items-center justify-between gap-3">
@@ -2523,6 +2847,35 @@ export function SchoolWorkspace({
             />
           )}
 
+          {/* STUDENT ATTENDANCE */}
+          {section === 'attendance' && (
+            <AttendancePanel
+              dataset={dataset}
+              actor={currentMember}
+              isPrincipal={
+                hasPermission(perms, 'manage_school_profile') ||
+                currentMember.roleTemplates.includes('principal') ||
+                currentMember.roleTemplates.includes('school_admin')
+              }
+              scopedClassIds={
+                hasPermission(perms, 'manage_school_profile') ||
+                currentMember.roleTemplates.includes('principal') ||
+                currentMember.roleTemplates.includes('school_admin')
+                  ? undefined
+                  : Array.from(
+                      new Set([
+                        ...(currentMember.classMasterClassIds ?? []),
+                        ...dataset.classes
+                          .filter((c) => c.classMasterUid === currentMember.uid)
+                          .map((c) => c.id),
+                      ])
+                    )
+              }
+              onSaveAttendance={handleSaveAttendance}
+              onCloseRegister={handleCloseAttendanceRegister}
+            />
+          )}
+
           {/* CA & EXAM MONITORING */}
           {section === 'monitoring' && (
             <MonitoringPanel dataset={dataset} scopedClassIds={classMasterScopedIds} />
@@ -2629,28 +2982,66 @@ export function SchoolWorkspace({
               canHandleCorrections={canHandleCorrections}
               canAuthorize={canAuthorizeCorrections}
               onCreateCorrection={(req: ResultCorrectionRequest) => {
-                const aud = makeAudit('Requested Post-Approval Correction', 'correction', req.id, `${req.studentName} ${req.subjectName}`);
-                const ntf = makeNotification(
-                  'New Correction Request Submitted',
-                  `${currentMember.displayName} requested a correction for ${req.studentName} (${req.subjectName} — ${req.field.toUpperCase()}).`,
-                  'correction',
-                  ['exam_officer', 'principal'],
-                  'corrections'
-                );
+                const aud = makeAudit('Requested Result Correction', 'correction', req.id, `${req.studentName} ${req.subjectName}`);
+                const examOfficerUids = resolveNotificationRecipientsByRoles({
+                  members: dataset.members,
+                  schoolId: dataset.school.id,
+                  targetRoles: ['exam_officer'],
+                  actorUid: currentMember.uid,
+                });
+                const principalOnlyUids = resolveNotificationRecipientsByRoles({
+                  members: dataset.members,
+                  schoolId: dataset.school.id,
+                  targetRoles: ['principal'],
+                  actorUid: currentMember.uid,
+                  excludedUids: examOfficerUids,
+                });
+                const newNotifications: AppNotification[] = [];
+                if (examOfficerUids.length > 0) {
+                  newNotifications.push(
+                    makeNotification(
+                      'New Correction Request Submitted',
+                      `${currentMember.displayName} requested a correction for ${req.studentName} (${req.subjectName} — ${req.field.toUpperCase()}).`,
+                      'correction',
+                      ['exam_officer'],
+                      'corrections',
+                      undefined,
+                      examOfficerUids,
+                      'correction',
+                      req.id
+                    )
+                  );
+                }
+                if (principalOnlyUids.length > 0) {
+                  newNotifications.push(
+                    makeNotification(
+                      'Correction Request Logged (Read-Only)',
+                      `${currentMember.displayName} submitted a correction request for ${req.studentName} (${req.subjectName} — ${req.field.toUpperCase()}) to the Exam Officer.`,
+                      'correction',
+                      ['principal'],
+                      'monitoring',
+                      undefined,
+                      principalOnlyUids,
+                      'correction',
+                      req.id
+                    )
+                  );
+                }
                 onMutateDataset(
                   {
                     ...dataset,
                     corrections: [req, ...dataset.corrections],
-                    notifications: [ntf, ...dataset.notifications],
+                    notifications: [...newNotifications, ...dataset.notifications],
                     auditLogs: [aud, ...dataset.auditLogs],
                   },
                   [
                     { sub: 'corrections', doc: req },
-                    { sub: 'notifications', doc: ntf },
+                    ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
                     { sub: 'audit_logs', doc: aud },
                   ]
                 );
               }}
+              onExamOfficerReview={handleExamOfficerReview}
               onExamOfficerCorrect={handleExamOfficerCorrect}
               onDecideCorrection={handleDecideCorrection}
             />
@@ -2667,7 +3058,7 @@ export function SchoolWorkspace({
             <NotificationsPanel
               notifications={visibleNotifications}
               currentMember={currentMember}
-              isPrincipalOrExamOfficer={canApproveResults || canVerifyResults}
+              isPrincipalOrExamOfficer={canVerifyResults || hasPermission(perms, 'manage_school_profile')}
               onNavigate={(sec) => setSection(sec as SchoolNavSectionId)}
               onMarkRead={async (id) => {
                 const target = dataset.notifications.find((n) => n.id === id);

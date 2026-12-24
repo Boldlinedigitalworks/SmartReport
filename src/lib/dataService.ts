@@ -26,6 +26,8 @@ import type {
   AppNotification,
   AssessmentConfig,
   AssessmentRecord,
+  AttendanceRecord,
+  AttendanceRegister,
   AuditLogEntry,
   Department,
   ExamScheduleItem,
@@ -34,6 +36,7 @@ import type {
   PlatformSettings,
   RemarkConfig,
   ReportCardSnapshot,
+  ReportVerificationRecord,
   ResultCorrectionRequest,
   RoleTemplate,
   School,
@@ -47,6 +50,7 @@ import type {
   Student,
   Subject,
   SubjectTeacherAssignment,
+  SystemOwnerProfile,
   TeacherInvitation,
   TimetableConfig,
   TimetableRecord,
@@ -107,6 +111,49 @@ export async function savePlatformSettings(settings: PlatformSettings): Promise<
     await setDoc(doc(db, 'platform', 'settings'), stripUndefined(settings));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchSystemOwnerProfile(): Promise<SystemOwnerProfile | null> {
+  try {
+    const snap = await getDoc(doc(db, 'platform', 'owner_profile'));
+    if (!snap.exists()) return null;
+    return snap.data() as SystemOwnerProfile;
+  } catch (error) {
+    console.warn('Unable to load platform/owner_profile; falling back to defaults.', error);
+    return null;
+  }
+}
+
+export async function saveSystemOwnerProfile(profile: SystemOwnerProfile): Promise<void> {
+  const path = 'platform/owner_profile';
+  try {
+    await setDoc(doc(db, 'platform', 'owner_profile'), stripUndefined(profile));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function upsertReportVerification(record: ReportVerificationRecord): Promise<void> {
+  const path = `report_verifications/${record.ref}`;
+  try {
+    await setDoc(doc(db, 'report_verifications', record.ref), stripUndefined(record));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function fetchReportVerification(ref: string): Promise<ReportVerificationRecord | null> {
+  const clean = ref.trim();
+  if (!clean) return null;
+  const path = `report_verifications/${clean}`;
+  try {
+    const snap = await getDoc(doc(db, 'report_verifications', clean));
+    if (!snap.exists()) return null;
+    return snap.data() as ReportVerificationRecord;
+  } catch (error) {
+    console.warn('Unable to fetch report verification record:', path, error);
+    return null;
   }
 }
 
@@ -634,6 +681,8 @@ export async function loadSchoolDataset(
       signatures,
       auditLogs,
       timetables,
+      attendanceRegisters,
+      attendanceRecords,
     ] = await Promise.all([
       readScopes.canViewInvitations
         ? loadSub<TeacherInvitation>('invitations', 100).catch(() => [])
@@ -676,6 +725,8 @@ export async function loadSchoolDataset(
         const snap = await getDocs(q);
         return snap.docs.map((d) => d.data() as TimetableRecord);
       })().catch(() => [] as TimetableRecord[]),
+      loadSub<AttendanceRegister>('attendance_registers', 30).catch(() => []),
+      loadSub<AttendanceRecord>('attendance_records', 500).catch(() => []),
     ]);
 
     timetables.sort((a, b) => b.versionNumber - a.versionNumber);
@@ -727,6 +778,8 @@ export async function loadSchoolDataset(
       corrections,
       signatures,
       auditLogs,
+      attendanceRegisters,
+      attendanceRecords,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, root);
@@ -856,6 +909,12 @@ export function subscribeToSchoolDataset(
   }
   watchSub<ExamScheduleItem>('exam_schedules', 150, (examSchedules) => ({ examSchedules }));
   watchSub<TimetableConfig>('timetable_configs', 30, (timetableConfigs) => ({ timetableConfigs }));
+  watchSub<AttendanceRegister>('attendance_registers', 30, (attendanceRegisters) => ({
+    attendanceRegisters,
+  }));
+  watchSub<AttendanceRecord>('attendance_records', 500, (attendanceRecords) => ({
+    attendanceRecords,
+  }));
 
   // Scoped listener: non-Principal roles MUST filter Published timetables only.
   const canViewAllTimetables = Boolean(callbacks.canViewDraftTimetables);
@@ -1083,6 +1142,8 @@ export async function provisionNewSchool(params: {
     corrections: [],
     signatures: [],
     auditLogs: [auditEntry],
+    attendanceRegisters: [],
+    attendanceRecords: [],
   };
 }
 

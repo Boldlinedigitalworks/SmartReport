@@ -157,7 +157,7 @@ export function ClassMasterSubjectsPanel({
           </>
         ) : (
           <>
-            <strong>Class Master Scope:</strong> You can assign, replace, or remove eligible Subject Teachers only within your assigned class and only for subjects approved by the Principal. Adding subjects, editing departments/arms/classes, or modifying staff roles remains Principal authority.
+            <strong>Class Master Scope:</strong> You can assign, replace, or remove eligible Subject Teachers only within your assigned class and only for subjects approved by the Principal. Adding subjects, editing sections/arms/classes, or modifying staff roles remains Principal authority.
           </>
         )}
       </div>
