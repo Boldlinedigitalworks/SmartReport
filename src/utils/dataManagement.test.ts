@@ -3,9 +3,15 @@ import test from 'node:test';
 import {
   buildResetSummaryText,
   formatByteSize,
+  isDocOwnedBySchool,
   isExplicitlyFlaggedTestRecord,
   isResetPhraseConfirmed,
+  isSchoolNameConfirmed,
   RESET_CONFIRMATION_PHRASE,
+  resolveResetSubcollections,
+  resolveResetTopCollections,
+  SCHOOL_SUBCOLLECTIONS,
+  validateIndividualResetPreconditions,
 } from './dataManagement';
 import { buildSchoolPath, parseAppRoute, VALID_OWNER_SECTIONS } from './routing';
 import { MAX_IMAGE_UPLOAD_BYTES, validateImageUpload } from './security';
@@ -109,3 +115,96 @@ test('formatByteSize and buildResetSummaryText format human-readable output', ()
     /Partial failure: 2/
   );
 });
+
+test('SCHOOL_SUBCOLLECTIONS includes attendance registers and records and individual reset scopes map cleanly', () => {
+  assert.equal(SCHOOL_SUBCOLLECTIONS.includes('attendance_registers'), true);
+  assert.equal(SCHOOL_SUBCOLLECTIONS.includes('attendance_records'), true);
+
+  const acadSubs = resolveResetSubcollections({ academic: true, operational: false, configuration: false });
+  assert.equal(acadSubs.includes('students'), true);
+  assert.equal(acadSubs.includes('attendance_registers'), true);
+  assert.equal(acadSubs.includes('attendance_records'), true);
+  assert.equal(acadSubs.includes('members'), false);
+  assert.equal(acadSubs.includes('classes'), false);
+
+  const acadTop = resolveResetTopCollections({ academic: true, operational: false, configuration: false });
+  assert.deepEqual(acadTop, ['report_verifications']);
+
+  const opTop = resolveResetTopCollections({ academic: false, operational: true, configuration: false });
+  assert.equal(opTop.includes('user_school_links'), true);
+  assert.equal(opTop.includes('staff_invitations'), true);
+  assert.equal(opTop.includes('activation_codes'), true);
+  assert.equal(opTop.includes('staff_id_index'), true);
+  assert.equal(opTop.includes('report_verifications'), false);
+
+  const cfgSubs = resolveResetSubcollections({ academic: false, operational: false, configuration: true });
+  assert.equal(cfgSubs.includes('classes'), true);
+  assert.equal(cfgSubs.includes('grading_configs'), true);
+  assert.equal(cfgSubs.includes('students'), false);
+});
+
+test('Individual Live School reset enforces exact ownership, verified matching backup, and exact school name confirmation', () => {
+  assert.equal(isDocOwnedBySchool({ schoolId: 'sch_A' }, 'sch_A'), true);
+  assert.equal(isDocOwnedBySchool({ schoolId: 'sch_B' }, 'sch_A'), false);
+  assert.equal(isDocOwnedBySchool({}, 'sch_A'), false);
+  assert.equal(isDocOwnedBySchool(null, 'sch_A'), false);
+  assert.equal(isDocOwnedBySchool({ schoolId: 'sch_A' }, ''), false);
+
+  assert.equal(isSchoolNameConfirmed('Demo High', 'Demo High'), true);
+  assert.equal(isSchoolNameConfirmed('  Demo High  ', 'Demo High'), true);
+  assert.equal(isSchoolNameConfirmed('demo high', 'Demo High'), false);
+  assert.equal(isSchoolNameConfirmed('', 'Demo High'), false);
+
+  // Missing scope rejected
+  assert.equal(
+    validateIndividualResetPreconditions({
+      schoolId: 'sch_A',
+      schoolName: 'Demo High',
+      scope: { academic: false, operational: false, configuration: false },
+      typedSchoolName: 'Demo High',
+      backupSchoolId: 'sch_A',
+      backupChecksumHex: 'a'.repeat(64),
+    }).valid,
+    false
+  );
+
+  // Missing or mismatched backup rejected
+  assert.equal(
+    validateIndividualResetPreconditions({
+      schoolId: 'sch_A',
+      schoolName: 'Demo High',
+      scope: { academic: true, operational: false, configuration: false },
+      typedSchoolName: 'Demo High',
+      backupSchoolId: 'sch_B',
+      backupChecksumHex: 'a'.repeat(64),
+    }).valid,
+    false
+  );
+
+  // Wrong typed school name rejected
+  assert.equal(
+    validateIndividualResetPreconditions({
+      schoolId: 'sch_A',
+      schoolName: 'Demo High',
+      scope: { academic: true, operational: false, configuration: false },
+      typedSchoolName: 'Wrong Name',
+      backupSchoolId: 'sch_A',
+      backupChecksumHex: 'a'.repeat(64),
+    }).valid,
+    false
+  );
+
+  // Valid preconditions accepted
+  assert.equal(
+    validateIndividualResetPreconditions({
+      schoolId: 'sch_A',
+      schoolName: 'Demo High',
+      scope: { academic: true, operational: false, configuration: false },
+      typedSchoolName: 'Demo High',
+      backupSchoolId: 'sch_A',
+      backupChecksumHex: 'a'.repeat(64),
+    }).valid,
+    true
+  );
+});
+

@@ -88,6 +88,23 @@ service cloud.firestore {
         );
     }
 
+    function hasClassMasterAttendanceAccess(env, schoolId) {
+      return hasSchoolPermission(env, schoolId, 'submit_class_for_approval')
+        || hasSchoolPermission(env, schoolId, 'assign_subject_teachers');
+    }
+
+    function isClassMasterForAttendanceClass(env, schoolId, classId) {
+      return hasClassMasterAttendanceAccess(env, schoolId)
+        && exists(classPath(env, schoolId, classId))
+        && (
+          (
+            get(memberPath(env, schoolId, request.auth.uid)).data.classMasterClassIds is list
+            && classId in get(memberPath(env, schoolId, request.auth.uid)).data.classMasterClassIds
+          )
+          || get(classPath(env, schoolId, classId)).data.classMasterUid == request.auth.uid
+        );
+    }
+
     function isAttendanceRegisterOpen(env, schoolId, sessionId) {
       let regPath = /databases/$(database)/documents/environments/$(env)/schools/$(schoolId)/attendance_registers/$(sessionId);
       return !exists(regPath) || get(regPath).data.status != 'Closed';
@@ -352,10 +369,10 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Minimal public QR report card verification index (STRICTLY NO scores/grades/averages; get-only)
+    // Minimal public QR report card verification index (STRICTLY NO scores/grades/averages; get-only for public)
     match /report_verifications/{ref} {
       allow get: if ref.size() >= 12 && ref.size() <= 128;
-      allow list: if false;
+      allow list: if isPlatformOwner();
       allow create, update: if ref.size() >= 12 && ref.size() <= 128
         && isValidReportVerificationDoc(incoming(), ref)
         && (
@@ -364,7 +381,7 @@ service cloud.firestore {
           || hasSchoolPermission('live', incoming().schoolId, 'handle_corrections')
           || hasSchoolPermission('live', incoming().schoolId, 'generate_report_cards')
         );
-      allow delete: if false;
+      allow delete: if isPlatformOwner() && ref.size() >= 12 && ref.size() <= 128;
     }
 
     match /platform_releases/{releaseId} {
@@ -821,6 +838,7 @@ service cloud.firestore {
             // Exam Officer independently finalizes, generates, publishes, or returns verified results (no Principal gate)
             || ((hasSchoolPermission(env, schoolId, 'verify_results')
                 || hasSchoolPermission(env, schoolId, 'approve_results')
+                || hasSchoolPermission(env, schoolId, 'return_results')
                 || hasSchoolPermission(env, schoolId, 'generate_report_cards')
                 || hasSchoolPermission(env, schoolId, 'publish_report_cards'))
               && existing().status in ['Verified', 'Approved', 'Report Card Generated']
@@ -909,32 +927,33 @@ service cloud.firestore {
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(correctionId);
       }
 
-      // Attendance Registers — Principal closes per academic session. ONCE CLOSED, PERMANENTLY LOCKED (even for Principal & System Owner).
+      // Attendance Registers — strictly managed by effective Class Master permissions (Principal monitors read-only).
+      // ONCE CLOSED, PERMANENTLY LOCKED on update (even for Class Master, Principal & System Owner).
+      // Delete is reserved strictly for System Owner during an authorized individual/platform school reset.
       match /attendance_registers/{sessionId} {
         allow get, list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create: if isValidEnv(env) && isValidId(sessionId) && isValidScopedDoc(incoming(), schoolId)
           && incoming().sessionId == sessionId
           && incoming().status in ['Open', 'Closed']
-          && hasSchoolPermission(env, schoolId, 'manage_school_profile');
+          && hasClassMasterAttendanceAccess(env, schoolId);
         allow update: if isValidEnv(env) && isValidId(sessionId) && isValidScopedDoc(incoming(), schoolId)
           && existing().status != 'Closed'
           && incoming().sessionId == existing().sessionId
           && incoming().status in ['Open', 'Closed']
-          && hasSchoolPermission(env, schoolId, 'manage_school_profile');
-        allow delete: if false;
+          && hasClassMasterAttendanceAccess(env, schoolId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(sessionId);
       }
 
-      // Daily Attendance Records — Present / Absent / Excused ONLY. Permanently locked once session register is Closed.
+      // Daily Attendance Records — Present / Absent / Excused ONLY.
+      // Strictly writable by assigned Class Masters holding effective Class Master permissions (no Principal bypass).
+      // Permanently locked once session register is Closed. Delete reserved for System Owner authorized reset.
       match /attendance_records/{recordId} {
         allow get, list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create: if isValidEnv(env) && isValidId(recordId) && isValidScopedDoc(incoming(), schoolId)
           && incoming().status in ['Present', 'Absent', 'Excused']
           && incoming().sessionId is string && incoming().classId is string
           && isAttendanceRegisterOpen(env, schoolId, incoming().sessionId)
-          && (
-            hasSchoolPermission(env, schoolId, 'manage_school_profile')
-            || isClassMasterForClass(env, schoolId, incoming().classId)
-          );
+          && isClassMasterForAttendanceClass(env, schoolId, incoming().classId);
         allow update: if isValidEnv(env) && isValidId(recordId) && isValidScopedDoc(incoming(), schoolId)
           && existing().schoolId == incoming().schoolId
           && existing().sessionId == incoming().sessionId
@@ -942,11 +961,8 @@ service cloud.firestore {
           && existing().studentId == incoming().studentId
           && incoming().status in ['Present', 'Absent', 'Excused']
           && isAttendanceRegisterOpen(env, schoolId, existing().sessionId)
-          && (
-            hasSchoolPermission(env, schoolId, 'manage_school_profile')
-            || isClassMasterForClass(env, schoolId, existing().classId)
-          );
-        allow delete: if false;
+          && isClassMasterForAttendanceClass(env, schoolId, existing().classId);
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(recordId);
       }
 
       // Principal Signature Versions

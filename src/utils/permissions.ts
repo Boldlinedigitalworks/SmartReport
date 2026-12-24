@@ -123,7 +123,7 @@ export const OFFICIAL_FIVE_ROLES: { key: Exclude<RoleTemplate, 'school_admin'>; 
   {
     key: 'principal',
     title: 'Principal',
-    summary: 'Manages school configuration, staff, school-wide students, sections, subjects, timetables, attendance registers, CA/Exam settings, and monitors examination progress read-only.',
+    summary: 'Manages school configuration, staff, school-wide students, sections, subjects, timetables, CA/Exam settings, and monitors examination and attendance progress read-only.',
   },
   {
     key: 'exam_officer',
@@ -148,11 +148,11 @@ export const ROLE_DASHBOARD_META: Record<
 > = {
   school_admin: {
     title: 'Principal Dashboard',
-    subtitle: 'School configuration, staff & student governance, sections, classes, timetables, attendance registers, and read-only examination monitoring.',
+    subtitle: 'School configuration, staff & student governance, sections, classes, timetables, and read-only examination and attendance monitoring.',
   },
   principal: {
     title: 'Principal Dashboard',
-    subtitle: 'School configuration, staff & student governance, sections, classes, timetables, attendance registers, and read-only examination monitoring.',
+    subtitle: 'School configuration, staff & student governance, sections, classes, timetables, and read-only examination and attendance monitoring.',
   },
   exam_officer: {
     title: 'Exam Officer Dashboard',
@@ -271,8 +271,8 @@ export function buildRoleOrderedMenu(
     isPlatformOwner || templates.has('exam_officer') || hasPermission(permissions, 'verify_results');
   const hasClassMaster =
     templates.has('class_master') ||
-    hasPermission(permissions, 'submit_class_for_approval') ||
-    hasPermission(permissions, 'assign_subject_teachers');
+    hasClassMasterAttendanceAccess(permissions);
+  const canManageAttendance = hasClassMasterAttendanceAccess(permissions);
   const hasSubjectTeacher =
     templates.has('subject_teacher') || hasPermission(permissions, 'enter_ca') || hasPermission(permissions, 'enter_exam');
 
@@ -294,7 +294,9 @@ export function buildRoleOrderedMenu(
     push('class_subjects', 'Class Subject Setup');
     push('teachers', 'Staffs');
     push('students', 'Students');
-    push('attendance', 'Attendance');
+    if (canManageAttendance) {
+      push('attendance', 'Attendance');
+    }
     push('academics', 'CA & EXAM Settings');
     push('timetable', 'Timetable Management');
     push('exam_schedule', 'Examination Schedule');
@@ -319,8 +321,10 @@ export function buildRoleOrderedMenu(
   if (hasExamOfficer) {
     push('classes', hasClassMaster ? 'My Assigned Class' : 'Classes & Subjects');
     push('students', 'Students');
-    if (hasClassMaster) {
+    if (canManageAttendance) {
       push('attendance', 'Attendance');
+    }
+    if (hasClassMaster) {
       push('departments', 'Subjects & Subject Teachers');
     }
     push('timetable', 'School Timetables');
@@ -349,7 +353,9 @@ export function buildRoleOrderedMenu(
   if (hasClassMaster) {
     push('classes', 'My Assigned Class');
     push('students', 'Students');
-    push('attendance', 'Attendance');
+    if (canManageAttendance) {
+      push('attendance', 'Attendance');
+    }
     push('departments', 'Subjects & Subject Teachers');
     push('timetable', hasSubjectTeacher ? 'Class & My Timetable' : 'Class Timetable');
     push('monitoring', 'CA & Exam Monitoring');
@@ -389,6 +395,19 @@ export function hasAnyPermission(
 ): boolean {
   if (!permissions) return false;
   return required.some((perm) => permissions.includes(perm));
+}
+
+/**
+ * Attendance management is strictly restricted to users holding effective
+ * Class Master permissions — never exact role labels and never automatic Principal access.
+ */
+export function hasClassMasterAttendanceAccess(
+  permissions: SchoolPermission[] | undefined
+): boolean {
+  return (
+    hasPermission(permissions, 'submit_class_for_approval') ||
+    hasPermission(permissions, 'assign_subject_teachers')
+  );
 }
 
 export function resolvePrimaryRoleTemplate(

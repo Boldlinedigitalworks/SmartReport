@@ -9,29 +9,39 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { PlatformSettings } from '../../types/smartreport';
+import type { PlatformSettings, School } from '../../types/smartreport';
 import {
   formatByteSize,
   isResetPhraseConfirmed,
+  isSchoolNameConfirmed,
   RESET_CONFIRMATION_PHRASE,
+  type IndividualResetScope,
 } from '../../utils/dataManagement';
 import {
   clearExplicitTestDataInLiveSchools,
   executeCompleteSystemReset,
+  executeIndividualLiveSchoolReset,
   exportFullPlatformBackup,
+  exportSingleSchoolBackup,
+  fetchSingleSchoolResetPreview,
   scanExplicitTestDataInLiveSchools,
   type BackupExportResult,
   type ExplicitTestDataClearResult,
   type ExplicitTestDataScanResult,
+  type IndividualSchoolResetPreview,
+  type IndividualSchoolResetResult,
   type PlatformDataSummary,
   type ResetProgressEvent,
+  type SingleSchoolBackupResult,
   type SystemResetResult,
 } from '../../lib/ownerDataService';
 import { ActionNotice } from '../ActionNotice';
 
 export function DataManagementPanel({
+  ownerUid,
   ownerName,
   ownerEmail,
+  liveSchools,
   settings,
   summary,
   summaryLoading,
@@ -41,8 +51,10 @@ export function DataManagementPanel({
   onTestDataCleared,
   onAuditEvent,
 }: {
+  ownerUid: string;
   ownerName: string;
   ownerEmail: string;
+  liveSchools: School[];
   settings: PlatformSettings;
   summary: PlatformDataSummary | null;
   summaryLoading: boolean;
@@ -69,6 +81,29 @@ export function DataManagementPanel({
   const [showClearTestModal, setShowClearTestModal] = useState(false);
   const [clearingTestData, setClearingTestData] = useState(false);
   const [clearTestResult, setClearTestResult] = useState<ExplicitTestDataClearResult | null>(null);
+
+  // Individual Live School Reset state (school identity strictly preserved by default)
+  const [selectedSchoolId, setSelectedSchoolId] = useState('');
+  const [schoolScope, setSchoolScope] = useState<IndividualResetScope>({
+    academic: true,
+    operational: false,
+    configuration: false,
+  });
+  const [schoolPreviewLoading, setSchoolPreviewLoading] = useState(false);
+  const [schoolPreview, setSchoolPreview] = useState<IndividualSchoolResetPreview | null>(null);
+  const [schoolBackupLoading, setSchoolBackupLoading] = useState(false);
+  const [schoolBackup, setSchoolBackup] = useState<SingleSchoolBackupResult | null>(null);
+  const [showSingleResetModal, setShowSingleResetModal] = useState(false);
+  const [typedSchoolName, setTypedSchoolName] = useState('');
+  const [singleResetRunning, setSingleResetRunning] = useState(false);
+  const [singleResetProgress, setSingleResetProgress] = useState<ResetProgressEvent | null>(null);
+  const [singleResetResult, setSingleResetResult] = useState<IndividualSchoolResetResult | null>(null);
+
+  const selectedSchool = liveSchools.find((s) => s.id === selectedSchoolId) ?? null;
+  const hasSelectedScope = schoolScope.academic || schoolScope.operational || schoolScope.configuration;
+  const hasVerifiedSchoolBackup = Boolean(
+    schoolBackup && selectedSchool && schoolBackup.schoolId === selectedSchool.id && schoolBackup.checksumHex.length >= 16
+  );
 
   const handleExportBackup = async () => {
     if (backingUp) return;
@@ -169,6 +204,101 @@ export function DataManagementPanel({
       setNotice({ message: `Cleanup failed: ${msg}`, kind: 'error' });
     } finally {
       setClearingTestData(false);
+    }
+  };
+
+  const handleSelectIndividualSchool = (nextId: string) => {
+    setSelectedSchoolId(nextId);
+    setSchoolPreview(null);
+    setSchoolBackup(null);
+    setSingleResetResult(null);
+    setTypedSchoolName('');
+    setShowSingleResetModal(false);
+  };
+
+  const handlePreviewIndividualSchool = async () => {
+    if (!selectedSchool || schoolPreviewLoading) return;
+    setSchoolPreviewLoading(true);
+    setNotice(null);
+    try {
+      const preview = await fetchSingleSchoolResetPreview(selectedSchool.id);
+      setSchoolPreview(preview);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to scan selected school.';
+      setNotice({ message: `School scan failed: ${msg}`, kind: 'error' });
+    } finally {
+      setSchoolPreviewLoading(false);
+    }
+  };
+
+  const handleExportIndividualBackup = async () => {
+    if (!selectedSchool || schoolBackupLoading) return;
+    setSchoolBackupLoading(true);
+    setNotice(null);
+    try {
+      const result = await exportSingleSchoolBackup(selectedSchool.id, ownerName);
+      setSchoolBackup(result);
+      setNotice({
+        message: `School backup downloaded: ${result.filename} (${formatByteSize(result.totalBytes)}).`,
+        kind: 'success',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to export school backup.';
+      setNotice({ message: `School backup failed: ${msg}`, kind: 'error' });
+    } finally {
+      setSchoolBackupLoading(false);
+    }
+  };
+
+  const handleExecuteIndividualReset = async () => {
+    if (
+      !selectedSchool ||
+      !schoolBackup ||
+      !hasSelectedScope ||
+      singleResetRunning ||
+      !isSchoolNameConfirmed(typedSchoolName, selectedSchool.name)
+    ) {
+      return;
+    }
+    setSingleResetRunning(true);
+    setSingleResetResult(null);
+    setSingleResetProgress({
+      stage: 'Verifying target school and backup...',
+      completedDocs: 0,
+      detail: selectedSchool.name,
+    });
+    try {
+      const res = await executeIndividualLiveSchoolReset({
+        schoolId: selectedSchool.id,
+        schoolName: selectedSchool.name,
+        scope: schoolScope,
+        typedSchoolName,
+        backup: schoolBackup,
+        actorUid: ownerUid,
+        actorName: ownerName,
+        onProgress: (ev) => setSingleResetProgress(ev),
+      });
+      setSingleResetResult(res);
+      setShowSingleResetModal(false);
+      setTypedSchoolName('');
+      setSchoolPreview(null);
+      await onRefreshSummary();
+      setNotice({
+        message: res.summaryText,
+        kind: res.status === 'Success' ? 'success' : 'error',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Individual school reset failed.';
+      await onAuditEvent(
+        'Individual Live School Reset Failed',
+        'live_school_reset',
+        selectedSchool.id,
+        msg
+      ).catch(() => undefined);
+      setNotice({ message: `School reset failed: ${msg}`, kind: 'error' });
+    } finally {
+      setSingleResetRunning(false);
+      setSingleResetProgress(null);
     }
   };
 
@@ -283,7 +413,7 @@ export function DataManagementPanel({
               Step 1 — Export Recoverable Backup (JSON)
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Downloads a complete local snapshot of all Live Schools, legacy Test Environment schools, all 22 academic subcollections, registration requests, staff invitation/activation records, platform settings, releases, and audit logs. Zero cloud storage cost.
+              Downloads a complete local snapshot of all Live Schools, legacy Test Environment schools, all 24 academic and operational subcollections, registration requests, staff invitation/activation records, platform settings, releases, and audit logs. Zero cloud storage cost.
             </p>
           </div>
           <button
@@ -421,6 +551,229 @@ export function DataManagementPanel({
         )}
       </div>
 
+      {/* Individual Live School Reset (System Owner Only) */}
+      <div className="bg-white border-2 border-amber-300 rounded-lg p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <h2 className="text-base font-bold text-slate-950 flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-amber-700" aria-hidden="true" />
+              Individual Live School Reset (Single School Only)
+            </h2>
+            <p className="text-xs text-slate-700 leading-relaxed">
+              Reset selected data categories for one specific Live School without affecting any other school. Every deleted record is checked for an exact <span className="font-mono">schoolId</span> match. The school&apos;s identity and registration document (name, logo, code, contact details, status, and creation metadata) are strictly preserved by default.
+            </p>
+          </div>
+        </div>
+
+        {liveSchools.length === 0 ? (
+          <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded p-3">
+            No Live Schools are currently registered.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-slate-800">Select Target Live School</span>
+                <select
+                  value={selectedSchoolId}
+                  onChange={(e) => handleSelectIndividualSchool(e.target.value)}
+                  disabled={singleResetRunning}
+                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-amber-500"
+                >
+                  <option value="">-- Choose one Live School --</option>
+                  {liveSchools.map((sch) => (
+                    <option key={sch.id} value={sch.id}>
+                      {sch.name} — {sch.id} ({sch.status})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={!selectedSchool || schoolPreviewLoading || singleResetRunning}
+                  onClick={handlePreviewIndividualSchool}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-slate-300 bg-white text-slate-800 rounded-md hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${schoolPreviewLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  {schoolPreviewLoading ? 'Scanning...' : 'Scan / Preview Counts'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedSchool || schoolBackupLoading || singleResetRunning}
+                  onClick={handleExportIndividualBackup}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900 disabled:opacity-50"
+                >
+                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                  {schoolBackupLoading ? 'Exporting Backup...' : 'Export & Verify School Backup (.json)'}
+                </button>
+              </div>
+            </div>
+
+            {selectedSchool && (
+              <div className="bg-slate-50 border border-slate-200 rounded-md p-3.5 text-xs flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-slate-950">{selectedSchool.name}</p>
+                  <p className="text-slate-600 font-mono">
+                    ID: {selectedSchool.id} · Status: {selectedSchool.status}
+                  </p>
+                </div>
+                <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded">
+                  School Identity &amp; Registration Preserved
+                </span>
+              </div>
+            )}
+
+            {/* Reset Scope Checkboxes */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <label className="flex items-start gap-2.5 p-3 border border-slate-200 rounded-md cursor-pointer hover:bg-slate-50">
+                <input
+                  type="checkbox"
+                  checked={schoolScope.academic}
+                  disabled={singleResetRunning}
+                  onChange={(e) => setSchoolScope((prev) => ({ ...prev, academic: e.target.checked }))}
+                  className="mt-0.5 rounded border-slate-300"
+                />
+                <span>
+                  <span className="font-semibold text-slate-900 block">Academic Records</span>
+                  <span className="text-[11px] text-slate-600">
+                    Students, assessments, report cards, corrections, attendance registers/records, timetables, exam schedules, sessions, terms, and linked QR verifications.
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2.5 p-3 border border-slate-200 rounded-md cursor-pointer hover:bg-slate-50">
+                <input
+                  type="checkbox"
+                  checked={schoolScope.operational}
+                  disabled={singleResetRunning}
+                  onChange={(e) => setSchoolScope((prev) => ({ ...prev, operational: e.target.checked }))}
+                  className="mt-0.5 rounded border-slate-300"
+                />
+                <span>
+                  <span className="font-semibold text-slate-900 block">Operational Records</span>
+                  <span className="text-[11px] text-slate-600">
+                    Staff members, subject assignments, invitations, notifications, school audit logs, signatures, and linked user links/activation codes/Staff ID index.
+                  </span>
+                </span>
+              </label>
+              <label className="flex items-start gap-2.5 p-3 border border-slate-200 rounded-md cursor-pointer hover:bg-slate-50">
+                <input
+                  type="checkbox"
+                  checked={schoolScope.configuration}
+                  disabled={singleResetRunning}
+                  onChange={(e) => setSchoolScope((prev) => ({ ...prev, configuration: e.target.checked }))}
+                  className="mt-0.5 rounded border-slate-300"
+                />
+                <span>
+                  <span className="font-semibold text-slate-900 block">Configuration Records</span>
+                  <span className="text-[11px] text-slate-600">
+                    Classes, departments/sections, arms, subjects, assessment configs, grading scales, and remark configurations.
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            {schoolPreview && selectedSchool && schoolPreview.schoolId === selectedSchool.id && (
+              <div className="border border-slate-200 rounded-md p-4 bg-slate-50 space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-slate-900">
+                    Preview for {schoolPreview.schoolName} ({schoolPreview.totalDocs} total scoped doc(s) across school)
+                  </p>
+                  <span className="text-slate-500">
+                    Scanned {new Date(schoolPreview.scannedAt).toLocaleTimeString()}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {Object.entries(schoolPreview.subcollectionCounts)
+                    .filter(([, count]) => count > 0)
+                    .map(([name, count]) => (
+                      <div key={name} className="bg-white border border-slate-200 rounded px-2.5 py-1.5 flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] text-slate-600 truncate">{name}</span>
+                        <span className="font-mono font-semibold text-slate-900">{count}</span>
+                      </div>
+                    ))}
+                  {Object.entries(schoolPreview.topCollectionCounts)
+                    .filter(([, count]) => count > 0)
+                    .map(([name, count]) => (
+                      <div key={name} className="bg-white border border-amber-200 rounded px-2.5 py-1.5 flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] text-amber-800 truncate">{name}</span>
+                        <span className="font-mono font-semibold text-amber-950">{count}</span>
+                      </div>
+                    ))}
+                </div>
+                {schoolPreview.totalDocs === 0 && (
+                  <p className="text-emerald-800">No subcollection or linked operational documents currently exist for this school.</p>
+                )}
+              </div>
+            )}
+
+            {hasVerifiedSchoolBackup && schoolBackup && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-md p-3 text-xs text-emerald-950 space-y-1">
+                <p className="font-semibold flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                  Verified school backup ready: <span className="font-mono">{schoolBackup.filename}</span> ({formatByteSize(schoolBackup.totalBytes)})
+                </p>
+                <p className="text-emerald-900">
+                  Bound to <span className="font-mono">{schoolBackup.schoolId}</span> · {schoolBackup.subcollectionDocCount} subcollection doc(s) · {schoolBackup.linkedTopDocCount} linked top-level doc(s)
+                </p>
+                <p className="font-mono text-[11px] text-emerald-800 break-all">
+                  SHA-256: {schoolBackup.checksumHex}
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <p className="text-[11px] text-slate-600">
+                {!selectedSchool
+                  ? 'Select a school, select at least one scope, and export a verified backup to enable reset.'
+                  : !hasSelectedScope
+                  ? 'Select at least one reset scope category above.'
+                  : !hasVerifiedSchoolBackup
+                  ? 'Step required: Export & verify a backup for this exact school before resetting.'
+                  : 'Backup verified for this school. Click Reset Selected School to confirm by exact school name.'}
+              </p>
+              <button
+                type="button"
+                disabled={!selectedSchool || !hasSelectedScope || !hasVerifiedSchoolBackup || singleResetRunning}
+                onClick={() => {
+                  setTypedSchoolName('');
+                  setShowSingleResetModal(true);
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-amber-700 text-white rounded-md hover:bg-amber-800 disabled:opacity-40 whitespace-nowrap"
+              >
+                <Trash2 className="w-4 h-4" aria-hidden="true" />
+                Reset Selected School...
+              </button>
+            </div>
+          </div>
+        )}
+
+        {singleResetResult && (
+          <div
+            className={`rounded-md border p-4 text-xs space-y-1.5 ${
+              singleResetResult.status === 'Success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                : 'bg-red-50 border-red-200 text-red-900'
+            }`}
+          >
+            <p className="font-semibold">{singleResetResult.summaryText}</p>
+            <p className="font-mono text-[11px]">
+              Operation ID: {singleResetResult.operationId} · Status: {singleResetResult.status} · Total Deleted: {singleResetResult.totalDeleted} · Skipped Ambiguous: {singleResetResult.skippedAmbiguousDocs}
+            </p>
+            <p className="text-[11px]">
+              Recorded permanently in <span className="font-mono">platform_audit_logs</span> with backup checksum <span className="font-mono">{singleResetResult.backupChecksumHex.slice(0, 24)}...</span>
+            </p>
+            {singleResetResult.errors.length > 0 && (
+              <ul className="list-disc pl-5 space-y-0.5 text-red-800">
+                {singleResetResult.errors.map((err, i) => (
+                  <li key={i}>{err}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Controlled Complete System Reset */}
       <div className="bg-white border-2 border-red-200 rounded-lg p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -452,7 +805,7 @@ export function DataManagementPanel({
             <p className="font-semibold text-red-950">Deleted by this reset</p>
             <ul className="list-disc pl-4 text-red-900 space-y-0.5">
               <li>All legacy Test Environment schools and subcollections</li>
-              <li>All Live Schools and all 22 academic/operational subcollections</li>
+              <li>All Live Schools and all 24 academic/operational subcollections</li>
               <li>All school registration requests (<span className="font-mono">school_registrations</span>)</li>
               <li>All staff invitations, activation codes &amp; Staff ID lookup records</li>
               <li>All <span className="font-mono">user_school_links</span> (revokes all old school logins)</li>
@@ -677,6 +1030,100 @@ export function DataManagementPanel({
                 className="px-4 py-2 text-xs font-semibold bg-amber-700 text-white rounded-md hover:bg-amber-800 disabled:opacity-50"
               >
                 {clearingTestData ? 'Clearing...' : 'Confirm Cleanup'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Individual Live School Reset Final Confirmation Modal */}
+      {showSingleResetModal && selectedSchool && schoolBackup && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="single-reset-title"
+        >
+          <div className="bg-white rounded-lg border-2 border-amber-400 shadow-xl max-w-lg w-full p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <h3 id="single-reset-title" className="text-base font-bold text-slate-950 flex items-center gap-2">
+                <AlertTriangle className="w-5 h-5 text-amber-700" aria-hidden="true" />
+                Confirm Individual Live School Reset
+              </h3>
+              {!singleResetRunning && (
+                <button
+                  type="button"
+                  onClick={() => setShowSingleResetModal(false)}
+                  aria-label="Close individual reset confirmation"
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+            <div className="bg-amber-50 border border-amber-200 rounded p-3 text-xs text-amber-950 space-y-1">
+              <p>
+                Target school: <strong>{selectedSchool.name}</strong> (<span className="font-mono">{selectedSchool.id}</span>)
+              </p>
+              <p>
+                Selected scope:{' '}
+                <strong>
+                  {[
+                    schoolScope.academic ? 'Academic' : '',
+                    schoolScope.operational ? 'Operational' : '',
+                    schoolScope.configuration ? 'Configuration' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
+                </strong>
+              </p>
+              <p>
+                Verified backup: <span className="font-mono">{schoolBackup.filename}</span>
+              </p>
+              <p className="text-emerald-900 font-semibold">
+                Other schools and this school&apos;s identity/registration root record remain strictly preserved.
+              </p>
+            </div>
+            <p className="text-sm text-slate-700">
+              Type the exact school name <strong className="text-slate-950">{selectedSchool.name}</strong> below to authorize this scoped reset.
+            </p>
+            <input
+              type="text"
+              autoFocus
+              disabled={singleResetRunning}
+              value={typedSchoolName}
+              onChange={(e) => setTypedSchoolName(e.target.value)}
+              placeholder={selectedSchool.name}
+              aria-label={`Type ${selectedSchool.name} to confirm`}
+              className="w-full px-3 py-2 border border-amber-400 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-amber-500"
+            />
+            {singleResetProgress && (
+              <div className="bg-slate-50 border border-slate-200 rounded p-3 text-xs text-slate-800 space-y-1">
+                <p className="font-semibold flex items-center gap-2">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-amber-700" aria-hidden="true" />
+                  {singleResetProgress.stage}
+                </p>
+                <p className="text-slate-600 font-mono">
+                  Documents removed so far: {singleResetProgress.completedDocs}
+                </p>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={singleResetRunning}
+                onClick={() => setShowSingleResetModal(false)}
+                className="px-4 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50 disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={singleResetRunning || !isSchoolNameConfirmed(typedSchoolName, selectedSchool.name)}
+                onClick={handleExecuteIndividualReset}
+                className="px-4 py-2 text-xs font-semibold bg-amber-700 text-white rounded-md hover:bg-amber-800 disabled:opacity-40"
+              >
+                {singleResetRunning ? 'Resetting School...' : 'Confirm Scoped School Reset'}
               </button>
             </div>
           </div>

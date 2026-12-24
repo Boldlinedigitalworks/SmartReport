@@ -12,11 +12,16 @@ import {
 import { db, testConnection } from './firebase';
 import {
   buildResetSummaryText,
+  isDocOwnedBySchool,
   isExplicitlyFlaggedTestRecord,
+  resolveResetSubcollections,
+  resolveResetTopCollections,
   SCHOOL_SUBCOLLECTIONS,
   TEST_DATA_SCANNABLE_SUBCOLLECTIONS,
+  validateIndividualResetPreconditions,
+  type IndividualResetScope,
 } from '../utils/dataManagement';
-import { sha256Hex } from '../utils/security';
+import { makeUniqueId, sha256Hex } from '../utils/security';
 
 const DELETE_BATCH_SIZE = 200;
 
@@ -553,3 +558,348 @@ export async function clearExplicitTestDataInLiveSchools(
     errors,
   };
 }
+
+export interface SingleSchoolBackupResult {
+  schoolId: string;
+  schoolName: string;
+  filename: string;
+  createdAt: string;
+  checksumHex: string;
+  totalBytes: number;
+  subcollectionDocCount: number;
+  linkedTopDocCount: number;
+}
+
+export interface IndividualSchoolResetPreview {
+  schoolId: string;
+  schoolName: string;
+  schoolStatus: string;
+  scannedAt: string;
+  subcollectionCounts: Record<string, number>;
+  topCollectionCounts: Record<string, number>;
+  totalDocs: number;
+}
+
+export interface IndividualSchoolResetResult {
+  operationId: string;
+  status: 'Success' | 'Partial' | 'Failed';
+  schoolId: string;
+  schoolName: string;
+  scope: IndividualResetScope;
+  backupFilename: string;
+  backupChecksumHex: string;
+  startedAt: string;
+  completedAt: string;
+  deletedSubDocs: Record<string, number>;
+  deletedTopDocs: Record<string, number>;
+  totalDeleted: number;
+  skippedAmbiguousDocs: number;
+  errors: string[];
+  summaryText: string;
+}
+
+export async function fetchSingleSchoolResetPreview(
+  schoolId: string
+): Promise<IndividualSchoolResetPreview> {
+  const cleanId = schoolId.trim();
+  const root = `environments/live/schools/${cleanId}`;
+  const schoolSnap = await getDoc(doc(db, root));
+  if (!schoolSnap.exists()) {
+    throw new Error(`Live school "${cleanId}" was not found.`);
+  }
+  const schoolData = schoolSnap.data() as { name?: string; status?: string };
+  const subcollectionCounts: Record<string, number> = {};
+  let totalDocs = 0;
+
+  for (const sub of SCHOOL_SUBCOLLECTIONS) {
+    try {
+      const snap = await getDocs(collection(db, `${root}/${sub}`));
+      subcollectionCounts[sub] = snap.size;
+      totalDocs += snap.size;
+    } catch {
+      subcollectionCounts[sub] = 0;
+    }
+  }
+
+  const topCollectionCounts: Record<string, number> = {};
+  const topNames = [
+    'user_school_links',
+    'staff_invitations',
+    'activation_codes',
+    'staff_id_index',
+    'report_verifications',
+  ];
+  for (const col of topNames) {
+    try {
+      const docs = await fetchAllDocsInCollection(col);
+      const count = docs.filter((d) => isDocOwnedBySchool(d.data, cleanId)).length;
+      topCollectionCounts[col] = count;
+      totalDocs += count;
+    } catch {
+      topCollectionCounts[col] = 0;
+    }
+  }
+
+  return {
+    schoolId: cleanId,
+    schoolName: String(schoolData.name ?? cleanId),
+    schoolStatus: String(schoolData.status ?? 'Unknown'),
+    scannedAt: new Date().toISOString(),
+    subcollectionCounts,
+    topCollectionCounts,
+    totalDocs,
+  };
+}
+
+export async function exportSingleSchoolBackup(
+  schoolId: string,
+  actorName: string
+): Promise<SingleSchoolBackupResult> {
+  const cleanId = schoolId.trim();
+  const createdAt = new Date().toISOString();
+  const root = `environments/live/schools/${cleanId}`;
+  const schoolSnap = await getDoc(doc(db, root));
+  if (!schoolSnap.exists()) {
+    throw new Error(`Live school "${cleanId}" could not be found for backup.`);
+  }
+  const schoolData = schoolSnap.data() as Record<string, unknown>;
+  const schoolName = String(schoolData.name ?? cleanId);
+
+  const subcollections: Record<string, Array<{ id: string; data: Record<string, unknown> }>> = {};
+  let subcollectionDocCount = 0;
+  for (const sub of SCHOOL_SUBCOLLECTIONS) {
+    const docs = await fetchAllDocsInCollection(`${root}/${sub}`);
+    subcollections[sub] = docs.map((d) => ({ id: d.id, data: d.data }));
+    subcollectionDocCount += docs.length;
+  }
+
+  const linkedTopCollections: Record<string, Array<{ id: string; data: Record<string, unknown> }>> = {};
+  let linkedTopDocCount = 0;
+  const topNames = [
+    'user_school_links',
+    'staff_invitations',
+    'activation_codes',
+    'staff_id_index',
+    'report_verifications',
+  ];
+  for (const col of topNames) {
+    try {
+      const docs = await fetchAllDocsInCollection(col);
+      const owned = docs
+        .filter((d) => isDocOwnedBySchool(d.data, cleanId))
+        .map((d) => ({ id: d.id, data: d.data }));
+      linkedTopCollections[col] = owned;
+      linkedTopDocCount += owned.length;
+    } catch {
+      linkedTopCollections[col] = [];
+    }
+  }
+
+  const payload = {
+    schema: 'smartreport_single_school_backup_v1',
+    schoolId: cleanId,
+    schoolName,
+    createdAt,
+    createdBy: actorName,
+    schoolRoot: schoolData,
+    subcollections,
+    linkedTopCollections,
+  };
+
+  const json = JSON.stringify(payload, null, 2);
+  const checksumHex = await sha256Hex(json);
+  const safeName = schoolName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40) || cleanId;
+  const stamp = createdAt.replace(/[:.]/g, '-').slice(0, 19);
+  const filename = `smartreport-school-backup-${safeName}-${stamp}.json`;
+
+  const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+
+  return {
+    schoolId: cleanId,
+    schoolName,
+    filename,
+    createdAt,
+    checksumHex,
+    totalBytes: blob.size,
+    subcollectionDocCount,
+    linkedTopDocCount,
+  };
+}
+
+export async function executeIndividualLiveSchoolReset(params: {
+  schoolId: string;
+  schoolName: string;
+  scope: IndividualResetScope;
+  typedSchoolName: string;
+  backup: SingleSchoolBackupResult | null;
+  actorUid: string;
+  actorName: string;
+  onProgress?: (event: ResetProgressEvent) => void;
+}): Promise<IndividualSchoolResetResult> {
+  const startedAt = new Date().toISOString();
+  const operationId = makeUniqueId('sreset');
+  const check = validateIndividualResetPreconditions({
+    schoolId: params.schoolId,
+    schoolName: params.schoolName,
+    scope: params.scope,
+    typedSchoolName: params.typedSchoolName,
+    backupSchoolId: params.backup?.schoolId,
+    backupChecksumHex: params.backup?.checksumHex,
+  });
+  if (!check.valid || !params.backup) {
+    throw new Error(check.error || 'Individual reset preconditions failed.');
+  }
+
+  const cleanId = params.schoolId.trim();
+  const root = `environments/live/schools/${cleanId}`;
+  const subcollections = resolveResetSubcollections(params.scope);
+  const topCollections = resolveResetTopCollections(params.scope);
+  const deletedSubDocs: Record<string, number> = {};
+  const deletedTopDocs: Record<string, number> = {};
+  const errors: string[] = [];
+  let totalDeleted = 0;
+  let skippedAmbiguousDocs = 0;
+
+  // Verify root school doc still exists and matches selected school before modifying anything.
+  const rootSnap = await getDoc(doc(db, root));
+  if (!rootSnap.exists()) {
+    throw new Error(`Target Live School "${cleanId}" no longer exists. Aborting reset.`);
+  }
+
+  // 1. Delete ONLY explicitly owned docs inside selected subcollections.
+  // The root school identity & registration document is strictly PRESERVED.
+  for (const sub of subcollections) {
+    const colPath = `${root}/${sub}`;
+    deletedSubDocs[sub] = 0;
+    params.onProgress?.({
+      stage: `Clearing ${sub.replace(/_/g, ' ')}`,
+      completedDocs: totalDeleted,
+      detail: params.schoolName,
+    });
+    try {
+      const docs = await fetchAllDocsInCollection(colPath);
+      const ownedRefs: DocumentReference[] = [];
+      for (const d of docs) {
+        if (isDocOwnedBySchool(d.data, cleanId)) {
+          ownedRefs.push(d.ref);
+        } else {
+          skippedAmbiguousDocs += 1;
+        }
+      }
+      for (let i = 0; i < ownedRefs.length; i += DELETE_BATCH_SIZE) {
+        const chunk = ownedRefs.slice(i, i + DELETE_BATCH_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((ref) => batch.delete(ref));
+        await batch.commit();
+        deletedSubDocs[sub] += chunk.length;
+        totalDeleted += chunk.length;
+        params.onProgress?.({
+          stage: `Clearing ${sub.replace(/_/g, ' ')}`,
+          completedDocs: totalDeleted,
+          detail: params.schoolName,
+        });
+      }
+    } catch (err) {
+      errors.push(`${sub}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // 2. Delete ONLY explicitly owned top-level operational/verification docs for this exact schoolId.
+  for (const col of topCollections) {
+    deletedTopDocs[col] = 0;
+    params.onProgress?.({
+      stage: `Clearing linked ${col.replace(/_/g, ' ')}`,
+      completedDocs: totalDeleted,
+      detail: params.schoolName,
+    });
+    try {
+      const docs = await fetchAllDocsInCollection(col);
+      const ownedRefs = docs
+        .filter((d) => isDocOwnedBySchool(d.data, cleanId))
+        .map((d) => d.ref);
+      for (let i = 0; i < ownedRefs.length; i += DELETE_BATCH_SIZE) {
+        const chunk = ownedRefs.slice(i, i + DELETE_BATCH_SIZE);
+        const batch = writeBatch(db);
+        chunk.forEach((ref) => batch.delete(ref));
+        await batch.commit();
+        deletedTopDocs[col] += chunk.length;
+        totalDeleted += chunk.length;
+        params.onProgress?.({
+          stage: `Clearing linked ${col.replace(/_/g, ' ')}`,
+          completedDocs: totalDeleted,
+          detail: params.schoolName,
+        });
+      }
+    } catch (err) {
+      errors.push(`${col}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const completedAt = new Date().toISOString();
+  const status: IndividualSchoolResetResult['status'] =
+    errors.length === 0 ? 'Success' : totalDeleted > 0 ? 'Partial' : 'Failed';
+  const scopeLabels = [
+    params.scope.academic ? 'Academic' : '',
+    params.scope.operational ? 'Operational' : '',
+    params.scope.configuration ? 'Configuration' : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+  const summaryText =
+    status === 'Success'
+      ? `Reset "${params.schoolName}" (${scopeLabels}): removed ${totalDeleted} document(s); school identity preserved${skippedAmbiguousDocs > 0 ? `; skipped ${skippedAmbiguousDocs} ambiguous record(s)` : ''}.`
+      : status === 'Partial'
+      ? `Partial reset for "${params.schoolName}": removed ${totalDeleted} document(s), ${errors.length} error(s). School identity preserved.`
+      : `Reset failed for "${params.schoolName}": ${errors.length} error(s).`;
+
+  // 3. Permanently record operation in platform_audit_logs (stays within isValidAuditLog length constraints)
+  try {
+    const { setDoc } = await import('firebase/firestore');
+    await setDoc(doc(db, 'platform_audit_logs', operationId), {
+      id: operationId,
+      scope: 'platform',
+      actorUid: params.actorUid.slice(0, 128),
+      actorName: params.actorName.slice(0, 160),
+      action: `Individual Live School Reset (${status})`.slice(0, 120),
+      targetType: 'live_school_reset',
+      targetId: cleanId.slice(0, 128),
+      previousValue: `Scope: ${scopeLabels} | Backup: ${params.backup.filename} | SHA256: ${params.backup.checksumHex.slice(0, 24)}`,
+      newValue: `Deleted: ${totalDeleted} | SkippedAmbiguous: ${skippedAmbiguousDocs} | Started: ${startedAt} | Ended: ${completedAt}`,
+      reason: errors.length > 0 ? errors.join(' ; ').slice(0, 500) : `Authorized reset for ${params.schoolName}; school identity preserved.`,
+      timestamp: completedAt,
+    });
+  } catch (auditErr) {
+    errors.push(`platform_audit_logs write failed: ${auditErr instanceof Error ? auditErr.message : String(auditErr)}`);
+  }
+
+  return {
+    operationId,
+    status,
+    schoolId: cleanId,
+    schoolName: params.schoolName,
+    scope: params.scope,
+    backupFilename: params.backup.filename,
+    backupChecksumHex: params.backup.checksumHex,
+    startedAt,
+    completedAt,
+    deletedSubDocs,
+    deletedTopDocs,
+    totalDeleted,
+    skippedAmbiguousDocs,
+    errors,
+    summaryText,
+  };
+}
+

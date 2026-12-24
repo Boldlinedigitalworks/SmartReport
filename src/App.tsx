@@ -21,6 +21,7 @@ import {
   auth,
   authPersistenceReady,
   googleProvider,
+  isTransientConnectionError,
   PLATFORM_OWNER_EMAIL,
   testConnection,
 } from './lib/firebase';
@@ -576,6 +577,11 @@ function SmartReportApp() {
         } else if (/resource[-_ ]exhausted|quota exceeded/i.test(msg)) {
           setWorkspaceNotice({
             message: toUserFriendlyMessage(err, 'general'),
+            kind: 'error',
+          });
+        } else if (isTransientConnectionError(err)) {
+          setWorkspaceNotice({
+            message: 'Connection interrupted briefly. Reconnecting to live records automatically...',
             kind: 'error',
           });
         }

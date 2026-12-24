@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -1186,24 +1186,30 @@ export function ClassResultsApprovalPanel({
   principalDisplayName: string;
   processingMaintenance?: { underMaintenance: boolean; reason: string };
   publicationMaintenance?: { underMaintenance: boolean; reason: string };
-  onSubmitClassForApproval: (classId: string) => void;
-  onVerifyClass?: (classId: string, rows: ClassResultSummaryRow[]) => void;
+  onSubmitClassForApproval: (classId: string) => Promise<{ ok: boolean; error?: string }> | void;
+  onVerifyClass?: (classId: string, rows: ClassResultSummaryRow[]) => Promise<{ ok: boolean; error?: string }> | void;
   onApproveClass: (
     classId: string,
     rows: ClassResultSummaryRow[],
     overrides: Record<string, { teacherRemark?: string; principalRemark?: string; reason?: string }>
-  ) => void;
-  onReturnClass: (classId: string, reason: string) => void;
-  onPublishSnapshots?: (classId: string) => void;
+  ) => Promise<{ ok: boolean; error?: string }> | void;
+  onReturnClass: (classId: string, reason: string) => Promise<{ ok: boolean; error?: string }> | void;
+  onPublishSnapshots?: (classId: string) => Promise<{ ok: boolean; error?: string; count?: number }> | void;
 }) {
   const [classId, setClassId] = useState(dataset.classes[0]?.id ?? '');
+  useEffect(() => {
+    if ((!classId || !dataset.classes.some((c) => c.id === classId)) && dataset.classes.length > 0) {
+      setClassId(dataset.classes[0].id);
+    }
+  }, [classId, dataset.classes]);
   const [returnReason, setReturnReason] = useState('');
   const [overrides, setOverrides] = useState<
     Record<string, { teacherRemark?: string; principalRemark?: string; reason?: string }>
   >({});
   const [editingRemarksFor, setEditingRemarksFor] = useState<string | null>(null);
   const [previewCard, setPreviewCard] = useState<ReportCardSnapshot | null>(null);
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback] = useState<{ message: string; kind: 'success' | 'error' } | null>(null);
+  const [isWorking, setIsWorking] = useState(false);
 
   const schoolClass = dataset.classes.find((c) => c.id === classId);
   const gradeBands = dataset.gradingConfigs[0]?.bands ?? [];
@@ -1228,7 +1234,7 @@ export function ClassResultsApprovalPanel({
   const submittedCount = summaries.filter((r) =>
     ['Submitted', 'Resubmitted'].includes(r.overallStatus)
   ).length;
-  const readyForPrincipalApproval = summaries.filter((r) => r.overallStatus === 'Verified');
+  const readyToFinalize = summaries.filter((r) => r.overallStatus === 'Verified');
   const classSnapshots = dataset.reportCards.filter(
     (rc) =>
       rc.classId === classId &&
@@ -1321,7 +1327,14 @@ export function ClassResultsApprovalPanel({
       {publicationMaintenance?.underMaintenance && (
         <MaintenanceNotice moduleLabel="Report-Card Publication" reason={publicationMaintenance.reason} />
       )}
-      <ActionNotice message={feedback} kind="success" duration="4s" onDismiss={() => setFeedback('')} />
+      {feedback && (
+        <ActionNotice
+          message={feedback.message}
+          kind={feedback.kind}
+          duration={feedback.kind === 'error' ? '6s' : '4s'}
+          onDismiss={() => setFeedback(null)}
+        />
+      )}
 
       <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">
@@ -1485,18 +1498,36 @@ export function ClassResultsApprovalPanel({
             />
             <button
               type="button"
-              onClick={() => {
-                onReturnClass(
-                  classId,
-                  returnReason.trim() || 'Please review incomplete or flagged subject scores.'
-                );
-                setReturnReason('');
-                setFeedback('Class results returned for correction.');
+              disabled={isWorking || !classId}
+              onClick={async () => {
+                if (isWorking) return;
+                setIsWorking(true);
+                setFeedback(null);
+                try {
+                  const res = await onReturnClass(
+                    classId,
+                    returnReason.trim() || 'Please review incomplete or flagged subject scores.'
+                  );
+                  if (res && !res.ok) {
+                    setFeedback({
+                      message: res.error || 'Could not return class results. Existing records were preserved.',
+                      kind: 'error',
+                    });
+                    return;
+                  }
+                  setReturnReason('');
+                  setFeedback({
+                    message: 'Class results returned for correction and saved.',
+                    kind: 'success',
+                  });
+                } finally {
+                  setIsWorking(false);
+                }
               }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium border border-red-300 text-red-700 rounded hover:bg-red-50 whitespace-nowrap"
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium border border-red-300 text-red-700 rounded hover:bg-red-50 whitespace-nowrap disabled:opacity-40"
             >
               <RotateCcw className="w-4 h-4" aria-hidden="true" />
-              Return
+              {isWorking ? 'Saving...' : 'Return'}
             </button>
           </div>
         ) : (
@@ -1507,48 +1538,101 @@ export function ClassResultsApprovalPanel({
           {canSubmitForApproval && !processingMaintenance?.underMaintenance && (
             <button
               type="button"
-              disabled={completeCount === 0}
-              onClick={() => {
-                onSubmitClassForApproval(classId);
-                setFeedback('Completed class results submitted to the Exam Officer for verification.');
+              disabled={completeCount === 0 || isWorking}
+              onClick={async () => {
+                if (isWorking) return;
+                setIsWorking(true);
+                setFeedback(null);
+                try {
+                  const res = await onSubmitClassForApproval(classId);
+                  if (res && !res.ok) {
+                    setFeedback({
+                      message: res.error || 'Could not submit class results. Existing records were preserved.',
+                      kind: 'error',
+                    });
+                    return;
+                  }
+                  setFeedback({
+                    message: 'Completed class results submitted to the Exam Officer for verification.',
+                    kind: 'success',
+                  });
+                } finally {
+                  setIsWorking(false);
+                }
               }}
               className="px-4 py-2 text-sm font-medium bg-white border border-slate-300 text-slate-900 rounded-md hover:bg-slate-50 disabled:opacity-40"
             >
-              Submit for Verification ({completeCount})
+              {isWorking ? 'Submitting...' : `Submit for Verification (${completeCount})`}
             </button>
           )}
           {canVerify && onVerifyClass && !processingMaintenance?.underMaintenance && (
             <button
               type="button"
-              disabled={submittedCount === 0}
-              onClick={() => {
+              disabled={submittedCount === 0 || isWorking}
+              onClick={async () => {
+                if (isWorking) return;
                 const toVerify = summaries.filter((s) =>
                   ['Submitted', 'Resubmitted'].includes(s.overallStatus)
                 );
-                onVerifyClass(classId, toVerify);
-                setFeedback(
-                  `Verified ${toVerify.length} student result(s). You can now generate and publish report cards under Report Cards.`
-                );
+                if (toVerify.length === 0) return;
+                setIsWorking(true);
+                setFeedback(null);
+                try {
+                  const res = await onVerifyClass(classId, toVerify);
+                  if (res && !res.ok) {
+                    setFeedback({
+                      message:
+                        res.error ||
+                        'Verification could not be saved to the database. Existing records were preserved.',
+                      kind: 'error',
+                    });
+                    return;
+                  }
+                  setFeedback({
+                    message: `Verified ${toVerify.length} student result(s) in the database. You can now generate and publish report cards under Report Cards.`,
+                    kind: 'success',
+                  });
+                } finally {
+                  setIsWorking(false);
+                }
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-indigo-700 text-white rounded-md hover:bg-indigo-800 disabled:opacity-40"
             >
               <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-              Verify Submitted ({submittedCount})
+              {isWorking ? 'Verifying...' : `Verify Submitted (${submittedCount})`}
             </button>
           )}
-          {canApprove && readyForPrincipalApproval.length > 0 && !processingMaintenance?.underMaintenance && (
+          {canApprove && readyToFinalize.length > 0 && !processingMaintenance?.underMaintenance && (
             <button
               type="button"
-              onClick={() => {
-                onApproveClass(classId, readyForPrincipalApproval, overrides);
-                setFeedback(
-                  `Finalized ${readyForPrincipalApproval.length} verified student result(s). Ready to generate & publish report cards.`
-                );
+              disabled={isWorking}
+              onClick={async () => {
+                if (isWorking) return;
+                setIsWorking(true);
+                setFeedback(null);
+                try {
+                  const res = await onApproveClass(classId, readyToFinalize, overrides);
+                  if (res && !res.ok) {
+                    setFeedback({
+                      message:
+                        res.error ||
+                        'Finalization could not be saved to the database. Existing records were preserved.',
+                      kind: 'error',
+                    });
+                    return;
+                  }
+                  setFeedback({
+                    message: `Finalized ${readyToFinalize.length} verified student result(s) in the database. Ready to generate & publish report cards.`,
+                    kind: 'success',
+                  });
+                } finally {
+                  setIsWorking(false);
+                }
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-[#0F2A44] text-white rounded-md hover:bg-[#163A5F]"
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-[#0F2A44] text-white rounded-md hover:bg-[#163A5F] disabled:opacity-40"
             >
               <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
-              Finalize Verified ({readyForPrincipalApproval.length})
+              {isWorking ? 'Finalizing...' : `Finalize Verified (${readyToFinalize.length})`}
             </button>
           )}
         </div>
@@ -1575,15 +1659,16 @@ export function ReportCardsAndHistoryPanel({
   initialStudentFilter?: string;
   generationMaintenance?: { underMaintenance: boolean; reason: string };
   publicationMaintenance?: { underMaintenance: boolean; reason: string };
-  onGenerateReportCards?: (classId: string) => void;
-  onPublishSnapshots?: (classId: string) => void;
+  onGenerateReportCards?: (classId: string) => Promise<{ ok: boolean; error?: string; count?: number }> | void;
+  onPublishSnapshots?: (classId: string) => Promise<{ ok: boolean; error?: string; count?: number }> | void;
 }) {
   const [studentFilter, setStudentFilter] = useState(initialStudentFilter ?? 'all');
   const [classFilter, setClassFilter] = useState('all');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [selectedCard, setSelectedCard] = useState<ReportCardSnapshot | null>(null);
   const [batchCards, setBatchCards] = useState<{ cards: ReportCardSnapshot[]; label: string } | null>(null);
-  const [actionMsg, setActionMsg] = useState('');
+  const [actionMsg, setActionMsg] = useState<{ message: string; kind: 'success' | 'error' } | null>(null);
+  const [isLifecycleWorking, setIsLifecycleWorking] = useState(false);
 
   // STRICT PRIVACY (Part 8): Only Exam Officer / System Owner can see unpublished report cards.
   // Principal, Class Master, and Subject Teacher may ONLY view Published report cards.
@@ -1719,7 +1804,14 @@ export function ReportCardsAndHistoryPanel({
       {publicationMaintenance?.underMaintenance && (
         <MaintenanceNotice moduleLabel="Report-Card Publication" reason={publicationMaintenance.reason} />
       )}
-      <ActionNotice message={actionMsg} kind="success" duration="4s" onDismiss={() => setActionMsg('')} />
+      {actionMsg && (
+        <ActionNotice
+          message={actionMsg.message}
+          kind={actionMsg.kind}
+          duration={actionMsg.kind === 'error' ? '6s' : '4s'}
+          onDismiss={() => setActionMsg(null)}
+        />
+      )}
 
       {/* Exam Officer Generate & Publish Lifecycle Controls (strictly hidden for Principal/Class Master/Subject Teacher) */}
       {(canGenerate || canPublish) && (readyToGenerateClasses.length > 0 || generatedUnpublished.length > 0) && (
@@ -1732,30 +1824,74 @@ export function ReportCardsAndHistoryPanel({
               <button
                 key={c.id}
                 type="button"
-                onClick={() => {
-                  onGenerateReportCards(c.id);
-                  setActionMsg(`Generated official report card snapshots for ${c.name}.`);
+                disabled={isLifecycleWorking}
+                onClick={async () => {
+                  if (isLifecycleWorking) return;
+                  setIsLifecycleWorking(true);
+                  setActionMsg(null);
+                  try {
+                    const res = await onGenerateReportCards(c.id);
+                    if (res && !res.ok) {
+                      setActionMsg({
+                        message: res.error || `Could not generate report cards for ${c.name}.`,
+                        kind: 'error',
+                      });
+                      return;
+                    }
+                    setActionMsg({
+                      message: `Generated ${res?.count ?? ''} official report card snapshot(s) for ${c.name}.`.replace(/\s+/g, ' '),
+                      kind: 'success',
+                    });
+                  } finally {
+                    setIsLifecycleWorking(false);
+                  }
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0F2A44] text-white rounded hover:bg-[#163A5F]"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-[#0F2A44] text-white rounded hover:bg-[#163A5F] disabled:opacity-40"
               >
                 <FileText className="w-3.5 h-3.5" aria-hidden="true" />
-                Generate Cards: {c.name}
+                {isLifecycleWorking ? 'Working...' : `Generate Cards: ${c.name}`}
               </button>
             ))}
-            {canPublish && !publicationMaintenance?.underMaintenance && onPublishSnapshots && generatedUnpublished.length > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  const targetClassId = classFilter !== 'all' ? classFilter : generatedUnpublished[0].classId;
-                  onPublishSnapshots(targetClassId);
-                  setActionMsg('Published generated report cards to permanent academic history.');
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-emerald-700 text-white rounded hover:bg-emerald-800"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                Publish Generated Cards ({generatedUnpublished.length})
-              </button>
-            )}
+            {canPublish && !publicationMaintenance?.underMaintenance && onPublishSnapshots && generatedUnpublished.length > 0 && (() => {
+              const targetClassId = classFilter !== 'all' ? classFilter : generatedUnpublished[0].classId;
+              const targetClassName = dataset.classes.find((c) => c.id === targetClassId)?.name ?? 'Selected Class';
+              const targetCount = generatedUnpublished.filter((rc) => rc.classId === targetClassId).length;
+              return (
+                <button
+                  type="button"
+                  disabled={isLifecycleWorking || targetCount === 0}
+                  onClick={async () => {
+                    if (isLifecycleWorking) return;
+                    setIsLifecycleWorking(true);
+                    setActionMsg(null);
+                    try {
+                      const res = await onPublishSnapshots(targetClassId);
+                      if (res && !res.ok) {
+                        setActionMsg({
+                          message: res.error || 'Could not publish report cards. Existing records were preserved.',
+                          kind: 'error',
+                        });
+                        return;
+                      }
+                      if (res?.error) {
+                        setActionMsg({ message: res.error, kind: 'error' });
+                        return;
+                      }
+                      setActionMsg({
+                        message: `Published ${res?.count ?? targetCount} report card(s) for ${targetClassName} to permanent academic history.`,
+                        kind: 'success',
+                      });
+                    } finally {
+                      setIsLifecycleWorking(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-emerald-700 text-white rounded hover:bg-emerald-800 disabled:opacity-40"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  {isLifecycleWorking ? 'Publishing...' : `Publish ${targetClassName} Cards (${targetCount})`}
+                </button>
+              );
+            })()}
           </div>
         </div>
       )}

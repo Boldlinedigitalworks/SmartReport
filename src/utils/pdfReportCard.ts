@@ -238,12 +238,12 @@ function drawReportCardPage(
   const colWidths = [12, 72, 16, 16, 16, 16, 38]; // sum = 186mm
   const orderedSubjects = sortReportCardLines(card.subjects, subjectsCatalog);
 
-  // Reserve space below subject table for 5-col summary, grading key, 3 remark sections, and signature footer
+  // Reserve space below subject table for 5-col summary, grading key, combined 2-col remarks, compact resumption row, and QR/signature footer
   const hasGradingKey = Boolean(card.gradingConfigSnapshot && card.gradingConfigSnapshot.length > 0);
-  const footerReservedH = 22;
-  const bottomLimit = pageHeight - outer - 4 - footerReservedH; // ~265mm
-  const summaryAndSectionsMinH = 18 + (hasGradingKey ? 10 : 0) + 15 + 15 + 11 + 12; // ~81mm
-  const maxTableHeight = Math.max(70, bottomLimit - y - summaryAndSectionsMinH);
+  const footerReservedH = 24;
+  const bottomLimit = pageHeight - outer - 4 - footerReservedH; // ~263mm
+  const summaryAndSectionsMinH = 16.5 + (hasGradingKey ? 12 : 0) + 21 + 8.5 + 8; // ~66mm
+  const maxTableHeight = Math.max(85, bottomLimit - y - summaryAndSectionsMinH);
 
   // Choose typography & row spacing that fits all subjects cleanly on 1 A4 page
   const count = Math.max(orderedSubjects.length, 1);
@@ -406,101 +406,135 @@ function drawReportCardPage(
 
   y += kpiH + 3.2;
 
-  // Compact Grading Scale Key
+  // Dynamic Grading Scale Key — centered heading, evenly justified bands across width
   if (hasGradingKey && card.gradingConfigSnapshot) {
-    const keyLine = card.gradingConfigSnapshot
-      .map((b) => `${formatReportCardUpper(b.label)}: ${b.minScore}-${b.maxScore}% (${formatReportCardUpper(b.description)})`)
-      .join('  |  ');
+    const bands = card.gradingConfigSnapshot;
+    const bandLabels = bands.map(
+      (b) => `${formatReportCardUpper(b.label)}: ${b.minScore}-${b.maxScore}% (${formatReportCardUpper(b.description)})`
+    );
+    const bandFontSize = bands.length > 7 ? 5.6 : bands.length > 5 ? 6.1 : 6.5;
     pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(6.8);
-    const keyWrapped = pdf.splitTextToSize(keyLine, contentWidth - 5) as string[];
-    const keyH = Math.max(8.5, 4.5 + keyWrapped.length * 3.1);
+    pdf.setFontSize(bandFontSize);
+
+    const perRow = bands.length <= 6 ? bands.length : Math.ceil(bands.length / 2);
+    const rowsOfBands: string[][] = [];
+    for (let i = 0; i < bandLabels.length; i += perRow) {
+      rowsOfBands.push(bandLabels.slice(i, i + perRow));
+    }
+
+    const keyH = Math.max(9.5, 5.6 + rowsOfBands.length * 3.4);
     pdf.setFillColor(255, 255, 255);
     pdf.setDrawColor(148, 163, 184);
     pdf.setLineWidth(0.22);
     pdf.rect(margin, y, contentWidth, keyH, 'FD');
+
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(5.8);
-    pdf.setTextColor(71, 85, 105);
-    pdf.text('GRADING SCALE KEY:', margin + 2.2, y + 3.4);
+    pdf.setFontSize(5.9);
+    pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+    pdf.text('GRADING SCALE KEY', pageWidth / 2, y + 3.6, { align: 'center' });
+
     pdf.setFont('helvetica', 'normal');
-    pdf.setFontSize(6.8);
+    pdf.setFontSize(bandFontSize);
     pdf.setTextColor(15, 23, 42);
-    keyWrapped.slice(0, 2).forEach((ln, li) => {
-      pdf.text(ln, margin + 2.2, y + 6.9 + li * 3.0);
+    const innerX = margin + 3;
+    const innerW = contentWidth - 6;
+
+    rowsOfBands.forEach((rowItems, ri) => {
+      const rowY = y + 7.2 + ri * 3.4;
+      if (rowItems.length === 1) {
+        pdf.text(rowItems[0], pageWidth / 2, rowY, { align: 'center', maxWidth: innerW });
+      } else {
+        const colW = innerW / rowItems.length;
+        rowItems.forEach((label, ci) => {
+          const cx = innerX + ci * colW + colW / 2;
+          pdf.text(label, cx, rowY, { align: 'center', maxWidth: colW - 1.2 });
+        });
+      }
     });
-    y += keyH + 3.2;
+    y += keyH + 3;
   }
 
-  // Three separate bordered sections pinned neatly above signature
-  const sigFooterY = pageHeight - outer - 24;
-  const availSections = Math.max(40, sigFooterY - y - 3);
-  const gap = 2.6;
-  const resumptionH = 9.5;
-  const remarkH = Math.min(20, Math.max(13, (availSections - resumptionH - gap * 2) / 2));
+  // Combined Principal & Class Master Remarks (one shared outer border, 2 balanced columns)
+  const sigFooterY = pageHeight - outer - 25.5;
+  const gap = 2.8;
+  const resumptionH = 7.6;
+  const availForRemarks = Math.max(15, sigFooterY - y - resumptionH - gap * 2);
+  const remarkH = Math.min(24, availForRemarks);
+  const halfW = contentWidth / 2;
 
-  // 1. PRINCIPAL'S REMARK
   pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
-  pdf.setLineWidth(0.3);
+  pdf.setLineWidth(0.35);
   pdf.rect(margin, y, contentWidth, remarkH);
+  pdf.setDrawColor(148, 163, 184);
+  pdf.setLineWidth(0.22);
+  pdf.line(margin + halfW, y, margin + halfW, y + remarkH);
+
+  // Left Column: PRINCIPAL'S REMARK
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(6.8);
+  pdf.setFontSize(6.4);
   pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
-  pdf.text("PRINCIPAL'S REMARK", margin + 2.8, y + 4.4);
+  pdf.text("PRINCIPAL'S REMARK", margin + 2.8, y + 4.3);
   pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(8.4);
+  pdf.setFontSize(8.0);
   pdf.setTextColor(15, 23, 42);
-  pdf.text(card.principalRemark || '—', margin + 2.8, y + 9.2, {
-    maxWidth: contentWidth - 5.6,
-  });
+  const pLines = pdf.splitTextToSize(card.principalRemark || '—', halfW - 5.6) as string[];
+  pdf.text(pLines.slice(0, 4), margin + 2.8, y + 8.8);
+
+  // Right Column: CLASS MASTER'S REMARK
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(6.4);
+  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.text("CLASS MASTER'S REMARK", margin + halfW + 2.8, y + 4.3);
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(8.0);
+  pdf.setTextColor(15, 23, 42);
+  const cmLines = pdf.splitTextToSize(card.teacherRemark || '—', halfW - 5.6) as string[];
+  pdf.text(cmLines.slice(0, 4), margin + halfW + 2.8, y + 8.8);
   y += remarkH + gap;
 
-  // 2. CLASS TEACHER'S REMARK
-  pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
-  pdf.setLineWidth(0.3);
-  pdf.rect(margin, y, contentWidth, remarkH);
+  // Compact Horizontal Next Term Resumption Row (heading and date on same line)
+  const dateText = card.nextTermResumptionDate || 'To be announced';
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(6.8);
-  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
-  pdf.text("CLASS TEACHER'S REMARK", margin + 2.8, y + 4.4);
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(8.4);
-  pdf.setTextColor(15, 23, 42);
-  pdf.text(card.teacherRemark || '—', margin + 2.8, y + 9.2, {
-    maxWidth: contentWidth - 5.6,
-  });
-  y += remarkH + gap;
+  pdf.setFontSize(6.4);
+  const labelW = pdf.getTextWidth('NEXT TERM RESUMPTION') + 7;
+  pdf.setFontSize(8.0);
+  const dateW = Math.max(30, pdf.getTextWidth(dateText) + 8);
+  const boxW = Math.min(contentWidth, labelW + dateW);
+  const boxX = margin + (contentWidth - boxW) / 2;
 
-  // 3. NEXT TERM RESUMPTION
+  pdf.setFillColor(248, 250, 252);
   pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
-  pdf.setLineWidth(0.3);
-  pdf.rect(margin, y, contentWidth, resumptionH);
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(6.8);
-  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
-  pdf.text('NEXT TERM RESUMPTION', margin + 2.8, y + 6);
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(8.8);
-  pdf.setTextColor(15, 23, 42);
-  pdf.text(card.nextTermResumptionDate || 'To be announced', margin + contentWidth - 2.8, y + 6, {
-    align: 'right',
-  });
+  pdf.setLineWidth(0.32);
+  pdf.rect(boxX, y, labelW, resumptionH, 'FD');
+  pdf.setFillColor(255, 255, 255);
+  pdf.rect(boxX + labelW, y, boxW - labelW, resumptionH, 'FD');
 
-  // Bottom-Left QR Verification Area (published cards only)
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(6.4);
+  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.text('NEXT TERM RESUMPTION', boxX + labelW / 2, y + resumptionH / 2 + 1.0, { align: 'center' });
+  pdf.setFontSize(8.0);
+  pdf.setTextColor(15, 23, 42);
+  pdf.text(dateText, boxX + labelW + (boxW - labelW) / 2, y + resumptionH / 2 + 1.2, { align: 'center' });
+
+  // Bottom-Left QR Verification Area (published cards only) — caption: SCAN TO VERIFY
   if (card.status === 'Published' && card.verificationRef && qrDataUrl) {
-    const qrSize = 18;
-    const qrY = pageHeight - outer - 21;
+    const qrSize = 16.5;
+    const qrY = pageHeight - outer - 22.5;
     try {
       pdf.addImage(qrDataUrl, 'PNG', margin, qrY, qrSize, qrSize);
       pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(6.2);
+      pdf.setFontSize(5.4);
       pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
-      pdf.text('VERIFY REPORT', margin + qrSize + 2.5, qrY + 5);
+      pdf.text('SCAN TO VERIFY', margin + qrSize / 2, qrY + qrSize + 2.6, { align: 'center' });
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(5.9);
+      pdf.text('OFFICIAL PUBLISHED COPY', margin + qrSize + 2.5, qrY + 5.2);
       pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(5.6);
+      pdf.setFontSize(5.5);
       pdf.setTextColor(71, 85, 105);
-      pdf.text('Scan QR to verify published copy', margin + qrSize + 2.5, qrY + 8.6);
-      pdf.text(`Ref: ${card.verificationRef.slice(0, 10)}`, margin + qrSize + 2.5, qrY + 12.2);
+      pdf.text('Scan QR to confirm authenticity.', margin + qrSize + 2.5, qrY + 8.6);
+      pdf.text(`Ref: ${card.verificationRef.slice(0, 10)}`, margin + qrSize + 2.5, qrY + 12.0);
     } catch {
       // Skip QR gracefully if image encoding fails
     }

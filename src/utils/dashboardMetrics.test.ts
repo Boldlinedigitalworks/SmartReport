@@ -154,4 +154,146 @@ test('Principal dashboard shows school-wide metrics including Sections instead o
   assert.equal(byId.get('active_students'), 3);
   assert.equal(byId.get('classes_count'), 2);
   assert.equal(byId.get('total_staff'), 2);
+  assert.equal(res.canAccessAttendanceModule, false);
+  assert.ok(res.schoolOverview);
+  assert.equal(res.schoolOverview.subjectsCount, 2);
+  assert.equal(res.schoolOverview.classesWithSubjects, 2);
+  assert.equal(res.schoolOverview.timetableStatus, 'Not Created');
+  assert.equal(res.schoolOverview.submittedCount, 1);
 });
+
+test('Role dashboards expose role-specific metrics, read-only Principal overview, and zero duplicate cards for combined roles', () => {
+  const ds = buildMinimalDataset();
+  const todayIso = new Date().toISOString().slice(0, 10);
+  ds.attendanceRegisters = [
+    {
+      id: 'ses_1',
+      schoolId: 'sch_1',
+      sessionId: 'ses_1',
+      sessionName: '2025/2026',
+      status: 'Open',
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+  ];
+  ds.attendanceRecords = [
+    {
+      id: 'att_1',
+      schoolId: 'sch_1',
+      sessionId: 'ses_1',
+      termId: 'trm_1',
+      classId: 'cls_1',
+      studentId: 'st_1',
+      date: todayIso,
+      status: 'Present',
+      markedByUid: 'u_cm',
+      markedByName: 'Class Master One',
+      markedAt: `${todayIso}T08:00:00Z`,
+      updatedAt: `${todayIso}T08:00:00Z`,
+    },
+    {
+      id: 'att_2',
+      schoolId: 'sch_1',
+      sessionId: 'ses_1',
+      termId: 'trm_1',
+      classId: 'cls_1',
+      studentId: 'st_2',
+      date: todayIso,
+      status: 'Absent',
+      markedByUid: 'u_cm',
+      markedByName: 'Class Master One',
+      markedAt: `${todayIso}T08:00:00Z`,
+      updatedAt: `${todayIso}T08:00:00Z`,
+    },
+  ];
+  ds.assessments.push({
+    id: 'a2',
+    schoolId: 'sch_1',
+    sessionId: 'ses_1',
+    termId: 'trm_1',
+    classId: 'cls_1',
+    subjectId: 'sub_math',
+    studentId: 'st_2',
+    teacherUid: 'u_teacher',
+    maxCa1: 20,
+    maxCa2: 20,
+    maxExam: 60,
+    ca1: 12,
+    ca2: null,
+    exam: null,
+    combinedCa: 12,
+    totalScore: 12,
+    grade: 'F',
+    gradeDescription: 'Fail',
+    status: 'Returned for correction',
+    updatedBy: 'Teacher One',
+    updatedAt: '2026-01-02',
+  });
+
+  // Exam Officer + Subject Teacher: NO attendance module access
+  const eoSt: SchoolMember = {
+    ...ds.members[1],
+    uid: 'u_eo_st',
+    roleLabel: 'Exam Officer + Subject Teacher',
+    roleTemplates: ['exam_officer', 'subject_teacher'],
+    permissions: [
+      ...new Set([
+        ...ROLE_TEMPLATE_PERMISSIONS.exam_officer,
+        ...ROLE_TEMPLATE_PERMISSIONS.subject_teacher,
+      ]),
+    ],
+  };
+  const eoStRes = computeRoleDashboardMetrics(ds, eoSt);
+  assert.equal(eoStRes.canAccessAttendanceModule, false);
+  const eoStCards = [...eoStRes.primaryCards, ...eoStRes.secondaryCards];
+  assert.equal(new Set(eoStCards.map((c) => c.id)).size, eoStCards.length);
+  const eoById = new Map(eoStCards.map((c) => [c.id, c.value]));
+  assert.equal(eoById.get('eo_submitted'), 1);
+  assert.equal(eoById.get('eo_returned'), 1);
+  assert.equal(eoById.get('incomplete_scores'), 1);
+
+  // Subject Teacher + Class Master: YES attendance module access + classMasterSummaries
+  const stCm: SchoolMember = {
+    ...ds.members[1],
+    uid: 'u_cm',
+    roleLabel: 'Subject Teacher + Class Master',
+    roleTemplates: ['subject_teacher', 'class_master'],
+    permissions: [
+      ...new Set([
+        ...ROLE_TEMPLATE_PERMISSIONS.subject_teacher,
+        ...ROLE_TEMPLATE_PERMISSIONS.class_master,
+      ]),
+    ],
+    classMasterClassIds: ['cls_1'],
+  };
+  const stCmRes = computeRoleDashboardMetrics(ds, stCm);
+  assert.equal(stCmRes.canAccessAttendanceModule, true);
+  assert.ok(stCmRes.classMasterSummaries && stCmRes.classMasterSummaries.length === 1);
+  assert.equal(stCmRes.classMasterSummaries[0].classId, 'cls_1');
+  assert.equal(stCmRes.classMasterSummaries[0].attendanceMarkedToday, 2);
+  assert.equal(stCmRes.classMasterSummaries[0].attendanceStatus, 'Marked');
+  assert.equal(stCmRes.classMasterAttendance?.todayPresent, 1);
+  assert.equal(stCmRes.classMasterAttendance?.todayAbsent, 1);
+  const stCmCards = [...stCmRes.primaryCards, ...stCmRes.secondaryCards];
+  assert.equal(new Set(stCmCards.map((c) => c.id)).size, stCmCards.length);
+
+  // Exam Officer + Subject Teacher + Class Master: YES attendance module access, zero duplicates
+  const triple: SchoolMember = {
+    ...stCm,
+    uid: 'u_triple',
+    roleLabel: 'Exam Officer + Subject Teacher + Class Master',
+    roleTemplates: ['exam_officer', 'subject_teacher', 'class_master'],
+    permissions: [
+      ...new Set([
+        ...ROLE_TEMPLATE_PERMISSIONS.exam_officer,
+        ...ROLE_TEMPLATE_PERMISSIONS.subject_teacher,
+        ...ROLE_TEMPLATE_PERMISSIONS.class_master,
+      ]),
+    ],
+  };
+  const tripleRes = computeRoleDashboardMetrics(ds, triple);
+  assert.equal(tripleRes.canAccessAttendanceModule, true);
+  const tripleCards = [...tripleRes.primaryCards, ...tripleRes.secondaryCards];
+  assert.equal(new Set(tripleCards.map((c) => c.id)).size, tripleCards.length);
+});
+

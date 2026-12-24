@@ -57,6 +57,7 @@ import type {
 } from '../types/smartreport';
 import {
   buildRoleOrderedMenu,
+  hasClassMasterAttendanceAccess,
   hasPermission,
   ROLE_DASHBOARD_META,
   resolvePrimaryRoleTemplate,
@@ -207,6 +208,7 @@ export function SchoolWorkspace({
   const canSubmitClass = hasPermission(perms, 'submit_class_for_approval');
   const canHandleCorrections = hasPermission(perms, 'handle_corrections');
   const canAuthorizeCorrections = hasPermission(perms, 'authorize_corrections');
+  const canAccessAttendance = hasClassMasterAttendanceAccess(perms);
   const primaryRole = resolvePrimaryRoleTemplate(currentMember.roleTemplates, perms);
   const staffDisplayRole = resolveStaffDisplayRole(currentMember);
   const dashboardMeta = ROLE_DASHBOARD_META[primaryRole];
@@ -411,7 +413,27 @@ export function SchoolWorkspace({
     return { ok: true };
   };
 
-  const handleSubmitClassForVerification = (classId: string) => {
+  const validateAssessmentIntegers = (records: AssessmentRecord[]): string | null => {
+    for (const r of records) {
+      if (!Number.isFinite(r.maxCa1) || r.maxCa1 <= 0 || !Number.isFinite(r.maxCa2) || r.maxCa2 < 0 || !Number.isFinite(r.maxExam) || r.maxExam <= 0) {
+        return 'One or more assessment records have invalid CA/Exam maximum marks configured. Please contact the Principal to review CA & Exam Settings.';
+      }
+      if (r.ca1 !== null && (!Number.isInteger(r.ca1) || r.ca1 < 0 || r.ca1 > r.maxCa1)) {
+        return `Invalid CA 1 score (${String(r.ca1)}) detected. Scores must be whole numbers between 0 and ${r.maxCa1}.`;
+      }
+      if (r.ca2 !== null && (!Number.isInteger(r.ca2) || r.ca2 < 0 || r.ca2 > r.maxCa2)) {
+        return `Invalid CA 2 score (${String(r.ca2)}) detected. Scores must be whole numbers between 0 and ${r.maxCa2}.`;
+      }
+      if (r.exam !== null && (!Number.isInteger(r.exam) || r.exam < 0 || r.exam > r.maxExam)) {
+        return `Invalid Exam score (${String(r.exam)}) detected. Scores must be whole numbers between 0 and ${r.maxExam}.`;
+      }
+    }
+    return null;
+  };
+
+  const handleSubmitClassForVerification = async (
+    classId: string
+  ): Promise<{ ok: boolean; error?: string }> => {
     const now = new Date().toISOString();
     const cls = dataset.classes.find((c) => c.id === classId);
     const updated: AssessmentRecord[] = [];
@@ -429,6 +451,12 @@ export function SchoolWorkspace({
       }
       return a;
     });
+    if (updated.length === 0) {
+      return { ok: false, error: 'No Draft or Returned assessment records were eligible to submit for this class.' };
+    }
+    const validationErr = validateAssessmentIntegers(updated);
+    if (validationErr) return { ok: false, error: validationErr };
+
     const aud = makeAudit('Submitted Class for Verification', 'class', classId, `${updated.length} records`);
     const classLabel = cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'Class';
     const examOfficerUids = resolveNotificationRecipientsByRoles({
@@ -475,7 +503,8 @@ export function SchoolWorkspace({
         )
       );
     }
-    onMutateDataset(
+    let errorMsg = '';
+    const committed = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
@@ -486,14 +515,41 @@ export function SchoolWorkspace({
         ...updated.map((r) => ({ sub: 'assessments', doc: r })),
         ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
-      ]
+      ],
+      undefined,
+      undefined,
+      {
+        commitBeforeOptimistic: true,
+        onError: (msg) => {
+          errorMsg = msg;
+        },
+      }
     );
+    if (committed === false) {
+      return {
+        ok: false,
+        error: errorMsg || 'Could not submit class results to the database. Existing records were preserved.',
+      };
+    }
+    return { ok: true };
   };
 
-  const handleVerifyClass = (classId: string, rows: ClassResultSummaryRow[]) => {
+  const handleVerifyClass = async (
+    classId: string,
+    rows: ClassResultSummaryRow[]
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!canVerifyResults) {
+      return {
+        ok: false,
+        error: 'You do not hold Exam Officer verification permission for this school.',
+      };
+    }
     const now = new Date().toISOString();
     const cls = dataset.classes.find((c) => c.id === classId);
     const rowIds = new Set(rows.map((r) => r.studentId));
+    if (rowIds.size === 0) {
+      return { ok: false, error: 'No complete submitted student results were selected for verification.' };
+    }
     const updated: AssessmentRecord[] = [];
     const nextAssessments = dataset.assessments.map((a) => {
       if (
@@ -516,11 +572,20 @@ export function SchoolWorkspace({
       }
       return a;
     });
+    if (updated.length === 0) {
+      return {
+        ok: false,
+        error: 'No Submitted or Resubmitted records matched the selected students. Refresh and confirm results have not already been verified.',
+      };
+    }
+    const validationErr = validateAssessmentIntegers(updated);
+    if (validationErr) return { ok: false, error: validationErr };
+
     const aud = makeAudit(
       'Exam Officer Verified Class Results',
       'class',
       classId,
-      `${rows.length} student results verified and ready for report card generation`
+      `${rows.length} student results (${updated.length} records) verified and ready for report card generation`
     );
     const classLabel = cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class';
     const examOfficerUids = resolveNotificationRecipientsByRoles({
@@ -567,7 +632,8 @@ export function SchoolWorkspace({
         )
       );
     }
-    onMutateDataset(
+    let errorMsg = '';
+    const committed = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
@@ -578,11 +644,34 @@ export function SchoolWorkspace({
         ...updated.map((r) => ({ sub: 'assessments', doc: r })),
         ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
-      ]
+      ],
+      undefined,
+      undefined,
+      {
+        commitBeforeOptimistic: true,
+        onError: (msg) => {
+          errorMsg = msg;
+        },
+      }
     );
+    if (committed === false) {
+      return {
+        ok: false,
+        error:
+          errorMsg ||
+          'Verification could not be saved to the database. Existing records were preserved — please check your permissions and connection, then try again.',
+      };
+    }
+    return { ok: true };
   };
 
-  const handleReturnClass = (classId: string, reason: string) => {
+  const handleReturnClass = async (
+    classId: string,
+    reason: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!canReturnResults && !canVerifyResults) {
+      return { ok: false, error: 'You do not have permission to return results for correction.' };
+    }
     const now = new Date().toISOString();
     const cls = dataset.classes.find((c) => c.id === classId);
     const updated: AssessmentRecord[] = [];
@@ -604,7 +693,13 @@ export function SchoolWorkspace({
       }
       return a;
     });
-    const aud = makeAudit('Returned Class Results for Correction', 'class', classId, reason);
+    if (updated.length === 0) {
+      return { ok: false, error: 'No Submitted, Resubmitted, or Verified records are available to return in this class.' };
+    }
+    const validationErr = validateAssessmentIntegers(updated);
+    if (validationErr) return { ok: false, error: validationErr };
+
+    const aud = makeAudit('Returned Class Results for Correction', 'class', classId, reason.slice(0, 200));
     const ntf = makeNotification(
       'Results Returned for Correction',
       `${currentMember.displayName} returned ${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class'} results: ${reason}`,
@@ -612,7 +707,8 @@ export function SchoolWorkspace({
       ['subject_teacher', 'class_master', 'exam_officer'],
       'assessments'
     );
-    onMutateDataset(
+    let errorMsg = '';
+    const committed = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
@@ -623,17 +719,37 @@ export function SchoolWorkspace({
         ...updated.map((r) => ({ sub: 'assessments', doc: r })),
         { sub: 'notifications', doc: ntf },
         { sub: 'audit_logs', doc: aud },
-      ]
+      ],
+      undefined,
+      undefined,
+      {
+        commitBeforeOptimistic: true,
+        onError: (msg) => {
+          errorMsg = msg;
+        },
+      }
     );
+    if (committed === false) {
+      return {
+        ok: false,
+        error: errorMsg || 'Could not return class results. Existing records were preserved.',
+      };
+    }
+    return { ok: true };
   };
 
-  // Principal approves VERIFIED results ONLY.
-  // Report Card snapshots are created strictly by the Exam Officer afterward!
-  const handleApproveClass = (
+  // Exam Officer finalizes VERIFIED results (NO Principal approval gate required).
+  const handleApproveClass = async (
     classId: string,
     rows: ClassResultSummaryRow[],
     overrides: Record<string, { teacherRemark?: string; principalRemark?: string; reason?: string }>
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!canApproveResults) {
+      return {
+        ok: false,
+        error: 'Only the Exam Officer holds permission to finalize verified results.',
+      };
+    }
     const now = new Date().toISOString();
     const cls = dataset.classes.find((c) => c.id === classId);
     const rowIds = new Set(rows.map((r) => r.studentId));
@@ -650,7 +766,7 @@ export function SchoolWorkspace({
           ...a,
           status: 'Approved',
           approvedByUid: currentMember.uid,
-          approvedByName: principalDisplayName,
+          approvedByName: currentMember.displayName,
           approvedAt: now,
           updatedAt: now,
         };
@@ -659,53 +775,88 @@ export function SchoolWorkspace({
       }
       return a;
     });
+    if (updated.length === 0) {
+      return {
+        ok: false,
+        error: 'No Verified assessment records were eligible to finalize. Verify submitted results first.',
+      };
+    }
+    const validationErr = validateAssessmentIntegers(updated);
+    if (validationErr) return { ok: false, error: validationErr };
+
     const ovrCount = Object.keys(overrides).length;
     const aud = makeAudit(
-      'Principal Approved Verified Results',
+      'Exam Officer Finalized Verified Results',
       'class',
       classId,
-      `${rows.length} student results approved${ovrCount ? ` (${ovrCount} remark overrides)` : ''}`
+      `${rows.length} student results finalized${ovrCount ? ` (${ovrCount} remark overrides)` : ''}`
     );
-    const examOfficerUids = resolveNotificationRecipientsByRoles({
+    const principalOnlyUids = resolveNotificationRecipientsByRoles({
       members: dataset.members,
       schoolId: dataset.school.id,
-      targetRoles: ['exam_officer'],
+      targetRoles: ['principal'],
       actorUid: currentMember.uid,
     });
-    const approveTargets = Array.from(
-      new Set([...examOfficerUids, ...(cls?.classMasterUid ? [cls.classMasterUid] : [])])
-    );
-    const ntf = makeNotification(
-      'Class Results Approved — Generate Report Cards',
-      `Principal ${principalDisplayName} approved ${rows.length} verified result(s) for ${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class'}. Exam Officer may now generate and publish report cards.`,
-      'result_approval',
-      ['exam_officer', 'class_master'],
-      'report_cards',
-      undefined,
-      approveTargets.length > 0 ? approveTargets : undefined,
-      'class',
-      classId
-    );
-    onMutateDataset(
+    const finalizeTargets = Array.from(
+      new Set([...principalOnlyUids, ...(cls?.classMasterUid ? [cls.classMasterUid] : [])])
+    ).filter((uid) => uid !== currentMember.uid);
+    const newNotifications: AppNotification[] = [];
+    if (finalizeTargets.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          'Class Results Finalized (Read-Only)',
+          `Exam Officer ${currentMember.displayName} finalized ${rows.length} verified result(s) for ${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class'}.`,
+          'result_approval',
+          ['principal', 'class_master'],
+          'monitoring',
+          undefined,
+          finalizeTargets,
+          'class',
+          classId
+        )
+      );
+    }
+    let errorMsg = '';
+    const committed = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
-        notifications: [ntf, ...dataset.notifications],
+        notifications: [...newNotifications, ...dataset.notifications],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
         ...updated.map((r) => ({ sub: 'assessments', doc: r })),
-        { sub: 'notifications', doc: ntf },
+        ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
-      ]
+      ],
+      undefined,
+      undefined,
+      {
+        commitBeforeOptimistic: true,
+        onError: (msg) => {
+          errorMsg = msg;
+        },
+      }
     );
+    if (committed === false) {
+      return {
+        ok: false,
+        error: errorMsg || 'Finalization could not be saved to the database. Existing records were preserved.',
+      };
+    }
+    return { ok: true };
   };
 
-  // Exam Officer ONLY: generates report-card snapshots AFTER Principal approval
-  const handleGenerateReportCards = (classId: string) => {
+  // Exam Officer ONLY: generates report-card snapshots from Verified or Finalized results
+  const handleGenerateReportCards = async (
+    classId: string
+  ): Promise<{ ok: boolean; error?: string; count?: number }> => {
+    if (!canGenerateCards) {
+      return { ok: false, error: 'Only the Exam Officer can generate report cards.' };
+    }
     const now = new Date().toISOString();
     const cls = dataset.classes.find((c) => c.id === classId);
-    if (!cls) return;
+    if (!cls) return { ok: false, error: 'Selected class could not be found.' };
     const gradeBands = dataset.gradingConfigs[0]?.bands ?? [];
     const remarkBands = dataset.remarkConfigs[0]?.bands ?? [];
     const activeSig = dataset.signatures.find((s) => s.isActive);
@@ -725,7 +876,12 @@ export function SchoolWorkspace({
         (r.overallStatus === 'Verified' || r.overallStatus === 'Approved')
     );
 
-    if (summaries.length === 0) return;
+    if (summaries.length === 0) {
+      return {
+        ok: false,
+        error: 'No complete Verified or Finalized student results are ready for report card generation in this class.',
+      };
+    }
 
     const newSnapshots: ReportCardSnapshot[] = summaries.map((row) => {
       const priorRevs = dataset.reportCards.filter(
@@ -818,7 +974,8 @@ export function SchoolWorkspace({
       'report_cards'
     );
 
-    onMutateDataset(
+    let errorMsg = '';
+    const committed = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
@@ -831,12 +988,32 @@ export function SchoolWorkspace({
         ...newSnapshots.map((s) => ({ sub: 'report_cards', doc: s })),
         { sub: 'notifications', doc: ntf },
         { sub: 'audit_logs', doc: aud },
-      ]
+      ],
+      undefined,
+      undefined,
+      {
+        commitBeforeOptimistic: true,
+        onError: (msg) => {
+          errorMsg = msg;
+        },
+      }
     );
+    if (committed === false) {
+      return {
+        ok: false,
+        error: errorMsg || 'Report cards could not be generated and saved. Existing records were preserved.',
+      };
+    }
+    return { ok: true, count: newSnapshots.length };
   };
 
   // Exam Officer ONLY: publishes generated report cards & creates public QR verification records
-  const handlePublishSnapshots = (classId: string) => {
+  const handlePublishSnapshots = async (
+    classId: string
+  ): Promise<{ ok: boolean; error?: string; count?: number }> => {
+    if (!canPublishCards) {
+      return { ok: false, error: 'Only the Exam Officer can publish report cards.' };
+    }
     const now = new Date().toISOString();
     const cls = dataset.classes.find((c) => c.id === classId);
     const updatedCards: ReportCardSnapshot[] = [];
@@ -862,6 +1039,9 @@ export function SchoolWorkspace({
       }
       return rc;
     });
+    if (updatedCards.length === 0) {
+      return { ok: false, error: 'No generated unpublished report cards were found for this class.' };
+    }
     const updatedAssessments: AssessmentRecord[] = [];
     const nextAssessments = dataset.assessments.map((a) => {
       if (
@@ -884,7 +1064,8 @@ export function SchoolWorkspace({
       ['all'],
       'report_cards'
     );
-    onMutateDataset(
+    let errorMsg = '';
+    const committed = await onMutateDataset(
       {
         ...dataset,
         reportCards: nextCards,
@@ -897,11 +1078,26 @@ export function SchoolWorkspace({
         ...updatedAssessments.map((a) => ({ sub: 'assessments', doc: a })),
         { sub: 'notifications', doc: ntf },
         { sub: 'audit_logs', doc: aud },
-      ]
+      ],
+      undefined,
+      undefined,
+      {
+        commitBeforeOptimistic: true,
+        onError: (msg) => {
+          errorMsg = msg;
+        },
+      }
     );
-    // Write minimal public QR verification records (zero scores/grades/averages)
-    updatedCards.forEach((pub) => {
-      if (!pub.verificationRef) return;
+    if (committed === false) {
+      return {
+        ok: false,
+        error: errorMsg || 'Report cards could not be published to the database. Existing records were preserved.',
+      };
+    }
+    // Persist minimal public QR verification records (zero scores/grades/averages)
+    let qrErrors = 0;
+    for (const pub of updatedCards) {
+      if (!pub.verificationRef) continue;
       const verRec = buildReportVerificationRecord({
         snapshot: pub,
         schoolCode: dataset.school.code,
@@ -909,10 +1105,21 @@ export function SchoolWorkspace({
         status: 'Valid',
         nowIso: now,
       });
-      void upsertReportVerification(verRec).catch((err) => {
+      try {
+        await upsertReportVerification(verRec);
+      } catch (err) {
+        qrErrors += 1;
         console.warn('Could not persist public verification record:', err);
-      });
-    });
+      }
+    }
+    if (qrErrors > 0) {
+      return {
+        ok: true,
+        count: updatedCards.length,
+        error: `Published ${updatedCards.length} report card(s), but ${qrErrors} public QR verification record(s) could not be saved. Republish or check connection.`,
+      };
+    }
+    return { ok: true, count: updatedCards.length };
   };
 
   const handleExamOfficerReview = (req: ResultCorrectionRequest, note: string) => {
@@ -2106,33 +2313,208 @@ export function SchoolWorkspace({
                 </div>
               )}
 
-              {/* Recent Role Notifications */}
-              <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
-                <div className="flex items-center justify-between mb-3">
-                  <h2 className="text-sm font-semibold text-[#0F2A44]">Recent Alerts for Your Role</h2>
-                  <button
-                    type="button"
-                    onClick={() => setSection('notifications')}
-                    className="text-xs font-medium text-[#0F2A44] hover:underline"
-                  >
-                    View all
-                  </button>
-                </div>
-                {visibleNotifications.length === 0 ? (
-                  <p className="text-xs text-slate-500 py-3">No recent alerts yet.</p>
-                ) : (
-                  <div className="divide-y divide-slate-100">
-                    {visibleNotifications.slice(0, 4).map((n) => (
-                      <div key={n.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                        <div>
-                          <p className="font-semibold text-slate-800">{n.title}</p>
-                          <p className="text-slate-600">{n.message}</p>
-                        </div>
-                        <span className="text-[11px] text-slate-400 shrink-0">
-                          {new Date(n.createdAt).toLocaleDateString()}
-                        </span>
+              {/* Principal Read-Only School Governance, Allocation, Timetable & Attendance Overview */}
+              {roleDashboardMetrics.schoolOverview && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-[#0F2A44]">
+                        Class, Subject &amp; Staff Allocation
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => setSection('class_subjects')}
+                        className="text-xs font-medium text-[#0F2A44] hover:underline"
+                      >
+                        Manage
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="border border-slate-100 rounded-lg p-3 bg-slate-50">
+                        <p className="text-slate-500">Classes with Class Master</p>
+                        <p className="text-lg font-bold font-mono text-[#0F2A44] mt-0.5">
+                          {roleDashboardMetrics.schoolOverview.classesWithClassMaster}/{dataset.classes.filter((c) => !c.isArchived && c.isActive !== false).length}
+                        </p>
                       </div>
-                    ))}
+                      <div className="border border-slate-100 rounded-lg p-3 bg-slate-50">
+                        <p className="text-slate-500">Classes with Subjects</p>
+                        <p className="text-lg font-bold font-mono text-[#0F2A44] mt-0.5">
+                          {roleDashboardMetrics.schoolOverview.classesWithSubjects}/{dataset.classes.filter((c) => !c.isArchived && c.isActive !== false).length}
+                        </p>
+                      </div>
+                      <div className="border border-slate-100 rounded-lg p-3 bg-slate-50">
+                        <p className="text-slate-500">Active Teacher Assignments</p>
+                        <p className="text-lg font-bold font-mono text-[#0F2A44] mt-0.5">
+                          {roleDashboardMetrics.schoolOverview.activeTeacherAssignments}
+                        </p>
+                      </div>
+                      <div className="border border-slate-100 rounded-lg p-3 bg-slate-50">
+                        <p className="text-slate-500">Timetable Status</p>
+                        <p className="text-sm font-bold text-[#0F2A44] mt-1">
+                          {roleDashboardMetrics.schoolOverview.timetableStatus}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-[#0F2A44]">
+                        {roleDashboardMetrics.schoolOverview.attendance.scopeLabel}
+                      </h2>
+                      <span className="text-[11px] font-semibold text-slate-600">
+                        Register: {roleDashboardMetrics.schoolOverview.attendance.registerStatus}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                      <div className="border border-slate-100 rounded-lg p-3 bg-emerald-50/60">
+                        <p className="text-slate-600">Present Today</p>
+                        <p className="text-lg font-bold font-mono text-emerald-800 mt-0.5">
+                          {roleDashboardMetrics.schoolOverview.attendance.todayPresent}
+                        </p>
+                      </div>
+                      <div className="border border-slate-100 rounded-lg p-3 bg-red-50/60">
+                        <p className="text-slate-600">Absent Today</p>
+                        <p className="text-lg font-bold font-mono text-red-800 mt-0.5">
+                          {roleDashboardMetrics.schoolOverview.attendance.todayAbsent}
+                        </p>
+                      </div>
+                      <div className="border border-slate-100 rounded-lg p-3 bg-amber-50/60">
+                        <p className="text-slate-600">Excused Today</p>
+                        <p className="text-lg font-bold font-mono text-amber-800 mt-0.5">
+                          {roleDashboardMetrics.schoolOverview.attendance.todayExcused}
+                        </p>
+                      </div>
+                      <div className="border border-slate-100 rounded-lg p-3 bg-slate-50">
+                        <p className="text-slate-600">Total Records</p>
+                        <p className="text-lg font-bold font-mono text-[#0F2A44] mt-0.5">
+                          {roleDashboardMetrics.schoolOverview.attendance.totalRecords}
+                        </p>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Attendance entry and register closure are restricted strictly to assigned Class Masters.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Class Master Assigned Class(es) Overview */}
+              {roleDashboardMetrics.classMasterSummaries && roleDashboardMetrics.classMasterSummaries.length > 0 && (
+                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-[#0F2A44]">
+                      My Assigned Class(es) Overview
+                    </h2>
+                    {canAccessAttendance && (
+                      <button
+                        type="button"
+                        onClick={() => setSection('attendance')}
+                        className="text-xs font-medium text-[#0F2A44] hover:underline"
+                      >
+                        Open Attendance
+                      </button>
+                    )}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 text-left text-slate-600 uppercase border-b border-slate-200">
+                        <tr>
+                          <th className="py-2 px-3">Class</th>
+                          <th className="py-2 px-3 text-right">Students</th>
+                          <th className="py-2 px-3 text-right">Subjects</th>
+                          <th className="py-2 px-3 text-right">Teachers</th>
+                          <th className="py-2 px-3 text-right">Submitted</th>
+                          <th className="py-2 px-3 text-right">Returned</th>
+                          <th className="py-2 px-3">Attendance Today</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {roleDashboardMetrics.classMasterSummaries.map((row) => (
+                          <tr key={row.classId}>
+                            <td className="py-2 px-3 font-semibold text-slate-900">{row.className}</td>
+                            <td className="py-2 px-3 text-right font-mono">{row.studentCount}</td>
+                            <td className="py-2 px-3 text-right font-mono">{row.subjectCount}</td>
+                            <td className="py-2 px-3 text-right font-mono">{row.assignedTeachersCount}</td>
+                            <td className="py-2 px-3 text-right font-mono text-emerald-800">{row.submittedCount}</td>
+                            <td className="py-2 px-3 text-right font-mono text-amber-800">{row.returnedCount}</td>
+                            <td className="py-2 px-3">
+                              <span className="font-medium text-slate-800">
+                                {row.attendanceStatus} ({row.attendanceMarkedToday}/{row.studentCount})
+                              </span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Recent Role Notifications & Activities */}
+              <div className={`grid grid-cols-1 ${hasPermission(perms, 'view_audit_logs') ? 'lg:grid-cols-2' : ''} gap-4`}>
+                <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+                  <div className="flex items-center justify-between mb-3">
+                    <h2 className="text-sm font-semibold text-[#0F2A44]">Recent Alerts for Your Role</h2>
+                    <button
+                      type="button"
+                      onClick={() => setSection('notifications')}
+                      className="text-xs font-medium text-[#0F2A44] hover:underline"
+                    >
+                      View all
+                    </button>
+                  </div>
+                  {visibleNotifications.length === 0 ? (
+                    <p className="text-xs text-slate-500 py-3">No recent alerts yet.</p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {visibleNotifications.slice(0, 4).map((n) => (
+                        <div key={n.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                          <div>
+                            <p className="font-semibold text-slate-800">{n.title}</p>
+                            <p className="text-slate-600">{n.message}</p>
+                          </div>
+                          <span className="text-[11px] text-slate-400 shrink-0">
+                            {new Date(n.createdAt).toLocaleDateString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {hasPermission(perms, 'view_audit_logs') && (
+                  <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+                    <div className="flex items-center justify-between mb-3">
+                      <h2 className="text-sm font-semibold text-[#0F2A44]">Recent School Activities</h2>
+                      <button
+                        type="button"
+                        onClick={() => setSection('audit')}
+                        className="text-xs font-medium text-[#0F2A44] hover:underline"
+                      >
+                        View audit
+                      </button>
+                    </div>
+                    {dataset.auditLogs.length === 0 ? (
+                      <p className="text-xs text-slate-500 py-3">No school activity recorded yet.</p>
+                    ) : (
+                      <div className="divide-y divide-slate-100">
+                        {dataset.auditLogs.slice(0, 5).map((log) => (
+                          <div key={log.id} className="py-2.5 flex items-start justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-800 truncate">{log.action}</p>
+                              <p className="text-slate-600 truncate">
+                                {log.actorName}
+                                {log.reason ? ` · ${log.reason}` : ''}
+                              </p>
+                            </div>
+                            <span className="text-[11px] text-slate-400 shrink-0">
+                              {new Date(log.timestamp).toLocaleDateString()}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -2847,33 +3229,35 @@ export function SchoolWorkspace({
             />
           )}
 
-          {/* STUDENT ATTENDANCE */}
+          {/* STUDENT ATTENDANCE — strictly restricted to effective Class Master permissions */}
           {section === 'attendance' && (
-            <AttendancePanel
-              dataset={dataset}
-              actor={currentMember}
-              isPrincipal={
-                hasPermission(perms, 'manage_school_profile') ||
-                currentMember.roleTemplates.includes('principal') ||
-                currentMember.roleTemplates.includes('school_admin')
-              }
-              scopedClassIds={
-                hasPermission(perms, 'manage_school_profile') ||
-                currentMember.roleTemplates.includes('principal') ||
-                currentMember.roleTemplates.includes('school_admin')
-                  ? undefined
-                  : Array.from(
-                      new Set([
-                        ...(currentMember.classMasterClassIds ?? []),
-                        ...dataset.classes
-                          .filter((c) => c.classMasterUid === currentMember.uid)
-                          .map((c) => c.id),
-                      ])
-                    )
-              }
-              onSaveAttendance={handleSaveAttendance}
-              onCloseRegister={handleCloseAttendanceRegister}
-            />
+            canAccessAttendance ? (
+              <AttendancePanel
+                dataset={dataset}
+                actor={currentMember}
+                isPrincipal={false}
+                scopedClassIds={Array.from(
+                  new Set([
+                    ...(currentMember.classMasterClassIds ?? []),
+                    ...dataset.classes
+                      .filter((c) => c.classMasterUid === currentMember.uid)
+                      .map((c) => c.id),
+                  ])
+                )}
+                onSaveAttendance={handleSaveAttendance}
+                onCloseRegister={handleCloseAttendanceRegister}
+              />
+            ) : (
+              <div
+                role="alert"
+                className="bg-white border border-red-200 rounded-lg p-6 text-sm text-red-900 space-y-2"
+              >
+                <p className="font-semibold">Access Restricted — Class Master Permission Required</p>
+                <p className="text-xs text-slate-600">
+                  Attendance management is restricted exclusively to assigned Class Masters. Principals and other roles may view attendance progress read-only on the Dashboard.
+                </p>
+              </div>
+            )
           )}
 
           {/* CA & EXAM MONITORING */}

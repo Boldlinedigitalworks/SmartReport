@@ -12,7 +12,7 @@ const app = initializeApp(firebaseConfig);
 export const db = initializeFirestore(
   app,
   {
-    experimentalAutoDetectLongPolling: true,
+    experimentalForceLongPolling: true,
   },
   firebaseConfig.firestoreDatabaseId
 );
@@ -95,7 +95,24 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function isTransientConnectionError(error: unknown): boolean {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const msg = error instanceof Error ? error.message : String(error);
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    /unavailable|the client is offline|Backend didn't respond|Could not reach Cloud Firestore|network-request-failed|failed to fetch/i.test(
+      msg
+    )
+  );
+}
+
 let connectionTested = false;
+let connectionTestInFlight: Promise<{ ok: boolean; message?: string }> | null = null;
+
 export async function testConnection(): Promise<{ ok: boolean; message?: string }> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return {
@@ -104,23 +121,41 @@ export async function testConnection(): Promise<{ ok: boolean; message?: string 
     };
   }
   if (connectionTested) return { ok: true };
-  connectionTested = true;
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-    return { ok: true };
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    if (
-      msg.includes('the client is offline') ||
-      msg.includes("Backend didn't respond") ||
-      msg.includes('Could not reach Cloud Firestore')
-    ) {
-      connectionTested = false;
-      return {
-        ok: false,
-        message: 'Unable to reach the database right now. Please check your internet connection and try again.',
-      };
+  if (connectionTestInFlight) return connectionTestInFlight;
+
+  const runProbe = async (): Promise<{ ok: boolean; message?: string }> => {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await getDocFromServer(doc(db, 'test', 'connection'));
+        connectionTested = true;
+        return { ok: true };
+      } catch (error) {
+        if (isTransientConnectionError(error)) {
+          if (attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            continue;
+          }
+          connectionTested = false;
+          return {
+            ok: false,
+            message:
+              'Unable to reach the database right now. Operating with cached data until your connection stabilizes.',
+          };
+        }
+        // Any non-connectivity response (e.g. permission-denied) proves the backend is reachable.
+        connectionTested = true;
+        return { ok: true };
+      }
     }
-    return { ok: true };
-  }
+    connectionTested = false;
+    return {
+      ok: false,
+      message: 'Unable to reach the database right now. Please check your internet connection and try again.',
+    };
+  };
+
+  connectionTestInFlight = runProbe().finally(() => {
+    connectionTestInFlight = null;
+  });
+  return connectionTestInFlight;
 }

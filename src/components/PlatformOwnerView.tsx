@@ -1268,6 +1268,8 @@ export function PlatformOwnerView({
             <DataManagementPanel
               ownerName={ownerName}
               ownerEmail={ownerEmail}
+              ownerUid={ownerEmail}
+              liveSchools={liveSchools}
               settings={settings}
               summary={dataSummary}
               summaryLoading={dataSummaryLoading}

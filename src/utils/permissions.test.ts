@@ -9,6 +9,7 @@ import {
   countApprovedPrincipals,
   formatRoleTemplatesLabel,
   getActiveExamOfficer,
+  hasClassMasterAttendanceAccess,
   MAINTENANCE_MODULES,
   mergeRoleTemplatesPermissions,
   OFFICIAL_FIVE_ROLES,
@@ -411,5 +412,42 @@ test('validateExamOfficerAssignment strictly allows at most one Exam Officer per
     assert.equal((opt.key as string) === 'platform_owner', false);
   }
 });
+
+test('Attendance access is strictly granted by effective Class Master permissions across all 5 role combinations', () => {
+  // 1. Principal -> NO
+  const principalPerms = ROLE_TEMPLATE_PERMISSIONS.principal;
+  assert.equal(hasClassMasterAttendanceAccess(principalPerms), false);
+  assert.equal(buildRoleOrderedMenu(['principal'], principalPerms, false).some((m) => m.id === 'attendance'), false);
+
+  // 2. Exam Officer + Subject Teacher -> NO
+  const eoStPerms = mergeRoleTemplatesPermissions(['exam_officer', 'subject_teacher']);
+  assert.equal(hasClassMasterAttendanceAccess(eoStPerms), false);
+  assert.equal(buildRoleOrderedMenu(['exam_officer', 'subject_teacher'], eoStPerms, false).some((m) => m.id === 'attendance'), false);
+
+  // 3. Exam Officer + Subject Teacher + Class Master -> YES
+  const eoStCmPerms = mergeRoleTemplatesPermissions(['exam_officer', 'subject_teacher', 'class_master']);
+  assert.equal(hasClassMasterAttendanceAccess(eoStCmPerms), true);
+  assert.equal(buildRoleOrderedMenu(['exam_officer', 'subject_teacher', 'class_master'], eoStCmPerms, false).some((m) => m.id === 'attendance'), true);
+
+  // 4. Subject Teacher + Class Master -> YES
+  const stCmPerms = mergeRoleTemplatesPermissions(['subject_teacher', 'class_master']);
+  assert.equal(hasClassMasterAttendanceAccess(stCmPerms), true);
+  assert.equal(buildRoleOrderedMenu(['subject_teacher', 'class_master'], stCmPerms, false).some((m) => m.id === 'attendance'), true);
+
+  // 5. Subject Teacher -> NO
+  const stPerms = ROLE_TEMPLATE_PERMISSIONS.subject_teacher;
+  assert.equal(hasClassMasterAttendanceAccess(stPerms), false);
+  assert.equal(buildRoleOrderedMenu(['subject_teacher'], stPerms, false).some((m) => m.id === 'attendance'), false);
+
+  // Role-label-only without effective permission -> NO
+  assert.equal(hasClassMasterAttendanceAccess([]), false);
+  assert.equal(buildRoleOrderedMenu(['class_master'], [], false).some((m) => m.id === 'attendance'), false);
+
+  // Combined Principal + Class Master effective permission -> YES
+  const pCmPerms = mergeRoleTemplatesPermissions(['principal', 'class_master']);
+  assert.equal(hasClassMasterAttendanceAccess(pCmPerms), true);
+  assert.equal(buildRoleOrderedMenu(['principal', 'class_master'], pCmPerms, false).some((m) => m.id === 'attendance'), true);
+});
+
 
 

@@ -1,6 +1,7 @@
 /**
  * Pure, unit-testable rules for System Owner data management,
- * safe controlled system reset, and explicit test-data cleanup.
+ * safe controlled system reset, individual Live School reset,
+ * and explicit test-data cleanup.
  */
 
 export const RESET_CONFIRMATION_PHRASE = 'RESET SMARTREPORT';
@@ -26,6 +27,8 @@ export const SCHOOL_SUBCOLLECTIONS = [
   'assessments',
   'report_cards',
   'corrections',
+  'attendance_registers',
+  'attendance_records',
   'signatures',
   'audit_logs',
 ] as const;
@@ -41,6 +44,128 @@ export const TEST_DATA_SCANNABLE_SUBCOLLECTIONS = [
   'timetables',
   'audit_logs',
 ] as const;
+
+export interface IndividualResetScope {
+  academic: boolean;
+  operational: boolean;
+  configuration: boolean;
+}
+
+export const INDIVIDUAL_RESET_SUBCOLLECTIONS: Record<
+  keyof IndividualResetScope,
+  readonly string[]
+> = {
+  academic: [
+    'students',
+    'assessments',
+    'report_cards',
+    'corrections',
+    'attendance_registers',
+    'attendance_records',
+    'exam_schedules',
+    'timetable_configs',
+    'timetables',
+    'sessions',
+    'terms',
+  ],
+  operational: [
+    'members',
+    'subject_assignments',
+    'invitations',
+    'notifications',
+    'audit_logs',
+    'signatures',
+  ],
+  configuration: [
+    'classes',
+    'departments',
+    'arms',
+    'subjects',
+    'assessment_configs',
+    'grading_configs',
+    'remark_configs',
+  ],
+};
+
+export function resolveResetSubcollections(scope: IndividualResetScope): string[] {
+  const result = new Set<string>();
+  if (scope.academic) {
+    INDIVIDUAL_RESET_SUBCOLLECTIONS.academic.forEach((s) => result.add(s));
+  }
+  if (scope.operational) {
+    INDIVIDUAL_RESET_SUBCOLLECTIONS.operational.forEach((s) => result.add(s));
+  }
+  if (scope.configuration) {
+    INDIVIDUAL_RESET_SUBCOLLECTIONS.configuration.forEach((s) => result.add(s));
+  }
+  return Array.from(result);
+}
+
+export function resolveResetTopCollections(scope: IndividualResetScope): string[] {
+  const result = new Set<string>();
+  if (scope.academic) {
+    result.add('report_verifications');
+  }
+  if (scope.operational) {
+    result.add('user_school_links');
+    result.add('staff_invitations');
+    result.add('activation_codes');
+    result.add('staff_id_index');
+  }
+  return Array.from(result);
+}
+
+export function isDocOwnedBySchool(
+  data: Record<string, unknown> | null | undefined,
+  expectedSchoolId: string
+): boolean {
+  if (!data || typeof data !== 'object') return false;
+  const cleanExpected = expectedSchoolId.trim();
+  if (!cleanExpected) return false;
+  return typeof data.schoolId === 'string' && data.schoolId.trim() === cleanExpected;
+}
+
+export function isSchoolNameConfirmed(
+  input: string,
+  expectedSchoolName: string
+): boolean {
+  const cleanInput = input.trim();
+  const cleanExpected = expectedSchoolName.trim();
+  return cleanExpected.length > 0 && cleanInput === cleanExpected;
+}
+
+export function validateIndividualResetPreconditions(params: {
+  schoolId: string;
+  schoolName: string;
+  scope: IndividualResetScope;
+  typedSchoolName: string;
+  backupSchoolId?: string;
+  backupChecksumHex?: string;
+}): { valid: boolean; error?: string } {
+  if (!params.schoolId.trim() || !params.schoolName.trim()) {
+    return { valid: false, error: 'Select a valid Live School before resetting.' };
+  }
+  if (!params.scope.academic && !params.scope.operational && !params.scope.configuration) {
+    return { valid: false, error: 'Select at least one reset scope category.' };
+  }
+  if (
+    !params.backupChecksumHex ||
+    params.backupChecksumHex.trim().length < 16 ||
+    params.backupSchoolId !== params.schoolId
+  ) {
+    return {
+      valid: false,
+      error: 'A verified backup exported for this exact school is required before resetting.',
+    };
+  }
+  if (!isSchoolNameConfirmed(params.typedSchoolName, params.schoolName)) {
+    return {
+      valid: false,
+      error: `Type the exact school name "${params.schoolName}" to confirm.`,
+    };
+  }
+  return { valid: true };
+}
 
 export function isResetPhraseConfirmed(input: string): boolean {
   return input.trim() === RESET_CONFIRMATION_PHRASE;

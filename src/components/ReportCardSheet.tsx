@@ -62,15 +62,20 @@ function VerificationQrBlock({ verificationRef }: { verificationRef: string }) {
   if (!qrDataUrl) return null;
   return (
     <div className="flex items-center gap-2.5">
-      <img
-        src={qrDataUrl}
-        alt="Report verification QR code"
-        className="w-[68px] h-[68px] sm:w-[74px] sm:h-[74px] object-contain shrink-0"
-      />
-      <div className="text-[9px] text-slate-600 leading-tight max-w-[140px]">
-        <p className="font-bold uppercase tracking-wider text-[#0F2A44]">Verify Report</p>
-        <p className="mt-0.5">Scan QR to confirm published authenticity</p>
-        <p className="font-mono text-[8.5px] text-slate-500 mt-0.5 break-all">
+      <div className="flex flex-col items-center shrink-0">
+        <img
+          src={qrDataUrl}
+          alt="Report verification QR code"
+          className="w-[62px] h-[62px] sm:w-[68px] sm:h-[68px] object-contain"
+        />
+        <p className="mt-0.5 text-[7.5px] font-extrabold uppercase tracking-[0.12em] text-[#0F2A44] text-center whitespace-nowrap">
+          SCAN TO VERIFY
+        </p>
+      </div>
+      <div className="text-[8.5px] text-slate-600 leading-tight max-w-[130px]">
+        <p className="font-semibold text-[#0F2A44]">Official Published Copy</p>
+        <p className="mt-0.5">Verify authenticity without exposing scores.</p>
+        <p className="font-mono text-[8px] text-slate-500 mt-0.5 break-all">
           Ref: {verificationRef.slice(0, 10)}
         </p>
       </div>
@@ -100,13 +105,13 @@ function SingleCardArticle({
   // Tighten cell padding dynamically for schools with many subjects so 1-page A4 stays crisp
   const isDense = orderedSubjects.length >= 13;
   const isVeryDense = orderedSubjects.length >= 16;
-  const cellPy = isVeryDense ? 'py-1' : isDense ? 'py-1.5' : 'py-2';
+  const cellPy = isVeryDense ? 'py-[3px]' : isDense ? 'py-1' : 'py-1.5';
   const tableText = isVeryDense ? 'text-[10px]' : isDense ? 'text-[11px]' : 'text-xs';
 
   return (
-    <article className="print-only-sheet bg-white border-[3px] border-[#0F2A44] p-[3px] w-full max-w-[210mm] min-h-[290mm] mx-auto text-slate-900 shadow-sm box-border">
-      <div className="border border-[#0F2A44] h-full min-h-[282mm] p-3.5 sm:p-5 flex flex-col justify-between box-border bg-white">
-        <div className={isDense ? 'space-y-2.5' : 'space-y-3'}>
+    <article className="print-only-sheet bg-white border-[3px] border-[#0F2A44] p-[3px] w-full max-w-[210mm] min-h-[289mm] mx-auto text-slate-900 shadow-sm box-border">
+      <div className="border border-[#0F2A44] h-full min-h-[281mm] p-3 sm:p-4 flex flex-col justify-between box-border bg-white">
+        <div className={isDense ? 'space-y-2' : 'space-y-2.5'}>
           {/* Official Dual-Logo Header (borderless natural artwork) */}
           <header className="flex items-center justify-between gap-3 pb-2.5 border-b-2 border-[#0F2A44]">
             <SchoolLogoBox
@@ -307,15 +312,15 @@ function SingleCardArticle({
             </table>
           </section>
 
-          {/* Compact Grading Scale Key */}
+          {/* Dynamic Grading Scale Key — centered heading + evenly justified bands */}
           {card.gradingConfigSnapshot && card.gradingConfigSnapshot.length > 0 && (
             <section className="border border-slate-400 px-2.5 py-1.5 bg-white">
-              <p className="text-[9px] font-bold uppercase tracking-wider text-slate-600 mb-0.5">
+              <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-[#0F2A44] text-center mb-1">
                 GRADING SCALE KEY
               </p>
-              <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px] text-slate-800 leading-snug">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9.5px] text-slate-800 leading-snug text-center">
                 {card.gradingConfigSnapshot.map((b) => (
-                  <span key={b.label}>
+                  <span key={b.label} className="whitespace-nowrap px-0.5">
                     <strong className="font-mono text-[#0F2A44]">
                       {formatReportCardUpper(b.label)}
                     </strong>
@@ -330,33 +335,35 @@ function SingleCardArticle({
             </section>
           )}
 
-          {/* Three Separate Bordered Sections in Exact Required Order */}
-          <section className="space-y-2 text-xs">
-            <div className={`border border-[#0F2A44] px-3 ${isDense ? 'py-2' : 'py-2.5'}`}>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-[#0F2A44]">
+          {/* Combined Principal & Class Master Remarks (one shared outer border, 2 balanced columns) */}
+          <section className="border border-[#0F2A44] grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-[#0F2A44]/40 text-xs">
+            <div className={`px-3 ${isDense ? 'py-1.5' : 'py-2'} min-w-0`}>
+              <p className="text-[9.5px] font-bold uppercase tracking-wider text-[#0F2A44]">
                 PRINCIPAL&apos;S REMARK
               </p>
               <p className="mt-1 text-slate-900 leading-snug font-medium break-words">
                 {card.principalRemark || '—'}
               </p>
             </div>
-
-            <div className={`border border-[#0F2A44] px-3 ${isDense ? 'py-2' : 'py-2.5'}`}>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-[#0F2A44]">
-                CLASS TEACHER&apos;S REMARK
+            <div className={`px-3 ${isDense ? 'py-1.5' : 'py-2'} min-w-0`}>
+              <p className="text-[9.5px] font-bold uppercase tracking-wider text-[#0F2A44]">
+                CLASS MASTER&apos;S REMARK
               </p>
               <p className="mt-1 text-slate-900 leading-snug font-medium break-words">
                 {card.teacherRemark || '—'}
               </p>
             </div>
+          </section>
 
-            <div className={`border border-[#0F2A44] px-3 ${isDense ? 'py-1.5' : 'py-2'} flex flex-wrap items-center justify-between gap-2`}>
-              <p className="text-[10px] font-bold uppercase tracking-wider text-[#0F2A44]">
+          {/* Compact Horizontal Next Term Resumption Row */}
+          <section className="flex justify-center">
+            <div className="border border-[#0F2A44] inline-flex items-center divide-x divide-[#0F2A44]/40 text-xs bg-slate-50/70">
+              <span className="px-3 py-1 text-[9.5px] font-bold uppercase tracking-wider text-[#0F2A44] whitespace-nowrap">
                 NEXT TERM RESUMPTION
-              </p>
-              <p className="text-xs sm:text-sm font-bold text-slate-950">
+              </span>
+              <span className="px-3 py-1 font-bold text-slate-950 whitespace-nowrap bg-white">
                 {card.nextTermResumptionDate || 'To be announced'}
-              </p>
+              </span>
             </div>
           </section>
         </div>
