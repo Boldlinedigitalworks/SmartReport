@@ -179,7 +179,11 @@ export function SchoolWorkspace({
   onNavigateSection?: (sec: SchoolNavSectionId) => void;
   onMutateDataset: (
     next: SchoolDataset,
-    persistOps?: Array<{ sub: string; doc: { id?: string; uid?: string } }>,
+    persistOps?: Array<{
+      sub: string;
+      doc: { id?: string; uid?: string };
+      patch?: Record<string, unknown>;
+    }>,
     schoolPatch?: Partial<SchoolType>,
     deleteOps?: Array<{ sub: string; id: string }>,
     options?: { commitBeforeOptimistic?: boolean; onError?: (message: string) => void }
@@ -1867,7 +1871,11 @@ export function SchoolWorkspace({
   const applyRevalidation = (
     nextDatasetBase: SchoolDataset,
     reason: string,
-    extraOps: Array<{ sub: string; doc: { id?: string; uid?: string } }>
+    extraOps: Array<{
+      sub: string;
+      doc: { id?: string; uid?: string };
+      patch?: Record<string, unknown>;
+    }>
   ) => {
     const canWriteTimetable =
       hasPermission(perms, 'manage_timetable') ||
@@ -1884,7 +1892,22 @@ export function SchoolWorkspace({
     if (impactedCount > 0) {
       for (const tt of changedTimetables) {
         nextTimetables = upsertById(nextTimetables, tt);
-        ops.push({ sub: 'timetables', doc: tt });
+        if (tt.status === 'Published') {
+          ops.push({
+            sub: 'timetables',
+            doc: tt,
+            patch: {
+              conflicts: tt.conflicts,
+              errorCount: tt.errorCount,
+              warningCount: tt.warningCount,
+              needsRevalidation: tt.needsRevalidation,
+              revalidationSummary: tt.revalidationSummary,
+              updatedAt: tt.updatedAt,
+            },
+          });
+        } else {
+          ops.push({ sub: 'timetables', doc: tt });
+        }
       }
       if (totalNewErrors > 0) {
         const ntf = makeNotification(
@@ -3056,7 +3079,12 @@ export function SchoolWorkspace({
                 const aud = makeAudit('Revoked Invitation', 'invitation', inviteId);
                 onMutateDataset(
                   { ...dataset, invitations: updated, auditLogs: [aud, ...dataset.auditLogs] },
-                  rev ? [{ sub: 'invitations', doc: rev }, { sub: 'audit_logs', doc: aud }] : [{ sub: 'audit_logs', doc: aud }]
+                  rev
+                    ? [
+                        { sub: 'invitations', doc: rev, patch: { status: 'Revoked' } },
+                        { sub: 'audit_logs', doc: aud },
+                      ]
+                    : [{ sub: 'audit_logs', doc: aud }]
                 );
               }}
               onUpdateMember={(member, subjectPairs) => {
@@ -3144,26 +3172,29 @@ export function SchoolWorkspace({
                   }
 
                   // Create or reactivate desired assignments (one teacher can take multiple subjects)
-                  for (const pair of dedupedPairs) {
-                    const id = makeSubjectAssignmentId(pair.classId, pair.subjectId, member.uid);
-                    const existing = updatedById.get(id);
-                    if (!existing || !existing.isActive) {
-                      const record: SubjectTeacherAssignment = {
-                        id,
-                        schoolId: dataset.school.id,
-                        classId: pair.classId,
-                        subjectId: pair.subjectId,
-                        teacherUid: member.uid,
-                        teacherName: member.displayName,
-                        assignedByUid: currentMember.uid,
-                        assignedByName: currentMember.displayName,
-                        isActive: true,
-                        assignedAt: existing?.assignedAt ?? now,
-                        updatedAt: now,
-                      };
-                      updatedById.set(id, record);
-                      assignmentOps.push({ sub: 'subject_assignments', doc: record });
-                      assignmentsChanged = true;
+                  // Only create/reactivate active assignments when the member is Active (matches Firestore rules)
+                  if (member.status === 'Active') {
+                    for (const pair of dedupedPairs) {
+                      const id = makeSubjectAssignmentId(pair.classId, pair.subjectId, member.uid);
+                      const existing = updatedById.get(id);
+                      if (!existing || !existing.isActive) {
+                        const record: SubjectTeacherAssignment = {
+                          id,
+                          schoolId: dataset.school.id,
+                          classId: pair.classId,
+                          subjectId: pair.subjectId,
+                          teacherUid: member.uid,
+                          teacherName: member.displayName,
+                          assignedByUid: currentMember.uid,
+                          assignedByName: currentMember.displayName,
+                          isActive: true,
+                          assignedAt: existing?.assignedAt ?? now,
+                          updatedAt: now,
+                        };
+                        updatedById.set(id, record);
+                        assignmentOps.push({ sub: 'subject_assignments', doc: record });
+                        assignmentsChanged = true;
+                      }
                     }
                   }
 
@@ -3664,7 +3695,13 @@ export function SchoolWorkspace({
                 };
                 onMutateDataset(
                   { ...dataset, notifications: upsertById(dataset.notifications, updated) },
-                  [{ sub: 'notifications', doc: updated }]
+                  [
+                    {
+                      sub: 'notifications',
+                      doc: updated,
+                      patch: { readByUids: updated.readByUids },
+                    },
+                  ]
                 );
               }}
               onMarkAllRead={async () => {
@@ -3681,7 +3718,11 @@ export function SchoolWorkspace({
                 if (!updatedList.length) return;
                 onMutateDataset(
                   { ...dataset, notifications: next },
-                  updatedList.map((u) => ({ sub: 'notifications', doc: u }))
+                  updatedList.map((u) => ({
+                    sub: 'notifications',
+                    doc: u,
+                    patch: { readByUids: u.readByUids },
+                  }))
                 );
               }}
               onSendAnnouncement={async ({ title, message, targetRoles }) => {
@@ -3719,7 +3760,18 @@ export function SchoolWorkspace({
                     ...dataset,
                     members: dataset.members.map((m) => (m.uid === currentMember.uid ? updated : m)),
                   },
-                  [{ sub: 'members', doc: updated }]
+                  [
+                    {
+                      sub: 'members',
+                      doc: updated,
+                      patch: {
+                        displayName: updated.displayName,
+                        phone: updated.phone,
+                        email: updated.email,
+                        updatedAt: updated.updatedAt,
+                      },
+                    },
+                  ]
                 );
               }}
             />

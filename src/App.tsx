@@ -1155,7 +1155,11 @@ function SmartReportApp() {
 
   const handleMutateDataset = async (
     next: SchoolDataset,
-    persistOps?: Array<{ sub: string; doc: { id?: string; uid?: string } }>,
+    persistOps?: Array<{
+      sub: string;
+      doc: { id?: string; uid?: string };
+      patch?: Record<string, unknown>;
+    }>,
     schoolPatch?: Partial<School>,
     deleteOps?: Array<{ sub: string; id: string }>,
     options?: { commitBeforeOptimistic?: boolean; onError?: (message: string) => void }

@@ -1169,26 +1169,44 @@ export async function persistSchoolDoc<T extends { id?: string; uid?: string }>(
 export async function persistSchoolDocsBatch(
   env: PlatformEnvironment,
   schoolId: string,
-  ops: Array<{ sub: string; doc: { id?: string; uid?: string } }>
+  ops: Array<{
+    sub: string;
+    doc: { id?: string; uid?: string };
+    patch?: Record<string, unknown>;
+  }>
 ): Promise<void> {
   if (ops.length === 0) return;
   const root = schoolRootPath(env, schoolId);
   const CHUNK_SIZE = 400;
+  let activePath = root;
   try {
     for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
       const chunk = ops.slice(i, i + CHUNK_SIZE);
+      if (chunk.length === 1) {
+        const only = chunk[0];
+        const onlyId = only.doc.id ?? only.doc.uid ?? 'unknown';
+        activePath = `${root}/${only.sub}/${onlyId}`;
+      } else {
+        const subs = Array.from(new Set(chunk.map((op) => op.sub))).join(',');
+        activePath = `${root}/[${subs}]`;
+      }
       const batch = writeBatch(db);
       for (const op of chunk) {
         const docId = op.doc.id ?? op.doc.uid;
         if (!docId) {
           throw new Error(`Document in ${op.sub} must have an id or uid.`);
         }
-        batch.set(doc(db, `${root}/${op.sub}`, docId), stripUndefined(op.doc));
+        const ref = doc(db, `${root}/${op.sub}`, docId);
+        if (op.patch) {
+          batch.update(ref, stripUndefined(op.patch));
+        } else {
+          batch.set(ref, stripUndefined(op.doc));
+        }
       }
       await batch.commit();
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, root);
+    handleFirestoreError(error, OperationType.WRITE, activePath);
   }
 }
 
