@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Trash2,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { PasswordInput } from '../PasswordInput';
 import { ActionNotice } from '../ActionNotice';
@@ -315,6 +316,7 @@ export function NotificationsPanel(props: {
   onMarkAllRead: () => Promise<void>;
   onSendAnnouncement: (payload: { title: string; message: string; targetRoles: NotificationTargetRole[] }) => Promise<void>;
   onNavigate?: (sectionId: string) => void;
+  onClose?: () => void;
 }) {
   const [title, setTitle] = useState('');
   const [message, setMessage] = useState('');
@@ -355,15 +357,29 @@ export function NotificationsPanel(props: {
               </p>
             </div>
           </div>
-          {unreadCount > 0 && (
-            <button
-              onClick={props.onMarkAllRead}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              <CheckCheck className="w-4 h-4" />
-              Mark all read ({unreadCount})
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={props.onMarkAllRead}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <CheckCheck className="w-4 h-4" />
+                Mark all read ({unreadCount})
+              </button>
+            )}
+            {props.onClose && (
+              <button
+                type="button"
+                onClick={props.onClose}
+                aria-label="Close notifications"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+                Close
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="mt-4 divide-y divide-slate-100">

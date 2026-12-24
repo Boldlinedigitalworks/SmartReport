@@ -72,7 +72,8 @@ export function AppHeader({
         )}
 
         <div className="flex items-center gap-2.5 min-w-0">
-          {isSafeDataImageUrl(brandLogoUrl) ? (
+          {isSafeDataImageUrl(brandLogoUrl) ||
+          (brandLogoUrl && brandLogoUrl.startsWith('/') && !brandLogoUrl.startsWith('//')) ? (
             <img
               src={brandLogoUrl}
               alt={`${brandTitle} logo`}

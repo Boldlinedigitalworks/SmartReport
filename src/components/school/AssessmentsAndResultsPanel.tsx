@@ -126,11 +126,27 @@ export function ScoreEntryPanel({
   const [feedback, setFeedback] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
-  const isLockedStatus = (status?: AssessmentStatus) =>
-    status === 'Verified' ||
+  const hasFinalizedReportCard = (studentId?: string) => {
+    if (!studentId) return false;
+    return dataset.reportCards.some(
+      (rc) =>
+        rc.sessionId === dataset.school.activeSessionId &&
+        rc.termId === dataset.school.activeTermId &&
+        rc.classId === effectiveClassId &&
+        rc.studentId === studentId &&
+        (rc.status === 'Approved' ||
+          rc.status === 'Report Card Generated' ||
+          rc.status === 'Published')
+    );
+  };
+
+  // Scores remain editable & re-submittable by the assigned Subject Teacher
+  // until report cards are Approved / Generated / Published.
+  const isLockedStatus = (status?: AssessmentStatus, studentId?: string) =>
     status === 'Approved' ||
     status === 'Report Card Generated' ||
-    status === 'Published';
+    status === 'Published' ||
+    hasFinalizedReportCard(studentId);
 
   const gradeBands = dataset.gradingConfigs[0]?.bands ?? [];
   const cfg = resolveAssessmentConfig(dataset.assessmentConfigs, effectiveClassId, effectiveSubjectId);
@@ -177,10 +193,23 @@ export function ScoreEntryPanel({
     () =>
       students.filter((stu) => {
         const ex = getExisting(stu.id);
-        return !(ex && isLockedStatus(ex.status));
+        return !isLockedStatus(ex?.status, stu.id);
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [students, dataset.assessments, dataset.school.activeSessionId, dataset.school.activeTermId, effectiveClassId, effectiveSubjectId]
+    [students, dataset.assessments, dataset.reportCards, dataset.school.activeSessionId, dataset.school.activeTermId, effectiveClassId, effectiveSubjectId]
+  );
+
+  const hasPreviouslySubmittedEditable = useMemo(
+    () =>
+      editableStudents.some((stu) => {
+        const ex = getExisting(stu.id);
+        return Boolean(
+          ex &&
+            ['Submitted', 'Resubmitted', 'Returned for correction', 'Verified'].includes(ex.status)
+        );
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [editableStudents, dataset.assessments, dataset.school.activeSessionId, dataset.school.activeTermId, effectiveClassId, effectiveSubjectId]
   );
 
   const effectiveSelectedIds = useMemo(() => {
@@ -305,13 +334,13 @@ export function ScoreEntryPanel({
       : students;
     const lockedCount = targetStudents.filter((stu) => {
       const ex = getExisting(stu.id);
-      return Boolean(ex && isLockedStatus(ex.status));
+      return isLockedStatus(ex?.status, stu.id);
     }).length;
     const notIncludedCount = onlySelected ? editableStudents.length - effectiveSelectedIds.length : 0;
 
     for (const stu of targetStudents) {
       const existing = getExisting(stu.id);
-      if (existing && isLockedStatus(existing.status)) {
+      if (isLockedStatus(existing?.status, stu.id)) {
         continue;
       }
       const vals = getValues(stu.id);
@@ -350,14 +379,33 @@ export function ScoreEntryPanel({
       const g =
         check.totalScore !== null ? resolveGrade(check.totalScore, maxTotal, gradeBands) : null;
 
+      const wasSubmittedOrLater = Boolean(
+        existing &&
+          ['Submitted', 'Resubmitted', 'Returned for correction', 'Verified'].includes(
+            existing.status
+          )
+      );
+      const scoresChanged = Boolean(
+        !existing ||
+          existing.ca1 !== ca1 ||
+          existing.ca2 !== ca2 ||
+          existing.exam !== exam
+      );
+      // Do not re-write unchanged Verified records when saving drafts; Firestore rules require any teacher write on a Verified record to transition to Draft or Resubmitted.
+      if (targetStatus === 'Draft' && existing?.status === 'Verified' && !scoresChanged) {
+        continue;
+      }
       const resolvedStatus: AssessmentStatus =
-        targetStatus === 'Submitted' && existing?.status === 'Returned for correction'
+        targetStatus === 'Submitted' && wasSubmittedOrLater
           ? 'Resubmitted'
           : targetStatus === 'Submitted'
           ? 'Submitted'
           : existing?.status === 'Returned for correction'
           ? 'Returned for correction'
           : 'Draft';
+
+      const clearVerification =
+        resolvedStatus === 'Draft' || resolvedStatus === 'Resubmitted' || resolvedStatus === 'Returned for correction';
 
       const generatedId = `as_${safeIdPart(dataset.school.activeTermId)}_${safeIdPart(effectiveSubjectId)}_${safeIdPart(stu.id)}`;
       const recordId = existing?.id ?? generatedId.slice(0, 128);
@@ -383,6 +431,9 @@ export function ScoreEntryPanel({
         gradeDescription: g?.description ?? null,
         status: resolvedStatus,
         returnReason: resolvedStatus === 'Resubmitted' ? undefined : existing?.returnReason,
+        verifiedByUid: clearVerification ? undefined : existing?.verifiedByUid,
+        verifiedByName: clearVerification ? undefined : existing?.verifiedByName,
+        verifiedAt: clearVerification ? undefined : existing?.verifiedAt,
         updatedBy: actor.uid,
         updatedAt: now,
         submittedAt:
@@ -583,7 +634,9 @@ export function ScoreEntryPanel({
     }
     const now = new Date().toISOString();
     const maxTotal = cfg.maxCa1 + cfg.maxCa2 + cfg.maxExam;
-    const toSave: AssessmentRecord[] = validRows.map((row) => {
+    const toSave: AssessmentRecord[] = validRows
+      .filter((row) => !isLockedStatus(getExisting(row.studentId)?.status, row.studentId))
+      .map((row) => {
       const existing = getExisting(row.studentId);
       const combinedCa =
         row.ca1 !== null && row.ca2 !== null ? row.ca1 + row.ca2 : null;
@@ -612,6 +665,9 @@ export function ScoreEntryPanel({
         gradeDescription: g?.description ?? null,
         status: existing?.status === 'Returned for correction' ? 'Returned for correction' : 'Draft',
         returnReason: existing?.returnReason,
+        verifiedByUid: undefined,
+        verifiedByName: undefined,
+        verifiedAt: undefined,
         updatedBy: actor.uid,
         updatedAt: now,
         submittedAt: existing?.submittedAt,
@@ -655,7 +711,7 @@ export function ScoreEntryPanel({
         <div>
           <h2 className="text-xl font-bold text-slate-950">CA &amp; Examination Entry</h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Enter whole numbers only (no decimals or leading zeros). Blank is not 0. Use checkboxes for bulk entry or selective saving.
+            Enter whole numbers only (no decimals or leading zeros). Blank is not 0. Submitted scores remain editable and can be re-submitted until report cards are Approved/Published (editing a Verified score sends it back for Exam Officer re-verification).
           </p>
         </div>
 
@@ -830,7 +886,7 @@ export function ScoreEntryPanel({
           <tbody className="divide-y divide-slate-200">
             {students.map((stu, idx) => {
               const ex = getExisting(stu.id);
-              const isRowLocked = Boolean(ex && isLockedStatus(ex.status));
+              const isRowLocked = isLockedStatus(ex?.status, stu.id);
               const locked =
                 isSaving ||
                 Boolean(maintenance?.underMaintenance) ||
@@ -966,7 +1022,7 @@ export function ScoreEntryPanel({
                     className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-60"
                   >
                     <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                    Submit Selected ({effectiveSelectedIds.length})
+                    {hasPreviouslySubmittedEditable ? 'Re-submit Selected' : 'Submit Selected'} ({effectiveSelectedIds.length})
                   </button>
                 )}
               </>
@@ -987,7 +1043,11 @@ export function ScoreEntryPanel({
                 className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 <Send className="w-4 h-4" aria-hidden="true" />
-                {isSaving ? 'Submitting...' : 'Submit Assessments'}
+                {isSaving
+                  ? 'Submitting...'
+                  : hasPreviouslySubmittedEditable
+                  ? 'Re-submit Assessments'
+                  : 'Submit Assessments'}
               </button>
             )}
           </div>

@@ -653,13 +653,15 @@ export function PlatformOwnerView({
       >
         <div className="h-16 px-5 border-b border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
-            {isSafeDataImageUrl(settings.systemLogoDataUrl) && (
-              <img
-                src={settings.systemLogoDataUrl}
-                alt="SmartReport system icon"
-                className="w-8 h-8 object-contain rounded bg-white p-0.5 shrink-0"
-              />
-            )}
+            <img
+              src={
+                isSafeDataImageUrl(settings.systemLogoDataUrl)
+                  ? settings.systemLogoDataUrl
+                  : '/pwa-192x192.png'
+              }
+              alt="SmartReport system icon"
+              className="w-8 h-8 object-contain rounded-full bg-white p-0.5 shrink-0"
+            />
             <span className="text-lg font-bold tracking-tight text-white truncate">
               SmartReport
             </span>
@@ -739,7 +741,7 @@ export function PlatformOwnerView({
       {/* Main content */}
       <div className="flex-1 min-w-0 flex flex-col">
         <AppHeader
-          brandLogoUrl={settings.systemLogoDataUrl}
+          brandLogoUrl={settings.systemLogoDataUrl || '/pwa-192x192.png'}
           brandTitle="SmartReport"
           brandSubtitle="Live Schools Platform"
           currentModuleTitle={

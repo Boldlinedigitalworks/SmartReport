@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -19,6 +19,7 @@ import {
   LayoutDashboard,
   LogOut,
   School,
+  ShieldCheck,
   SlidersHorizontal,
   UserCheck,
   Users,
@@ -189,8 +190,12 @@ export function SchoolWorkspace({
   onSignOut: () => void;
 }) {
   const [localSection, setLocalSection] = useState<SchoolNavSectionId>('overview');
+  const previousSectionRef = useRef<SchoolNavSectionId>('overview');
   const section = activeSection ?? localSection;
   const setSection = (next: SchoolNavSectionId) => {
+    if (next === 'notifications' && section !== 'notifications') {
+      previousSectionRef.current = section;
+    }
     setLocalSection(next);
     onNavigateSection?.(next);
   };
@@ -199,12 +204,21 @@ export function SchoolWorkspace({
   const [entryTarget, setEntryTarget] = useState<{ classId?: string; subjectId?: string; seq: number }>({ seq: 0 });
 
   const perms = currentMember.permissions;
+  const isExamOfficerTemplate = currentMember.roleTemplates.includes('exam_officer');
+  const isPrincipalOnly =
+    currentMember.roleTemplates.includes('principal') &&
+    !isExamOfficerTemplate &&
+    !hasPermission(perms, 'verify_results');
   const canPrintDownload = hasPermission(perms, 'print_download_report_cards');
   const canGenerateCards = hasPermission(perms, 'generate_report_cards');
   const canPublishCards = hasPermission(perms, 'publish_report_cards');
-  const canVerifyResults = hasPermission(perms, 'verify_results');
-  const canApproveResults = hasPermission(perms, 'approve_results');
-  const canReturnResults = hasPermission(perms, 'return_results');
+  // Strict Exam Officer verification access — Principal is NEVER allowed to verify or finalize results.
+  const canVerifyResults =
+    !isPrincipalOnly && (hasPermission(perms, 'verify_results') || isExamOfficerTemplate);
+  const canApproveResults =
+    !isPrincipalOnly && (hasPermission(perms, 'approve_results') || isExamOfficerTemplate);
+  const canReturnResults =
+    !isPrincipalOnly && (hasPermission(perms, 'return_results') || canVerifyResults);
   const canSubmitClass = hasPermission(perms, 'submit_class_for_approval');
   const canHandleCorrections = hasPermission(perms, 'handle_corrections');
   const canAuthorizeCorrections = hasPermission(perms, 'authorize_corrections');
@@ -309,6 +323,42 @@ export function SchoolWorkspace({
       actorName: currentMember.displayName,
     });
 
+  // Strict class-scoped recipient resolvers so notifications only reach respected role receivers.
+  const getClassMasterUidsForClass = (classId?: string): string[] => {
+    if (!classId) return [];
+    const cls = dataset.classes.find((c) => c.id === classId);
+    const uids = new Set<string>();
+    if (cls?.classMasterUid) uids.add(cls.classMasterUid);
+    for (const m of dataset.members) {
+      if (m.status !== 'Active' || m.schoolId !== dataset.school.id) continue;
+      if (m.classMasterClassIds?.includes(classId)) uids.add(m.uid);
+    }
+    uids.delete(currentMember.uid);
+    return Array.from(uids);
+  };
+
+  const getAssignedTeacherUidsForClass = (
+    classId?: string,
+    extraUids: string[] = []
+  ): string[] => {
+    const uids = new Set<string>(extraUids.filter(Boolean));
+    if (classId) {
+      for (const a of dataset.subjectAssignments) {
+        if (a.schoolId === dataset.school.id && a.classId === classId && a.isActive) {
+          uids.add(a.teacherUid);
+        }
+      }
+      for (const m of dataset.members) {
+        if (m.status !== 'Active' || m.schoolId !== dataset.school.id) continue;
+        if (m.assignedSubjectAssignments?.some((sa) => sa.classId === classId)) {
+          uids.add(m.uid);
+        }
+      }
+    }
+    uids.delete(currentMember.uid);
+    return Array.from(uids);
+  };
+
   const upsertById = <T extends { id: string }>(list: T[], item: T): T[] => {
     const idx = list.findIndex((x) => x.id === item.id);
     if (idx === -1) return [...list, item];
@@ -372,17 +422,54 @@ export function SchoolWorkspace({
     ];
     let nextNotifications = dataset.notifications;
     if (isSubmitted) {
-      const cls = dataset.classes.find((c) => c.id === records[0]?.classId);
+      const targetClassId = records[0]?.classId;
+      const cls = dataset.classes.find((c) => c.id === targetClassId);
       const sub = dataset.subjects.find((s) => s.id === records[0]?.subjectId);
-      const ntf = makeNotification(
-        'Subject Scores Submitted',
-        `${currentMember.displayName} submitted ${sub ? `${sub.code} | ${sub.name}` : 'subject'} scores for ${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class'}.`,
-        'result_submission',
-        ['class_master', 'exam_officer'],
-        'monitoring'
+      const classLabel = cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class';
+      const subLabel = sub ? `${sub.code} | ${sub.name}` : 'subject';
+      const isResubmission = records.some((r) => r.status === 'Resubmitted');
+      const title = isResubmission ? 'Subject Scores Re-submitted' : 'Subject Scores Submitted';
+      const message = `${currentMember.displayName} ${isResubmission ? 'updated and re-submitted' : 'submitted'} ${subLabel} scores for ${classLabel}.`;
+
+      const examOfficerUids = resolveNotificationRecipientsByRoles({
+        members: dataset.members,
+        schoolId: dataset.school.id,
+        targetRoles: ['exam_officer'],
+        actorUid: currentMember.uid,
+      });
+      const classMasterUids = getClassMasterUidsForClass(targetClassId).filter(
+        (uid) => !examOfficerUids.includes(uid)
       );
-      nextNotifications = [ntf, ...nextNotifications];
-      ops.push({ sub: 'notifications', doc: ntf });
+      if (examOfficerUids.length > 0) {
+        const eoNtf = makeNotification(
+          title,
+          `${message} Ready for Exam Officer verification.`,
+          'result_submission',
+          ['exam_officer'],
+          'verification',
+          undefined,
+          examOfficerUids,
+          'class',
+          targetClassId
+        );
+        nextNotifications = [eoNtf, ...nextNotifications];
+        ops.push({ sub: 'notifications', doc: eoNtf });
+      }
+      if (classMasterUids.length > 0) {
+        const cmNtf = makeNotification(
+          title,
+          message,
+          'result_submission',
+          ['class_master'],
+          'approvals',
+          undefined,
+          classMasterUids,
+          'class',
+          targetClassId
+        );
+        nextNotifications = [cmNtf, ...nextNotifications];
+        ops.push({ sub: 'notifications', doc: cmNtf });
+      }
     }
     let errorMsg = '';
     const result = await onMutateDataset(
@@ -633,16 +720,21 @@ export function SchoolWorkspace({
       );
     }
     let errorMsg = '';
+    const nextDatasetWithResults: SchoolDataset = {
+      ...dataset,
+      assessments: nextAssessments,
+      notifications: [...newNotifications, ...dataset.notifications],
+      auditLogs: [aud, ...dataset.auditLogs],
+    };
+    // Commit verified assessments + audit log atomically first so a notification write issue can never block verification.
     const committed = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
-        notifications: [...newNotifications, ...dataset.notifications],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
         ...updated.map((r) => ({ sub: 'assessments', doc: r })),
-        ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
       ],
       undefined,
@@ -661,6 +753,18 @@ export function SchoolWorkspace({
           errorMsg ||
           'Verification could not be saved to the database. Existing records were preserved — please check your permissions and connection, then try again.',
       };
+    }
+    if (newNotifications.length > 0) {
+      void onMutateDataset(
+        nextDatasetWithResults,
+        newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
+        undefined,
+        undefined,
+        {
+          commitBeforeOptimistic: true,
+          onError: () => undefined,
+        }
+      );
     }
     return { ok: true };
   };
@@ -700,24 +804,65 @@ export function SchoolWorkspace({
     if (validationErr) return { ok: false, error: validationErr };
 
     const aud = makeAudit('Returned Class Results for Correction', 'class', classId, reason.slice(0, 200));
-    const ntf = makeNotification(
-      'Results Returned for Correction',
-      `${currentMember.displayName} returned ${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class'} results: ${reason}`,
-      'result_return',
-      ['subject_teacher', 'class_master', 'exam_officer'],
-      'assessments'
-    );
+    const classLabel = cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class';
+    const classTeachersAndMasterUids = Array.from(
+      new Set([
+        ...getAssignedTeacherUidsForClass(
+          classId,
+          updated.map((r) => r.teacherUid).filter((u): u is string => Boolean(u))
+        ),
+        ...getClassMasterUidsForClass(classId),
+      ])
+    ).filter((uid) => uid !== currentMember.uid);
+    const principalOnlyUids = resolveNotificationRecipientsByRoles({
+      members: dataset.members,
+      schoolId: dataset.school.id,
+      targetRoles: ['principal'],
+      actorUid: currentMember.uid,
+      excludedUids: classTeachersAndMasterUids,
+    });
+    const newNotifications: AppNotification[] = [];
+    if (classTeachersAndMasterUids.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          'Results Returned for Correction',
+          `${currentMember.displayName} returned ${classLabel} results: ${reason}`,
+          'result_return',
+          ['subject_teacher', 'class_master'],
+          'assessments',
+          undefined,
+          classTeachersAndMasterUids,
+          'class',
+          classId
+        )
+      );
+    }
+    if (principalOnlyUids.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          'Class Results Returned (Read-Only)',
+          `Exam Officer ${currentMember.displayName} returned ${classLabel} results for correction: ${reason}`,
+          'result_return',
+          ['principal'],
+          'monitoring',
+          undefined,
+          principalOnlyUids,
+          'class',
+          classId
+        )
+      );
+    }
     let errorMsg = '';
     const committed = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
-        notifications: [ntf, ...dataset.notifications],
+        notifications: [...newNotifications, ...dataset.notifications],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
         ...updated.map((r) => ({ sub: 'assessments', doc: r })),
-        { sub: 'notifications', doc: ntf },
+        ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
       ],
       undefined,
@@ -966,13 +1111,29 @@ export function SchoolWorkspace({
       classId,
       `Exam Officer generated ${newSnapshots.length} report card snapshots`
     );
-    const ntf = makeNotification(
-      'Report Cards Generated',
-      `${currentMember.displayName} generated ${newSnapshots.length} report card(s) for ${formatClassFullLabel(cls.name, cls.arm, cls.departmentCode)}. Ready for publication.`,
-      'report_card',
-      ['principal', 'class_master'],
-      'report_cards'
-    );
+    // Unpublished report cards are strictly private to Exam Officer — notify Principal read-only only.
+    const principalOnlyUids = resolveNotificationRecipientsByRoles({
+      members: dataset.members,
+      schoolId: dataset.school.id,
+      targetRoles: ['principal'],
+      actorUid: currentMember.uid,
+    });
+    const newNotifications: AppNotification[] = [];
+    if (principalOnlyUids.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          'Report Cards Generated (Read-Only)',
+          `Exam Officer ${currentMember.displayName} generated ${newSnapshots.length} draft report card(s) for ${formatClassFullLabel(cls.name, cls.arm, cls.departmentCode)}. Pending publication.`,
+          'report_card',
+          ['principal'],
+          'monitoring',
+          undefined,
+          principalOnlyUids,
+          'class',
+          classId
+        )
+      );
+    }
 
     let errorMsg = '';
     const committed = await onMutateDataset(
@@ -980,13 +1141,13 @@ export function SchoolWorkspace({
         ...dataset,
         assessments: nextAssessments,
         reportCards: [...dataset.reportCards, ...newSnapshots],
-        notifications: [ntf, ...dataset.notifications],
+        notifications: [...newNotifications, ...dataset.notifications],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
         ...updatedAssessments.map((a) => ({ sub: 'assessments', doc: a })),
         ...newSnapshots.map((s) => ({ sub: 'report_cards', doc: s })),
-        { sub: 'notifications', doc: ntf },
+        ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
       ],
       undefined,
@@ -1057,26 +1218,52 @@ export function SchoolWorkspace({
       return a;
     });
     const aud = makeAudit('Published Report Cards', 'class', classId, `${updatedCards.length} report cards published`);
-    const ntf = makeNotification(
-      'Official Report Cards Published',
-      `${updatedCards.length} report card(s) for ${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class'} have been published by ${currentMember.displayName}.`,
-      'report_card',
-      ['all'],
-      'report_cards'
-    );
+    const classLabel = cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class';
+    const principalUids = resolveNotificationRecipientsByRoles({
+      members: dataset.members,
+      schoolId: dataset.school.id,
+      targetRoles: ['principal'],
+      actorUid: currentMember.uid,
+    });
+    const classStakeholderUids = Array.from(
+      new Set([
+        ...principalUids,
+        ...getClassMasterUidsForClass(classId),
+        ...getAssignedTeacherUidsForClass(
+          classId,
+          updatedAssessments.map((a) => a.teacherUid).filter((u): u is string => Boolean(u))
+        ),
+      ])
+    ).filter((uid) => uid !== currentMember.uid);
+    const newNotifications: AppNotification[] = [];
+    if (classStakeholderUids.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          'Official Report Cards Published',
+          `${updatedCards.length} report card(s) for ${classLabel} have been published by ${currentMember.displayName}.`,
+          'report_card',
+          ['principal', 'class_master', 'subject_teacher'],
+          'report_cards',
+          undefined,
+          classStakeholderUids,
+          'class',
+          classId
+        )
+      );
+    }
     let errorMsg = '';
     const committed = await onMutateDataset(
       {
         ...dataset,
         reportCards: nextCards,
         assessments: nextAssessments,
-        notifications: [ntf, ...dataset.notifications],
+        notifications: [...newNotifications, ...dataset.notifications],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
         ...updatedCards.map((c) => ({ sub: 'report_cards', doc: c })),
         ...updatedAssessments.map((a) => ({ sub: 'assessments', doc: a })),
-        { sub: 'notifications', doc: ntf },
+        ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
       ],
       undefined,
@@ -1375,20 +1562,21 @@ export function SchoolWorkspace({
       `${req.studentName} ${req.subjectName} (${req.field}: ${req.originalValue} -> ${req.proposedValue})${republishedSnapshotId ? ' [Republished new card revision]' : ''} — ${note}`
     );
 
-    const teacherAndMasterUids = resolveNotificationRecipientsByRoles({
-      members: dataset.members,
-      schoolId: dataset.school.id,
-      targetRoles: ['subject_teacher', 'class_master'],
-      actorUid: currentMember.uid,
-    });
+    const teacherAndMasterUids = Array.from(
+      new Set([
+        ...getClassMasterUidsForClass(req.classId),
+        ...(req.requestedByUid && req.requestedByUid !== currentMember.uid ? [req.requestedByUid] : []),
+      ])
+    ).filter((uid) => uid !== currentMember.uid);
     const principalOnlyUids = resolveNotificationRecipientsByRoles({
       members: dataset.members,
       schoolId: dataset.school.id,
       targetRoles: ['principal'],
       actorUid: currentMember.uid,
+      excludedUids: teacherAndMasterUids,
     });
     const newNotifications: AppNotification[] = [];
-    if (teacherAndMasterUids.length > 0 || req.requestedByUid !== currentMember.uid) {
+    if (teacherAndMasterUids.length > 0) {
       newNotifications.push(
         makeNotification(
           `Correction ${finalStatus}`,
@@ -1397,12 +1585,9 @@ export function SchoolWorkspace({
           ['subject_teacher', 'class_master'],
           'corrections',
           undefined,
-          Array.from(
-            new Set([
-              ...teacherAndMasterUids,
-              ...(req.requestedByUid && req.requestedByUid !== currentMember.uid ? [req.requestedByUid] : []),
-            ])
-          )
+          teacherAndMasterUids,
+          'correction',
+          req.id
         )
       );
     }
@@ -3293,25 +3478,44 @@ export function SchoolWorkspace({
             />
           )}
 
-          {/* RESULT VERIFICATION (Exam Officer) */}
+          {/* RESULT VERIFICATION (Exam Officer ONLY — Principal strictly excluded) */}
           {section === 'verification' && (
-            <ClassResultsApprovalPanel
-              dataset={dataset}
-              mode="verify"
-              canSubmitForApproval={false}
-              canVerify={canVerifyResults}
-              canApprove={canApproveResults}
-              canReturn={canReturnResults}
-              canPrintDownload={canPrintDownload}
-              canOverrideRemarks={false}
-              principalDisplayName={principalDisplayName}
-              processingMaintenance={platformSettings.maintenanceModules.result_processing}
-              publicationMaintenance={platformSettings.maintenanceModules.report_card_publication}
-              onSubmitClassForApproval={handleSubmitClassForVerification}
-              onVerifyClass={handleVerifyClass}
-              onApproveClass={handleApproveClass}
-              onReturnClass={handleReturnClass}
-            />
+            canVerifyResults ? (
+              <ClassResultsApprovalPanel
+                dataset={dataset}
+                mode="verify"
+                canSubmitForApproval={false}
+                canVerify={canVerifyResults}
+                canApprove={canApproveResults}
+                canReturn={canReturnResults}
+                canPrintDownload={canPrintDownload}
+                canOverrideRemarks={false}
+                principalDisplayName={principalDisplayName}
+                processingMaintenance={platformSettings.maintenanceModules.result_verification}
+                publicationMaintenance={platformSettings.maintenanceModules.report_card_publication}
+                onSubmitClassForApproval={handleSubmitClassForVerification}
+                onVerifyClass={handleVerifyClass}
+                onApproveClass={handleApproveClass}
+                onReturnClass={handleReturnClass}
+              />
+            ) : (
+              <div className="bg-white border border-amber-300 rounded-xl p-8 max-w-xl mx-auto text-center space-y-3">
+                <div className="w-12 h-12 mx-auto rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-700">
+                  <ShieldCheck className="w-6 h-6" aria-hidden="true" />
+                </div>
+                <h2 className="text-lg font-bold text-[#0F2A44]">Access Restricted — Exam Officer Only</h2>
+                <p className="text-sm text-slate-600">
+                  Result Verification and Finalization belong exclusively to the school Exam Officer. The Principal has read-only monitoring access under CA &amp; Exam Monitoring and published Report Cards.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSection('monitoring')}
+                  className="px-4 py-2 text-xs font-semibold bg-[#0F2A44] text-white rounded-md hover:bg-[#163A5F]"
+                >
+                  Open Read-Only Monitoring
+                </button>
+              </div>
+            )
           )}
 
           {/* RESULTS & APPROVALS (Principal / Class Master) */}
@@ -3444,6 +3648,13 @@ export function SchoolWorkspace({
               currentMember={currentMember}
               isPrincipalOrExamOfficer={canVerifyResults || hasPermission(perms, 'manage_school_profile')}
               onNavigate={(sec) => setSection(sec as SchoolNavSectionId)}
+              onClose={() =>
+                setSection(
+                  previousSectionRef.current !== 'notifications'
+                    ? previousSectionRef.current
+                    : 'overview'
+                )
+              }
               onMarkRead={async (id) => {
                 const target = dataset.notifications.find((n) => n.id === id);
                 if (!target || target.readByUids.includes(currentMember.uid)) return;

@@ -63,6 +63,17 @@ service cloud.firestore {
         || hasSchoolPermission(env, schoolId, 'manage_permissions');
     }
 
+    // Strict Exam Officer check (active member with exam_officer template OR verify_results permission; Principal is excluded).
+    function isExamOfficer(env, schoolId) {
+      return isSchoolMember(env, schoolId)
+        && (
+          (get(memberPath(env, schoolId, request.auth.uid)).data.permissions is list
+            && 'verify_results' in get(memberPath(env, schoolId, request.auth.uid)).data.permissions)
+          || (get(memberPath(env, schoolId, request.auth.uid)).data.roleTemplates is list
+            && 'exam_officer' in get(memberPath(env, schoolId, request.auth.uid)).data.roleTemplates)
+        );
+    }
+
     function classPath(env, schoolId, classId) {
       return /databases/$(database)/documents/environments/$(env)/schools/$(schoolId)/classes/$(classId);
     }
@@ -111,8 +122,13 @@ service cloud.firestore {
     }
 
     function isValidOwnerProfile(d) {
-      return d.displayName is string && d.displayName.size() <= 120
-        && d.title is string && d.title.size() <= 140
+      return (
+          ('fullName' in d && d.fullName is string && d.fullName.size() >= 2 && d.fullName.size() <= 120)
+          || ('displayName' in d && d.displayName is string && d.displayName.size() >= 2 && d.displayName.size() <= 120)
+        )
+        && (!('fullName' in d) || (d.fullName is string && d.fullName.size() <= 120))
+        && (!('displayName' in d) || (d.displayName is string && d.displayName.size() <= 120))
+        && (!('title' in d) || (d.title is string && d.title.size() <= 140))
         && (!('bio' in d) || (d.bio is string && d.bio.size() <= 1500))
         && (!('founderMessage' in d) || (d.founderMessage is string && d.founderMessage.size() <= 2000))
         && (!('vision' in d) || (d.vision is string && d.vision.size() <= 1000))
@@ -126,7 +142,9 @@ service cloud.firestore {
         && (!('showBio' in d) || d.showBio is bool)
         && (!('showFounderMessage' in d) || d.showFounderMessage is bool)
         && (!('showVisionMission' in d) || d.showVisionMission is bool)
-        && (!('showContact' in d) || d.showContact is bool);
+        && (!('showContact' in d) || d.showContact is bool)
+        && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64))
+        && (!('updatedBy' in d) || (d.updatedBy is string && d.updatedBy.size() <= 160));
     }
 
     function isValidReportVerificationDoc(d, ref) {
@@ -818,25 +836,33 @@ service cloud.firestore {
           && incoming().subjectId == existing().subjectId
           && incoming().studentId == existing().studentId
           && (
-            // Assigned Subject Teacher (or Class Master submitting complete scores) on editable statuses
-            (existing().status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted']
+            // Assigned Subject Teacher may edit & resubmit before Approved / Report Card Generated / Published.
+            // Editing a Verified record MUST move it to Draft or Resubmitted so the Exam Officer re-verifies it.
+            (existing().status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted', 'Verified']
               && (!isModuleUnderMaintenance('assessment_entry') || isPlatformOwner())
               && (
-                isAssignedSubjectTeacher(env, schoolId, existing().classId, existing().subjectId)
+                (
+                  isAssignedSubjectTeacher(env, schoolId, existing().classId, existing().subjectId)
+                  && (
+                    existing().status != 'Verified'
+                    || incoming().status in ['Draft', 'Resubmitted']
+                  )
+                )
                 || (
-                  hasSchoolPermission(env, schoolId, 'submit_class_for_approval')
+                  existing().status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted']
+                  && hasSchoolPermission(env, schoolId, 'submit_class_for_approval')
                   && isClassMasterForClass(env, schoolId, existing().classId)
                   && incoming().status in ['Submitted', 'Resubmitted']
                   && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submittedAt', 'updatedAt'])
                 )
               ))
-            // Exam Officer verifies Submitted/Resubmitted or returns
-            || (hasSchoolPermission(env, schoolId, 'verify_results')
+            // Exam Officer ONLY verifies Submitted/Resubmitted or returns for correction (Principal excluded)
+            || (isExamOfficer(env, schoolId)
               && (!isModuleUnderMaintenance('result_verification') || isPlatformOwner())
               && existing().status in ['Submitted', 'Resubmitted']
               && incoming().status in ['Verified', 'Returned for correction'])
             // Exam Officer independently finalizes, generates, publishes, or returns verified results (no Principal gate)
-            || ((hasSchoolPermission(env, schoolId, 'verify_results')
+            || ((isExamOfficer(env, schoolId)
                 || hasSchoolPermission(env, schoolId, 'approve_results')
                 || hasSchoolPermission(env, schoolId, 'return_results')
                 || hasSchoolPermission(env, schoolId, 'generate_report_cards')

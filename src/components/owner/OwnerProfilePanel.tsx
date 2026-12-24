@@ -174,30 +174,70 @@ export function OwnerProfilePanel({
     e.preventDefault();
     setErr('');
     setMsg('');
-    if (draft.fullName.trim().length < 2) {
-      setErr('Full name must be at least 2 characters.');
+    const trimmedName = draft.fullName.trim();
+    const trimmedTitle = draft.title.trim();
+    const trimmedBio = draft.bio.trim();
+    const trimmedMsg = draft.founderMessage.trim();
+    const trimmedVision = draft.vision.trim();
+    const trimmedMission = draft.mission.trim();
+    const trimmedEmail = draft.email?.trim() || '';
+    const trimmedPhone = draft.phone?.trim() || '';
+    const trimmedLocation = draft.location?.trim() || '';
+    if (trimmedName.length < 2 || trimmedName.length > 120) {
+      setErr('Full name must be between 2 and 120 characters.');
+      return;
+    }
+    if (trimmedTitle.length > 140) {
+      setErr('Professional title must be 140 characters or fewer.');
+      return;
+    }
+    if (trimmedBio.length > 1500) {
+      setErr('Biography must be 1,500 characters or fewer.');
+      return;
+    }
+    if (trimmedMsg.length > 2000) {
+      setErr("Founder's message must be 2,000 characters or fewer.");
+      return;
+    }
+    if (trimmedVision.length > 1000 || trimmedMission.length > 1000) {
+      setErr('Vision and Mission must each be 1,000 characters or fewer.');
+      return;
+    }
+    if (trimmedEmail.length > 160 || trimmedPhone.length > 40 || trimmedLocation.length > 160) {
+      setErr('Contact details exceed the allowed length. Please shorten them and try again.');
+      return;
+    }
+    if (draft.photoDataUrl && draft.photoDataUrl.length > 700000) {
+      setErr('Profile photo is too large after compression. Please choose a smaller image.');
       return;
     }
     setSaving(true);
     try {
       const payload: SystemOwnerProfile = {
         ...draft,
-        fullName: draft.fullName.trim(),
-        title: draft.title.trim(),
-        bio: draft.bio.trim(),
-        founderMessage: draft.founderMessage.trim(),
-        vision: draft.vision.trim(),
-        mission: draft.mission.trim(),
-        email: draft.email?.trim() || '',
-        phone: draft.phone?.trim() || '',
-        location: draft.location?.trim() || '',
+        fullName: trimmedName,
+        title: trimmedTitle,
+        bio: trimmedBio,
+        founderMessage: trimmedMsg,
+        vision: trimmedVision,
+        mission: trimmedMission,
+        email: trimmedEmail,
+        phone: trimmedPhone,
+        location: trimmedLocation,
         updatedAt: new Date().toISOString(),
-        updatedBy: actorName,
+        updatedBy: actorName.slice(0, 160),
       };
       await onSaveProfile(payload);
       setMsg('System Owner profile saved and updated on the public Home Page.');
-    } catch {
-      setErr('Failed to save profile right now. Your edits remain in this form.');
+    } catch (error) {
+      const raw = error instanceof Error ? error.message.toLowerCase() : '';
+      if (raw.includes('permission') || raw.includes('insufficient')) {
+        setErr(
+          'Your account does not currently have permission to save the System Owner profile. Please sign in with your verified owner email and try again.'
+        );
+      } else {
+        setErr('Failed to save profile right now. Your edits remain in this form.');
+      }
     } finally {
       setSaving(false);
     }

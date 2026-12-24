@@ -293,17 +293,15 @@ export function AuthLandingView({
             href="#home"
             className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
           >
-            {isSafeDataImageUrl(platformSettings.systemLogoDataUrl) ? (
-              <img
-                src={platformSettings.systemLogoDataUrl}
-                alt="SmartReport logo"
-                className="w-9 h-9 object-contain rounded shrink-0"
-              />
-            ) : (
-              <div className="w-8 h-8 rounded bg-blue-950 text-white flex items-center justify-center text-xs font-extrabold shrink-0">
-                SR
-              </div>
-            )}
+            <img
+              src={
+                isSafeDataImageUrl(platformSettings.systemLogoDataUrl)
+                  ? platformSettings.systemLogoDataUrl
+                  : '/pwa-192x192.png'
+              }
+              alt="SmartReport logo"
+              className="w-9 h-9 object-contain rounded shrink-0"
+            />
             <span>SmartReport</span>
           </a>
 
