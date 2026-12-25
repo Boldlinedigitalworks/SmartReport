@@ -836,40 +836,43 @@ service cloud.firestore {
           && incoming().subjectId == existing().subjectId
           && incoming().studentId == existing().studentId
           && (
-            // Assigned Subject Teacher may edit & resubmit before Approved / Report Card Generated / Published.
-            // Editing a Verified record MUST move it to Draft or Resubmitted so the Exam Officer re-verifies it.
-            (existing().status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted', 'Verified']
-              && (!isModuleUnderMaintenance('assessment_entry') || isPlatformOwner())
-              && (
-                (
-                  isAssignedSubjectTeacher(env, schoolId, existing().classId, existing().subjectId)
-                  && (
-                    existing().status != 'Verified'
-                    || incoming().status in ['Draft', 'Resubmitted']
-                  )
-                )
-                || (
-                  existing().status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted']
-                  && hasSchoolPermission(env, schoolId, 'submit_class_for_approval')
-                  && isClassMasterForClass(env, schoolId, existing().classId)
-                  && incoming().status in ['Submitted', 'Resubmitted']
-                  && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submittedAt', 'updatedAt'])
-                )
-              ))
-            // Exam Officer ONLY verifies Submitted/Resubmitted or returns for correction (Principal excluded)
-            || (isExamOfficer(env, schoolId)
-              && (!isModuleUnderMaintenance('result_verification') || isPlatformOwner())
-              && existing().status in ['Submitted', 'Resubmitted']
-              && incoming().status in ['Verified', 'Returned for correction'])
-            // Exam Officer independently finalizes, generates, publishes, or returns verified results (no Principal gate)
-            || ((isExamOfficer(env, schoolId)
+            // 1. Exam Officer verifies Submitted/Resubmitted or returns for correction (Principal strictly excluded).
+            // Checked FIRST with pure status guards first so multi-subject batches short-circuit in 2 reads.
+            (existing().status in ['Submitted', 'Resubmitted']
+              && incoming().status in ['Verified', 'Returned for correction']
+              && isExamOfficer(env, schoolId)
+              && (!isModuleUnderMaintenance('result_verification') || isPlatformOwner()))
+            // 2. Exam Officer independently finalizes, generates, publishes, or returns verified results (no Principal gate).
+            || (existing().status in ['Verified', 'Approved', 'Report Card Generated']
+              && incoming().status in ['Returned for correction', 'Approved', 'Report Card Generated', 'Published']
+              && (isExamOfficer(env, schoolId)
                 || hasSchoolPermission(env, schoolId, 'approve_results')
                 || hasSchoolPermission(env, schoolId, 'return_results')
                 || hasSchoolPermission(env, schoolId, 'generate_report_cards')
-                || hasSchoolPermission(env, schoolId, 'publish_report_cards'))
-              && existing().status in ['Verified', 'Approved', 'Report Card Generated']
-              && incoming().status in ['Returned for correction', 'Approved', 'Report Card Generated', 'Published'])
-            // Post-publication corrections strictly by Exam Officer (or Platform Owner in testing only)
+                || hasSchoolPermission(env, schoolId, 'publish_report_cards')))
+            // 3. Assigned Subject Teacher may edit & resubmit before Approved / Report Card Generated / Published.
+            // Editing a Verified record MUST move it to Draft or Resubmitted so the Exam Officer re-verifies it.
+            || (existing().status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted', 'Verified']
+              && (
+                (
+                  (existing().status != 'Verified'
+                    || incoming().status in ['Draft', 'Resubmitted'])
+                  && isAssignedSubjectTeacher(env, schoolId, existing().classId, existing().subjectId)
+                  && (!isModuleUnderMaintenance('assessment_entry') || isPlatformOwner())
+                )
+                || (
+                  existing().status in ['Draft', 'Submitted', 'Returned for correction', 'Resubmitted']
+                  && incoming().status in ['Submitted', 'Resubmitted']
+                  && incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'submittedAt', 'updatedAt',
+                    'lockedByClassSubmissionAt', 'isSupplementary', 'supplementarySubmittedAt'
+                  ])
+                  && hasSchoolPermission(env, schoolId, 'submit_class_for_approval')
+                  && isClassMasterForClass(env, schoolId, existing().classId)
+                  && (!isModuleUnderMaintenance('assessment_entry') || isPlatformOwner())
+                )
+              ))
+            // 4. Post-publication corrections strictly by Exam Officer (or Platform Owner in testing only).
             || (hasSchoolPermission(env, schoolId, 'handle_corrections')
                 || hasSchoolPermission(env, schoolId, 'authorize_corrections')
                 || (env == 'testing' && isPlatformOwner()))
@@ -919,7 +922,7 @@ service cloud.firestore {
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(reportCardId);
       }
 
-      // Controlled Granular Corrections (Exam Officer reviews, applies, or rejects directly without Principal gate)
+      // Controlled Granular Corrections (Exam Officer workflow: EO -> Class Master -> Subject Teacher -> Class Master -> EO)
       match /corrections/{correctionId} {
         allow get: if isValidEnv(env) && isValidId(correctionId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
@@ -933,12 +936,13 @@ service cloud.firestore {
                 || hasSchoolPermission(env, schoolId, 'authorize_corrections')
                 || hasSchoolPermission(env, schoolId, 'print_download_report_cards'))
               && existing().status in [
-                'Pending', 'Pending Exam Officer', 'Correction Requested', 'Under Review',
+                'Pending', 'Pending Exam Officer', 'Correction Requested', 'Returned to Teacher',
+                'Resubmitted to Class Master', 'Forwarded to Exam Officer', 'Under Review',
                 'Correction Approved', 'Awaiting Principal Approval'
               ]
               && incoming().status in [
-                'Under Review', 'Correction Approved', 'Correction Applied', 'Correction Rejected',
-                'Awaiting Principal Approval', 'Approved', 'Rejected'
+                'Returned to Teacher', 'Under Review', 'Correction Approved', 'Correction Applied',
+                'Correction Rejected', 'Awaiting Principal Approval', 'Approved', 'Rejected'
               ]
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status', 'proposedValue', 'teacherRequestedValue',
@@ -949,8 +953,51 @@ service cloud.firestore {
                 'authorizedByUid', 'authorizedByName', 'authorizedAt', 'decisionNote'
               ])
             )
+            || (
+              existing().status in ['Correction Requested', 'Returned to Teacher']
+              && incoming().status == 'Resubmitted to Class Master'
+              && isAssignedSubjectTeacher(env, schoolId, existing().classId, existing().subjectId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'proposedValue', 'teacherRequestedValue',
+                'correctedByUid', 'correctedByName', 'correctedAt'
+              ])
+            )
+            || (
+              existing().status == 'Resubmitted to Class Master'
+              && incoming().status == 'Forwarded to Exam Officer'
+              && isClassMasterForClass(env, schoolId, existing().classId)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'forwardedByClassMasterAt', 'classMasterNote'
+              ])
+            )
           );
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(correctionId);
+      }
+
+      // Class Examination Workflow States (tracks full/partial/supplementary submissions, lock state, verify, approve, publish)
+      match /class_workflows/{workflowId} {
+        allow get, list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow create: if isValidEnv(env) && isValidId(workflowId) && isValidScopedDoc(incoming(), schoolId)
+          && (
+            (hasSchoolPermission(env, schoolId, 'submit_class_for_approval')
+              && isClassMasterForClass(env, schoolId, incoming().classId))
+            || isExamOfficer(env, schoolId)
+            || (env == 'testing' && isPlatformOwner())
+          );
+        allow update: if isValidEnv(env) && isValidId(workflowId) && isValidScopedDoc(incoming(), schoolId)
+          && incoming().schoolId == existing().schoolId
+          && incoming().classId == existing().classId
+          && incoming().sessionId == existing().sessionId
+          && incoming().termId == existing().termId
+          && existing().status != 'Published'
+          && (
+            isExamOfficer(env, schoolId)
+            || (hasSchoolPermission(env, schoolId, 'submit_class_for_approval')
+              && isClassMasterForClass(env, schoolId, existing().classId)
+              && !(existing().status in ['Approved', 'Ready for Publication', 'Published']))
+            || (env == 'testing' && isPlatformOwner())
+          );
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(workflowId);
       }
 
       // Attendance Registers — strictly managed by effective Class Master permissions (Principal monitors read-only).
@@ -991,12 +1038,37 @@ service cloud.firestore {
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(recordId);
       }
 
-      // Principal Signature Versions
+      // Principal & Class Master Signature Versions
       match /signatures/{signatureId} {
         allow get: if isValidEnv(env) && isValidId(signatureId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
-        allow create, update: if isValidEnv(env) && isValidId(signatureId) && isValidScopedDoc(incoming(), schoolId)
-          && (hasSchoolPermission(env, schoolId, 'upload_signature') || isSchoolAdmin(env, schoolId));
+        allow create: if isValidEnv(env) && isValidId(signatureId) && isValidScopedDoc(incoming(), schoolId)
+          && (
+            (
+              (!('role' in incoming()) || incoming().role == 'principal')
+              && (hasSchoolPermission(env, schoolId, 'upload_signature') || isSchoolAdmin(env, schoolId))
+            )
+            || (
+              incoming().role == 'class_master'
+              && incoming().ownerUid == request.auth.uid
+              && hasClassMasterAttendanceAccess(env, schoolId)
+            )
+          );
+        allow update: if isValidEnv(env) && isValidId(signatureId) && isValidScopedDoc(incoming(), schoolId)
+          && (
+            (
+              (!('role' in existing()) || existing().role == 'principal')
+              && (!('role' in incoming()) || incoming().role == 'principal')
+              && (hasSchoolPermission(env, schoolId, 'upload_signature') || isSchoolAdmin(env, schoolId))
+            )
+            || (
+              existing().role == 'class_master'
+              && existing().ownerUid == request.auth.uid
+              && incoming().role == 'class_master'
+              && incoming().ownerUid == request.auth.uid
+              && hasClassMasterAttendanceAccess(env, schoolId)
+            )
+          );
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(signatureId);
       }
 

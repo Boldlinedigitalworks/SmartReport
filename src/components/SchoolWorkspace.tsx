@@ -36,6 +36,7 @@ import type {
   AttendanceRegister,
   AuditLogEntry,
   ClassResultSummaryRow,
+  ClassWorkflowRecord,
   Department,
   ExamScheduleItem,
   GradeBand,
@@ -99,6 +100,18 @@ import {
   ScoreEntryPanel,
 } from './school/AssessmentsAndResultsPanel';
 import { MySubmissionsPanel } from './school/MySubmissionsPanel';
+import { ClassResultsControlPanel } from './school/ClassResultsControlPanel';
+import { SchoolExamControlPanel } from './school/SchoolExamControlPanel';
+import {
+  buildSchoolExamControlRows,
+  findActiveClassMasterSignature,
+  findActivePrincipalSignature,
+  findClassWorkflow,
+  makeClassWorkflowId,
+  matchesAcademicPeriod,
+  resolveClassMasterSignatureForClass,
+  VERIFICATION_READY_CLASS_MESSAGE,
+} from '../utils/examWorkflow';
 import { SchoolAuditLogsPanel } from './school/TeacherActivityAndAuditPanel';
 import {
   ExamSchedulePanel,
@@ -237,7 +250,11 @@ export function SchoolWorkspace({
     dataset.members.find((m) => m.isApprovedPrincipal && m.status === 'Active') ??
     dataset.members.find((m) => m.roleTemplates.includes('principal') && !m.isCommonStaff) ??
     dataset.members.find((m) => m.roleTemplates.includes('principal'));
-  const activeSignature = dataset.signatures.find((s) => s.isActive);
+  const activeSignature = findActivePrincipalSignature(dataset.signatures);
+  const myActiveClassMasterSig = findActiveClassMasterSignature(
+    dataset.signatures,
+    currentMember.uid
+  );
   const principalDisplayName =
     activeSignature?.principalName || principalMember?.displayName || 'School Principal';
 
@@ -386,20 +403,94 @@ export function SchoolWorkspace({
   };
 
   const handleUploadSignature = (sig: SignatureVersion) => {
-    const updatedSigs = dataset.signatures.map((s) => ({ ...s, isActive: false }));
-    const aud = makeAudit('Uploaded Principal Signature', 'signature', sig.id, `Version v${sig.version}`);
+    const principalSig: SignatureVersion = {
+      ...sig,
+      role: 'principal',
+      ownerUid: sig.ownerUid || principalMember?.uid || currentMember.uid,
+    };
+    const updatedSigs = dataset.signatures
+      .filter((s) => s.role !== 'class_master' && s.isActive)
+      .map((s) => ({ ...s, isActive: false }));
+    const unchangedSigs = dataset.signatures.filter(
+      (s) => s.role === 'class_master' || !s.isActive
+    );
+    const aud = makeAudit('Uploaded Principal Signature', 'signature', principalSig.id, `Version v${principalSig.version}`);
     onMutateDataset(
       {
         ...dataset,
-        signatures: [...updatedSigs, sig],
+        signatures: [...unchangedSigs, ...updatedSigs, principalSig],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
         ...updatedSigs.map((s) => ({ sub: 'signatures', doc: s })),
-        { sub: 'signatures', doc: sig },
+        { sub: 'signatures', doc: principalSig },
         { sub: 'audit_logs', doc: aud },
       ]
     );
+  };
+
+  const handleUploadClassMasterSignature = async (payload: {
+    dataUrl: string;
+    mimeType: string;
+    byteSize: number;
+  }): Promise<void> => {
+    const ownSigs = dataset.signatures.filter(
+      (s) => s.role === 'class_master' && s.ownerUid === currentMember.uid
+    );
+    const nextVersion = ownSigs.reduce((max, s) => Math.max(max, s.version), 0) + 1;
+    const deactivatedOwn = ownSigs
+      .filter((s) => s.isActive)
+      .map((s) => ({ ...s, isActive: false }));
+    const otherSigs = dataset.signatures.filter(
+      (s) => !(s.role === 'class_master' && s.ownerUid === currentMember.uid)
+    );
+    const inactiveOwn = ownSigs.filter((s) => !s.isActive);
+    const newSig: SignatureVersion = {
+      id: makeUniqueId('sigcm'),
+      schoolId: dataset.school.id,
+      version: nextVersion,
+      principalName: currentMember.displayName,
+      role: 'class_master',
+      ownerUid: currentMember.uid,
+      storageType: 'inline_data_url',
+      dataUrl: payload.dataUrl,
+      mimeType: payload.mimeType,
+      byteSize: payload.byteSize,
+      isActive: true,
+      uploadedBy: currentMember.uid,
+      uploadedByName: currentMember.displayName,
+      uploadedAt: new Date().toISOString(),
+    };
+    const aud = makeAudit(
+      'Uploaded Class Master Signature',
+      'signature',
+      newSig.id,
+      `${currentMember.displayName} · Version v${newSig.version}`
+    );
+    let errorMsg = '';
+    const committed = await onMutateDataset(
+      {
+        ...dataset,
+        signatures: [...otherSigs, ...inactiveOwn, ...deactivatedOwn, newSig],
+        auditLogs: [aud, ...dataset.auditLogs],
+      },
+      [
+        ...deactivatedOwn.map((s) => ({ sub: 'signatures', doc: s })),
+        { sub: 'signatures', doc: newSig },
+        { sub: 'audit_logs', doc: aud },
+      ],
+      undefined,
+      undefined,
+      {
+        commitBeforeOptimistic: true,
+        onError: (msg) => {
+          errorMsg = msg;
+        },
+      }
+    );
+    if (committed === false) {
+      throw new Error(errorMsg || 'Could not save your signature right now. Please try again.');
+    }
   };
 
   const handleSaveAssessments = async (
@@ -475,11 +566,44 @@ export function SchoolWorkspace({
         ops.push({ sub: 'notifications', doc: cmNtf });
       }
     }
+    // Automatically advance matching Exam Officer single-field correction requests to Class Master review
+    const now = new Date().toISOString();
+    let nextCorrections = dataset.corrections;
+    const updatedCorrections: ResultCorrectionRequest[] = [];
+    for (const rec of records) {
+      const matchingCorr = nextCorrections.find(
+        (c) =>
+          c.schoolId === dataset.school.id &&
+          c.sessionId === rec.sessionId &&
+          c.termId === rec.termId &&
+          c.classId === rec.classId &&
+          c.subjectId === rec.subjectId &&
+          c.studentId === rec.studentId &&
+          Boolean(c.isExamOfficerInitiated) &&
+          (c.status === 'Correction Requested' || c.status === 'Returned to Teacher')
+      );
+      if (matchingCorr) {
+        const newVal = Number(rec[matchingCorr.field] ?? matchingCorr.originalValue);
+        const updCorr: ResultCorrectionRequest = {
+          ...matchingCorr,
+          proposedValue: newVal,
+          teacherRequestedValue: newVal,
+          correctedByUid: currentMember.uid,
+          correctedByName: currentMember.displayName,
+          correctedAt: now,
+          status: 'Resubmitted to Class Master',
+        };
+        updatedCorrections.push(updCorr);
+        nextCorrections = nextCorrections.map((c) => (c.id === updCorr.id ? updCorr : c));
+        ops.push({ sub: 'corrections', doc: updCorr });
+      }
+    }
     let errorMsg = '';
     const result = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
+        corrections: nextCorrections,
         notifications: nextNotifications,
         auditLogs: [aud, ...dataset.auditLogs],
       },
@@ -523,32 +647,123 @@ export function SchoolWorkspace({
   };
 
   const handleSubmitClassForVerification = async (
-    classId: string
+    classId: string,
+    options?: {
+      isPartial?: boolean;
+      submittedSubjectIds?: string[];
+      outstandingSubjectIds?: string[];
+      readyToForwardIds?: string[];
+      note?: string;
+    }
   ): Promise<{ ok: boolean; error?: string }> => {
     const now = new Date().toISOString();
     const cls = dataset.classes.find((c) => c.id === classId);
+    const sessionId = dataset.school.activeSessionId;
+    const termId = dataset.school.activeTermId;
+    const existingCw = findClassWorkflow(dataset.classWorkflows, sessionId, termId, classId);
+    const targetForwardSet = new Set(options?.readyToForwardIds ?? []);
+    const isScopedForward = targetForwardSet.size > 0;
+    const isSupplementaryRun = Boolean(existingCw?.submittedAt && isScopedForward);
+
     const updated: AssessmentRecord[] = [];
     const nextAssessments = dataset.assessments.map((a) => {
-      if (
-        a.classId === classId &&
-        a.sessionId === dataset.school.activeSessionId &&
-        a.termId === dataset.school.activeTermId &&
-        (a.status === 'Draft' || a.status === 'Returned for correction')
-      ) {
+      const inPeriod = a.classId === classId && a.sessionId === sessionId && a.termId === termId;
+      if (!inPeriod) return a;
+      const shouldLockThis = isScopedForward
+        ? targetForwardSet.has(a.subjectId) &&
+          ['Draft', 'Submitted', 'Resubmitted', 'Returned for correction'].includes(a.status)
+        : a.status === 'Draft' || a.status === 'Returned for correction';
+      if (shouldLockThis) {
         const nextStatus = a.status === 'Returned for correction' ? 'Resubmitted' : 'Submitted';
-        const rec = { ...a, status: nextStatus as AssessmentRecord['status'], submittedAt: now, updatedAt: now };
+        const rec: AssessmentRecord = {
+          ...a,
+          status: nextStatus as AssessmentRecord['status'],
+          submittedAt: a.submittedAt || now,
+          lockedByClassSubmissionAt: now,
+          ...(isSupplementaryRun
+            ? { isSupplementary: true, supplementarySubmittedAt: now }
+            : {}),
+          updatedAt: now,
+        };
         updated.push(rec);
         return rec;
       }
       return a;
     });
     if (updated.length === 0) {
-      return { ok: false, error: 'No Draft or Returned assessment records were eligible to submit for this class.' };
+      return { ok: false, error: 'No eligible assessment records were ready to forward for this class.' };
     }
     const validationErr = validateAssessmentIntegers(updated);
     if (validationErr) return { ok: false, error: validationErr };
 
-    const aud = makeAudit('Submitted Class for Verification', 'class', classId, `${updated.length} records`);
+    const submittedSubjectIds = Array.from(
+      new Set([
+        ...(existingCw?.submittedSubjectIds ?? []),
+        ...(options?.submittedSubjectIds ?? updated.map((u) => u.subjectId)),
+      ])
+    );
+    const outstandingSubjectIds = (options?.outstandingSubjectIds ?? []).filter(
+      (id) => !submittedSubjectIds.includes(id)
+    );
+    const isPartial = Boolean(options?.isPartial && outstandingSubjectIds.length > 0);
+    const nextSupplementary = [...(existingCw?.supplementarySubmissions ?? [])];
+    if (isSupplementaryRun) {
+      for (const sid of targetForwardSet) {
+        const sub = dataset.subjects.find((s) => s.id === sid);
+        const teacherRec = updated.find((u) => u.subjectId === sid);
+        const teacherMember = dataset.members.find((m) => m.uid === teacherRec?.teacherUid);
+        if (!nextSupplementary.some((entry) => entry.subjectId === sid)) {
+          nextSupplementary.push({
+            subjectId: sid,
+            subjectCode: sub?.code,
+            subjectName: sub?.name,
+            submittedByUid: teacherMember?.uid || currentMember.uid,
+            submittedByName: teacherMember?.displayName || currentMember.displayName,
+            submittedAt: now,
+            classMasterUid: currentMember.uid,
+            classMasterName: currentMember.displayName,
+            forwardedAt: now,
+          });
+        }
+      }
+    }
+
+    const cwId = makeClassWorkflowId(sessionId, termId, classId);
+    const nextWorkflow: ClassWorkflowRecord = {
+      id: cwId,
+      schoolId: dataset.school.id,
+      sessionId,
+      termId,
+      classId,
+      status: isPartial
+        ? 'Partially Submitted'
+        : isSupplementaryRun
+        ? 'Supplementary Submissions'
+        : 'Ready for Verification',
+      isPartial,
+      submittedByUid: existingCw?.submittedByUid || currentMember.uid,
+      submittedByName: existingCw?.submittedByName || currentMember.displayName,
+      submittedAt: existingCw?.submittedAt || now,
+      submissionNote: options?.note ?? existingCw?.submissionNote,
+      submittedSubjectIds,
+      outstandingSubjectIds,
+      supplementarySubmissions: nextSupplementary,
+      verifiedByUid: existingCw?.verifiedByUid,
+      verifiedByName: existingCw?.verifiedByName,
+      verifiedAt: existingCw?.verifiedAt,
+      updatedAt: now,
+    };
+    const nextWorkflows = [
+      ...(dataset.classWorkflows ?? []).filter((w) => w.id !== cwId),
+      nextWorkflow,
+    ];
+
+    const actionDesc = isPartial
+      ? `Partial submission (${updated.length} records, ${outstandingSubjectIds.length} outstanding subject(s))`
+      : isSupplementaryRun
+      ? `Supplementary submission (${updated.length} records)`
+      : `${updated.length} records submitted`;
+    const aud = makeAudit('Submitted Class for Verification', 'class', classId, actionDesc);
     const classLabel = cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'Class';
     const examOfficerUids = resolveNotificationRecipientsByRoles({
       members: dataset.members,
@@ -565,10 +780,20 @@ export function SchoolWorkspace({
     });
     const newNotifications: AppNotification[] = [];
     if (examOfficerUids.length > 0) {
+      const eoTitle = isPartial
+        ? 'Partial Class Results Submitted'
+        : isSupplementaryRun
+        ? 'Supplementary Subject Results Submitted'
+        : 'Class Results Ready for Verification';
+      const eoBody = isPartial
+        ? `${classLabel} was partially submitted by ${currentMember.displayName} (${outstandingSubjectIds.length} subject(s) still outstanding). Submitted subjects are locked; verification waits until all subjects arrive.`
+        : isSupplementaryRun
+        ? `Supplementary subject submission for ${classLabel} was forwarded by ${currentMember.displayName}.`
+        : `${classLabel} was submitted by ${currentMember.displayName} for Exam Officer verification.`;
       newNotifications.push(
         makeNotification(
-          'Class Results Ready for Verification',
-          `${classLabel} was submitted by ${currentMember.displayName} for Exam Officer verification.`,
+          eoTitle,
+          eoBody,
           'result_submission',
           ['exam_officer'],
           'verification',
@@ -582,7 +807,7 @@ export function SchoolWorkspace({
     if (principalOnlyUids.length > 0) {
       newNotifications.push(
         makeNotification(
-          'Class Results Submitted (Read-Only)',
+          isPartial ? 'Partial Class Submission (Read-Only)' : 'Class Results Submitted (Read-Only)',
           `${classLabel} was submitted by ${currentMember.displayName} and routed to the Exam Officer for verification.`,
           'result_submission',
           ['principal'],
@@ -599,11 +824,13 @@ export function SchoolWorkspace({
       {
         ...dataset,
         assessments: nextAssessments,
+        classWorkflows: nextWorkflows,
         notifications: [...newNotifications, ...dataset.notifications],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
         ...updated.map((r) => ({ sub: 'assessments', doc: r })),
+        { sub: 'class_workflows', doc: nextWorkflow },
         ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
       ],
@@ -723,22 +950,82 @@ export function SchoolWorkspace({
         )
       );
     }
+    const cwId = makeClassWorkflowId(dataset.school.activeSessionId, dataset.school.activeTermId, classId);
+    const existingCw = findClassWorkflow(
+      dataset.classWorkflows,
+      dataset.school.activeSessionId,
+      dataset.school.activeTermId,
+      classId
+    );
+    const verifiedWorkflow: ClassWorkflowRecord = {
+      id: cwId,
+      schoolId: dataset.school.id,
+      sessionId: dataset.school.activeSessionId,
+      termId: dataset.school.activeTermId,
+      classId,
+      status: 'Verified',
+      isPartial: false,
+      submittedByUid: existingCw?.submittedByUid,
+      submittedByName: existingCw?.submittedByName,
+      submittedAt: existingCw?.submittedAt || now,
+      submittedSubjectIds: existingCw?.submittedSubjectIds ?? Array.from(new Set(updated.map((u) => u.subjectId))),
+      outstandingSubjectIds: [],
+      supplementarySubmissions: existingCw?.supplementarySubmissions ?? [],
+      verifiedByUid: currentMember.uid,
+      verifiedByName: currentMember.displayName,
+      verifiedAt: now,
+      updatedAt: now,
+    };
+    const classMasterUids = getClassMasterUidsForClass(classId).filter(
+      (uid) => uid !== currentMember.uid
+    );
+    if (classMasterUids.length > 0) {
+      newNotifications.push(
+        makeNotification(
+          'Class Results Verified',
+          VERIFICATION_READY_CLASS_MESSAGE,
+          'result_verification',
+          ['class_master'],
+          'approvals',
+          undefined,
+          classMasterUids,
+          'class',
+          classId
+        )
+      );
+    }
     let errorMsg = '';
     const nextDatasetWithResults: SchoolDataset = {
       ...dataset,
       assessments: nextAssessments,
+      classWorkflows: [
+        ...(dataset.classWorkflows ?? []).filter((w) => w.id !== cwId),
+        verifiedWorkflow,
+      ],
       notifications: [...newNotifications, ...dataset.notifications],
       auditLogs: [aud, ...dataset.auditLogs],
     };
-    // Commit verified assessments + audit log atomically first so a notification write issue can never block verification.
+    // Commit verified assessments + workflow + audit log atomically first so a notification write issue can never block verification.
     const committed = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
+        classWorkflows: nextDatasetWithResults.classWorkflows,
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
-        ...updated.map((r) => ({ sub: 'assessments', doc: r })),
+        ...updated.map((r) => ({
+          sub: 'assessments',
+          doc: r,
+          patch: {
+            status: 'Verified',
+            verifiedByUid: currentMember.uid,
+            verifiedByName: currentMember.displayName,
+            verifiedAt: now,
+            updatedAt: now,
+          },
+        })),
+        { sub: 'class_workflows', doc: verifiedWorkflow },
         { sub: 'audit_logs', doc: aud },
       ],
       undefined,
@@ -865,7 +1152,15 @@ export function SchoolWorkspace({
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
-        ...updated.map((r) => ({ sub: 'assessments', doc: r })),
+        ...updated.map((r) => ({
+          sub: 'assessments',
+          doc: r,
+          patch: {
+            status: 'Returned for correction',
+            returnReason: reason,
+            updatedAt: now,
+          },
+        })),
         ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
       ],
@@ -965,16 +1260,60 @@ export function SchoolWorkspace({
         )
       );
     }
+    const cwId = makeClassWorkflowId(dataset.school.activeSessionId, dataset.school.activeTermId, classId);
+    const existingCw = findClassWorkflow(
+      dataset.classWorkflows,
+      dataset.school.activeSessionId,
+      dataset.school.activeTermId,
+      classId
+    );
+    const approvedWorkflow: ClassWorkflowRecord = {
+      id: cwId,
+      schoolId: dataset.school.id,
+      sessionId: dataset.school.activeSessionId,
+      termId: dataset.school.activeTermId,
+      classId,
+      status: 'Approved',
+      isPartial: false,
+      submittedByUid: existingCw?.submittedByUid,
+      submittedByName: existingCw?.submittedByName,
+      submittedAt: existingCw?.submittedAt || now,
+      submittedSubjectIds: existingCw?.submittedSubjectIds ?? Array.from(new Set(updated.map((u) => u.subjectId))),
+      outstandingSubjectIds: [],
+      supplementarySubmissions: existingCw?.supplementarySubmissions ?? [],
+      verifiedByUid: existingCw?.verifiedByUid,
+      verifiedByName: existingCw?.verifiedByName,
+      verifiedAt: existingCw?.verifiedAt,
+      approvedByUid: currentMember.uid,
+      approvedByName: currentMember.displayName,
+      approvedAt: now,
+      updatedAt: now,
+    };
     let errorMsg = '';
     const committed = await onMutateDataset(
       {
         ...dataset,
         assessments: nextAssessments,
+        classWorkflows: [
+          ...(dataset.classWorkflows ?? []).filter((w) => w.id !== cwId),
+          approvedWorkflow,
+        ],
         notifications: [...newNotifications, ...dataset.notifications],
         auditLogs: [aud, ...dataset.auditLogs],
       },
       [
-        ...updated.map((r) => ({ sub: 'assessments', doc: r })),
+        ...updated.map((r) => ({
+          sub: 'assessments',
+          doc: r,
+          patch: {
+            status: 'Approved',
+            approvedByUid: currentMember.uid,
+            approvedByName: currentMember.displayName,
+            approvedAt: now,
+            updatedAt: now,
+          },
+        })),
+        { sub: 'class_workflows', doc: approvedWorkflow },
         ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
       ],
@@ -1008,7 +1347,8 @@ export function SchoolWorkspace({
     if (!cls) return { ok: false, error: 'Selected class could not be found.' };
     const gradeBands = dataset.gradingConfigs[0]?.bands ?? [];
     const remarkBands = dataset.remarkConfigs[0]?.bands ?? [];
-    const activeSig = dataset.signatures.find((s) => s.isActive);
+    const activeSig = findActivePrincipalSignature(dataset.signatures);
+    const cmSigInfo = resolveClassMasterSignatureForClass(dataset, classId);
 
     const summaries = buildClassResultSummaries({
       schoolClass: cls,
@@ -1078,12 +1418,26 @@ export function SchoolWorkspace({
         signatureVersionId: activeSig?.id,
         signatureDataUrl: activeSig?.dataUrl,
         signaturePrincipalName: principalDisplayName,
-        status: 'Report Card Generated',
-        verifiedByName: sampleRec?.verifiedByName,
-        verifiedAt: sampleRec?.verifiedAt,
-        approvedByUid: sampleRec?.approvedByUid ?? principalMember?.uid,
-        approvedByName: sampleRec?.approvedByName ?? principalDisplayName,
-        approvedAt: sampleRec?.approvedAt,
+        classMasterSignatureVersionId: cmSigInfo.signatureVersionId,
+        classMasterSignatureDataUrl: cmSigInfo.signatureDataUrl,
+        classMasterName: cmSigInfo.name,
+        status: 'Approved',
+        verifiedByName: sampleRec?.verifiedByName ?? findClassWorkflow(dataset.classWorkflows, dataset.school.activeSessionId, dataset.school.activeTermId, classId)?.verifiedByName,
+        verifiedAt: sampleRec?.verifiedAt ?? findClassWorkflow(dataset.classWorkflows, dataset.school.activeSessionId, dataset.school.activeTermId, classId)?.verifiedAt,
+        approvedByUid:
+          sampleRec?.approvedByUid ??
+          findClassWorkflow(dataset.classWorkflows, dataset.school.activeSessionId, dataset.school.activeTermId, classId)?.approvedByUid ??
+          sampleRec?.verifiedByUid ??
+          currentMember.uid,
+        approvedByName:
+          sampleRec?.approvedByName ??
+          findClassWorkflow(dataset.classWorkflows, dataset.school.activeSessionId, dataset.school.activeTermId, classId)?.approvedByName ??
+          sampleRec?.verifiedByName ??
+          currentMember.displayName,
+        approvedAt:
+          sampleRec?.approvedAt ??
+          findClassWorkflow(dataset.classWorkflows, dataset.school.activeSessionId, dataset.school.activeTermId, classId)?.approvedAt ??
+          now,
         generatedByUid: currentMember.uid,
         generatedByName: currentMember.displayName,
         generatedAt: now,
@@ -1267,6 +1621,19 @@ export function SchoolWorkspace({
       [
         ...updatedCards.map((c) => ({ sub: 'report_cards', doc: c })),
         ...updatedAssessments.map((a) => ({ sub: 'assessments', doc: a })),
+        ...(findClassWorkflow(dataset.classWorkflows, dataset.school.activeSessionId, dataset.school.activeTermId, classId)
+          ? [{
+              sub: 'class_workflows',
+              doc: findClassWorkflow(dataset.classWorkflows, dataset.school.activeSessionId, dataset.school.activeTermId, classId)!,
+              patch: {
+                status: 'Published',
+                publishedByUid: currentMember.uid,
+                publishedByName: currentMember.displayName,
+                publishedAt: now,
+                updatedAt: now,
+              },
+            }]
+          : []),
         ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
         { sub: 'audit_logs', doc: aud },
       ],
@@ -1311,6 +1678,409 @@ export function SchoolWorkspace({
       };
     }
     return { ok: true, count: updatedCards.length };
+  };
+
+  // Exam Officer ONLY: bulk-publishes multiple approved classes cleanly without stale closure state
+  const handleBulkPublishClasses = async (classIds: string[]) => {
+    const controlRows = buildSchoolExamControlRows({ dataset });
+    const results: Array<{ classId: string; className: string; ok: boolean; error?: string; count?: number }> = [];
+    if (!canPublishCards) {
+      return {
+        ok: false,
+        okCount: 0,
+        failCount: classIds.length,
+        results: classIds.map((cid) => ({
+          classId: cid,
+          className: controlRows.find((r) => r.classId === cid)?.className || cid,
+          ok: false,
+          error: 'Only the Exam Officer can publish report cards.',
+        })),
+      };
+    }
+
+    let okCount = 0;
+    let failCount = 0;
+    let workingAssessments = [...dataset.assessments];
+    let workingCards = [...dataset.reportCards];
+    let workingWorkflows = [...(dataset.classWorkflows ?? [])];
+    let workingNotifications = [...dataset.notifications];
+    let workingAuditLogs = [...dataset.auditLogs];
+
+    const gradeBands = dataset.gradingConfigs[0]?.bands ?? [];
+    const remarkBands = dataset.remarkConfigs[0]?.bands ?? [];
+    const activeSig = findActivePrincipalSignature(dataset.signatures);
+
+    for (const cid of classIds) {
+      const row = controlRows.find((r) => r.classId === cid);
+      const cls = dataset.classes.find((c) => c.id === cid);
+      const cName = row?.className || (cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : cid);
+      if (!cls) {
+        failCount += 1;
+        results.push({ classId: cid, className: cName, ok: false, error: 'Selected class could not be found.' });
+        continue;
+      }
+
+      try {
+        const now = new Date().toISOString();
+        const existingWorkflow = findClassWorkflow(
+          workingWorkflows,
+          dataset.school.activeSessionId,
+          dataset.school.activeTermId,
+          cid
+        );
+
+        const newlyGeneratedCards: ReportCardSnapshot[] = [];
+        const preGeneratedAssessments: AssessmentRecord[] = [];
+        let candidateCards = workingCards;
+        let candidateAssessments = workingAssessments;
+
+        const hasCards = candidateCards.some(
+          (rc) =>
+            rc.classId === cid &&
+            rc.sessionId === dataset.school.activeSessionId &&
+            rc.termId === dataset.school.activeTermId &&
+            (rc.status === 'Approved' || rc.status === 'Report Card Generated')
+        );
+
+        if (!hasCards) {
+          if (!canGenerateCards) {
+            failCount += 1;
+            results.push({
+              classId: cid,
+              className: cName,
+              ok: false,
+              error: 'Only the Exam Officer can generate report cards before publication.',
+            });
+            continue;
+          }
+          const summaries = buildClassResultSummaries({
+            schoolClass: cls,
+            students: dataset.students,
+            subjects: dataset.subjects,
+            assessments: candidateAssessments,
+            sessionId: dataset.school.activeSessionId,
+            termId: dataset.school.activeTermId,
+            gradeBands,
+            remarkBands,
+          }).filter(
+            (r) =>
+              r.isComplete &&
+              (r.overallStatus === 'Verified' || r.overallStatus === 'Approved')
+          );
+
+          if (summaries.length === 0) {
+            failCount += 1;
+            results.push({
+              classId: cid,
+              className: cName,
+              ok: false,
+              error: 'No complete Verified or Approved student results are ready for report card generation.',
+            });
+            continue;
+          }
+
+          for (const summary of summaries) {
+            const priorRevs = candidateCards.filter(
+              (rc) =>
+                rc.studentId === summary.studentId &&
+                rc.sessionId === dataset.school.activeSessionId &&
+                rc.termId === dataset.school.activeTermId
+            );
+            const nextRev = priorRevs.reduce((m, rc) => Math.max(m, rc.revisionNumber), 0) + 1;
+            const sampleRec = candidateAssessments.find(
+              (a) =>
+                a.classId === cid &&
+                a.studentId === summary.studentId &&
+                a.sessionId === dataset.school.activeSessionId &&
+                a.termId === dataset.school.activeTermId
+            );
+            newlyGeneratedCards.push({
+              id: makeUniqueId('rc'),
+              schoolId: dataset.school.id,
+              environment: dataset.school.environment,
+              sessionId: dataset.school.activeSessionId,
+              sessionName: activeSession?.name ?? '',
+              termId: dataset.school.activeTermId,
+              termName: activeTerm?.name ?? '',
+              classId: cid,
+              className: formatClassFullLabel(cls.name, cls.arm, cls.departmentCode),
+              studentId: summary.studentId,
+              studentName: summary.studentName,
+              studentNumber: summary.studentNumber,
+              schoolName: dataset.school.name,
+              schoolAddress: dataset.school.address,
+              schoolContact: `${dataset.school.contactEmail} · ${dataset.school.contactPhone}`,
+              schoolLogoDataUrl: dataset.school.logoDataUrl,
+              subjects: summary.lines,
+              aggregate: summary.aggregate,
+              average: summary.average,
+              position: summary.position,
+              positionDisplay: summary.positionDisplay,
+              totalStudentsInClass: summaries.length,
+              teacherRemark: summary.teacherRemark,
+              principalRemark: summary.principalRemark,
+              nextTermResumptionDate: activeTerm?.nextTermResumptionDate ?? '',
+              gradingConfigSnapshot: gradeBands,
+              remarkConfigSnapshot: remarkBands,
+              signatureVersionId: activeSig?.id,
+              signatureDataUrl: activeSig?.dataUrl,
+              signaturePrincipalName: principalDisplayName,
+              ...(() => {
+                const cmInfo = resolveClassMasterSignatureForClass(dataset, cid);
+                return {
+                  classMasterSignatureVersionId: cmInfo.signatureVersionId,
+                  classMasterSignatureDataUrl: cmInfo.signatureDataUrl,
+                  classMasterName: cmInfo.name,
+                };
+              })(),
+              status: 'Approved',
+              verifiedByName: sampleRec?.verifiedByName ?? existingWorkflow?.verifiedByName,
+              verifiedAt: sampleRec?.verifiedAt ?? existingWorkflow?.verifiedAt,
+              approvedByUid:
+                sampleRec?.approvedByUid ??
+                existingWorkflow?.approvedByUid ??
+                sampleRec?.verifiedByUid ??
+                currentMember.uid,
+              approvedByName:
+                sampleRec?.approvedByName ??
+                existingWorkflow?.approvedByName ??
+                sampleRec?.verifiedByName ??
+                currentMember.displayName,
+              approvedAt:
+                sampleRec?.approvedAt ??
+                existingWorkflow?.approvedAt ??
+                now,
+              generatedByUid: currentMember.uid,
+              generatedByName: currentMember.displayName,
+              generatedAt: now,
+              revisionNumber: nextRev,
+              createdAt: now,
+            });
+          }
+
+          const rowIds = new Set(summaries.map((s) => s.studentId));
+          candidateAssessments = candidateAssessments.map((a) => {
+            if (
+              a.classId === cid &&
+              a.sessionId === dataset.school.activeSessionId &&
+              a.termId === dataset.school.activeTermId &&
+              rowIds.has(a.studentId) &&
+              (a.status === 'Verified' || a.status === 'Approved')
+            ) {
+              const rec = { ...a, status: 'Report Card Generated' as const, updatedAt: now };
+              preGeneratedAssessments.push(rec);
+              return rec;
+            }
+            return a;
+          });
+          candidateCards = [...candidateCards, ...newlyGeneratedCards];
+        }
+
+        const publishedCards: ReportCardSnapshot[] = [];
+        const nextCardsForClass = candidateCards.map((rc) => {
+          if (
+            rc.classId === cid &&
+            rc.sessionId === dataset.school.activeSessionId &&
+            rc.termId === dataset.school.activeTermId &&
+            (rc.status === 'Report Card Generated' || rc.status === 'Approved')
+          ) {
+            const pub: ReportCardSnapshot = {
+              ...rc,
+              status: 'Published',
+              verificationRef: rc.verificationRef || generateVerificationRef(),
+              isLatest: true,
+              publishedByUid: currentMember.uid,
+              publishedByName: currentMember.displayName,
+              publishedAt: now,
+            };
+            publishedCards.push(pub);
+            return pub;
+          }
+          return rc;
+        });
+
+        if (publishedCards.length === 0) {
+          failCount += 1;
+          results.push({
+            classId: cid,
+            className: cName,
+            ok: false,
+            error: 'No generated unpublished report cards were found for this class.',
+          });
+          continue;
+        }
+
+        const publishedAssessments: AssessmentRecord[] = [];
+        const nextAssessmentsForClass = candidateAssessments.map((a) => {
+          if (
+            a.classId === cid &&
+            a.sessionId === dataset.school.activeSessionId &&
+            a.termId === dataset.school.activeTermId &&
+            (a.status === 'Report Card Generated' || a.status === 'Approved')
+          ) {
+            const rec = { ...a, status: 'Published' as const, updatedAt: now };
+            publishedAssessments.push(rec);
+            return rec;
+          }
+          return a;
+        });
+
+        const nextWorkflowsForClass = existingWorkflow
+          ? workingWorkflows.map((wf) =>
+              wf.id === existingWorkflow.id
+                ? {
+                    ...wf,
+                    status: 'Published' as const,
+                    publishedByUid: currentMember.uid,
+                    publishedByName: currentMember.displayName,
+                    publishedAt: now,
+                    updatedAt: now,
+                  }
+                : wf
+            )
+          : workingWorkflows;
+
+        const aud = makeAudit(
+          'Published Report Cards',
+          'class',
+          cid,
+          `${publishedCards.length} report cards published (bulk publication)`
+        );
+        const principalUids = resolveNotificationRecipientsByRoles({
+          members: dataset.members,
+          schoolId: dataset.school.id,
+          targetRoles: ['principal'],
+          actorUid: currentMember.uid,
+        });
+        const classStakeholderUids = Array.from(
+          new Set([
+            ...principalUids,
+            ...getClassMasterUidsForClass(cid),
+            ...getAssignedTeacherUidsForClass(
+              cid,
+              publishedAssessments.map((a) => a.teacherUid).filter((u): u is string => Boolean(u))
+            ),
+          ])
+        ).filter((uid) => uid !== currentMember.uid);
+        const newNotifications: AppNotification[] = [];
+        if (classStakeholderUids.length > 0) {
+          newNotifications.push(
+            makeNotification(
+              'Official Report Cards Published',
+              `${publishedCards.length} report card(s) for ${cName} have been published by ${currentMember.displayName}.`,
+              'report_card',
+              ['principal', 'class_master', 'subject_teacher'],
+              'report_cards',
+              undefined,
+              classStakeholderUids,
+              'class',
+              cid
+            )
+          );
+        }
+
+        const nextNotificationsForClass = [...newNotifications, ...workingNotifications];
+        const nextAuditLogsForClass = [aud, ...workingAuditLogs];
+
+        let errorMsg = '';
+        const committed = await onMutateDataset(
+          {
+            ...dataset,
+            reportCards: nextCardsForClass,
+            assessments: nextAssessmentsForClass,
+            classWorkflows: nextWorkflowsForClass,
+            notifications: nextNotificationsForClass,
+            auditLogs: nextAuditLogsForClass,
+          },
+          [
+            ...publishedCards.map((c) => ({ sub: 'report_cards', doc: c })),
+            ...publishedAssessments.map((a) => ({ sub: 'assessments', doc: a })),
+            ...(existingWorkflow
+              ? [{
+                  sub: 'class_workflows',
+                  doc: existingWorkflow,
+                  patch: {
+                    status: 'Published',
+                    publishedByUid: currentMember.uid,
+                    publishedByName: currentMember.displayName,
+                    publishedAt: now,
+                    updatedAt: now,
+                  },
+                }]
+              : []),
+            ...newNotifications.map((n) => ({ sub: 'notifications', doc: n })),
+            { sub: 'audit_logs', doc: aud },
+          ],
+          undefined,
+          undefined,
+          {
+            commitBeforeOptimistic: true,
+            onError: (msg) => {
+              errorMsg = msg;
+            },
+          }
+        );
+
+        if (committed === false) {
+          failCount += 1;
+          results.push({
+            classId: cid,
+            className: cName,
+            ok: false,
+            error: errorMsg || 'Report cards could not be published to the database.',
+          });
+          continue;
+        }
+
+        // Advance accumulated working state so subsequent classes do not overwrite earlier classes
+        workingCards = nextCardsForClass;
+        workingAssessments = nextAssessmentsForClass;
+        workingWorkflows = nextWorkflowsForClass;
+        workingNotifications = nextNotificationsForClass;
+        workingAuditLogs = nextAuditLogsForClass;
+
+        let qrErrors = 0;
+        for (const pub of publishedCards) {
+          if (!pub.verificationRef) continue;
+          const verRec = buildReportVerificationRecord({
+            snapshot: pub,
+            schoolCode: dataset.school.code,
+            verificationRef: pub.verificationRef,
+            status: 'Valid',
+            nowIso: now,
+          });
+          try {
+            await upsertReportVerification(verRec);
+          } catch (err) {
+            qrErrors += 1;
+            console.warn('Could not persist public verification record:', err);
+          }
+        }
+
+        okCount += 1;
+        results.push({
+          classId: cid,
+          className: cName,
+          ok: true,
+          count: publishedCards.length,
+          ...(qrErrors > 0
+            ? {
+                error: `Published ${publishedCards.length} report card(s), but ${qrErrors} public QR verification record(s) could not be saved.`,
+              }
+            : {}),
+        });
+      } catch (err) {
+        failCount += 1;
+        results.push({
+          classId: cid,
+          className: cName,
+          ok: false,
+          error: err instanceof Error ? err.message : 'Publication failed',
+        });
+      }
+    }
+
+    return { ok: failCount === 0, okCount, failCount, results };
   };
 
   const handleExamOfficerReview = (req: ResultCorrectionRequest, note: string) => {
@@ -1423,7 +2193,7 @@ export function SchoolWorkspace({
     if (isApply) {
       const gradeBands = dataset.gradingConfigs[0]?.bands ?? [];
       const remarkBands = dataset.remarkConfigs[0]?.bands ?? [];
-      const activeSig = dataset.signatures.find((s) => s.isActive);
+      const activeSig = findActivePrincipalSignature(dataset.signatures);
 
       nextAssessments = dataset.assessments.map((a) => {
         if (
@@ -1503,6 +2273,16 @@ export function SchoolWorkspace({
             signatureVersionId: activeSig?.id ?? prevPublished.signatureVersionId,
             signatureDataUrl: activeSig?.dataUrl ?? prevPublished.signatureDataUrl,
             signaturePrincipalName: principalDisplayName,
+            ...(() => {
+              const cmInfo = resolveClassMasterSignatureForClass(dataset, cls.id);
+              return {
+                classMasterSignatureVersionId:
+                  cmInfo.signatureVersionId ?? prevPublished.classMasterSignatureVersionId,
+                classMasterSignatureDataUrl:
+                  cmInfo.signatureDataUrl ?? prevPublished.classMasterSignatureDataUrl,
+                classMasterName: cmInfo.name ?? prevPublished.classMasterName,
+              };
+            })(),
             status: 'Published',
             verificationRef: newVerRef,
             isLatest: true,
@@ -3509,25 +4289,122 @@ export function SchoolWorkspace({
             />
           )}
 
-          {/* RESULT VERIFICATION (Exam Officer ONLY — Principal strictly excluded) */}
+          {/* SCHOOL EXAMINATION CONTROL DASHBOARD (Exam Officer ONLY — Principal strictly excluded) */}
           {section === 'verification' && (
             canVerifyResults ? (
-              <ClassResultsApprovalPanel
+              <SchoolExamControlPanel
                 dataset={dataset}
-                mode="verify"
-                canSubmitForApproval={false}
+                actor={currentMember}
                 canVerify={canVerifyResults}
                 canApprove={canApproveResults}
-                canReturn={canReturnResults}
-                canPrintDownload={canPrintDownload}
-                canOverrideRemarks={false}
-                principalDisplayName={principalDisplayName}
+                canPublish={canPublishCards}
                 processingMaintenance={platformSettings.maintenanceModules.result_verification}
                 publicationMaintenance={platformSettings.maintenanceModules.report_card_publication}
-                onSubmitClassForApproval={handleSubmitClassForVerification}
                 onVerifyClass={handleVerifyClass}
                 onApproveClass={handleApproveClass}
-                onReturnClass={handleReturnClass}
+                onBulkPublishClasses={handleBulkPublishClasses}
+                onCreateExamOfficerCorrection={async (payload) => {
+                  const corr: ResultCorrectionRequest = { ...payload, id: makeUniqueId('cor') };
+                  const now = new Date().toISOString();
+                  const aud = makeAudit(
+                    'Exam Officer Issued Correction Request',
+                    'correction',
+                    corr.id,
+                    `${corr.studentName} · ${corr.subjectName} (${corr.field.toUpperCase()})`
+                  );
+                  const targets = Array.from(
+                    new Set([
+                      ...(corr.assignedClassMasterUid ? [corr.assignedClassMasterUid] : []),
+                      ...(corr.responsibleTeacherUid ? [corr.responsibleTeacherUid] : []),
+                    ])
+                  ).filter((uid) => uid !== currentMember.uid);
+                  const notifs: AppNotification[] = [];
+                  if (targets.length > 0) {
+                    notifs.push(
+                      makeNotification(
+                        'Specific Score Correction Requested',
+                        `Exam Officer requested a correction for ${corr.studentName} — ${corr.subjectName} (${corr.field.toUpperCase()}). Reason: ${corr.reason}`,
+                        'correction',
+                        ['class_master', 'subject_teacher'],
+                        'approvals',
+                        undefined,
+                        targets,
+                        'correction',
+                        corr.id
+                      )
+                    );
+                  }
+                  let errMsg = '';
+                  const ok = await onMutateDataset(
+                    {
+                      ...dataset,
+                      corrections: [corr, ...dataset.corrections],
+                      notifications: [...notifs, ...dataset.notifications],
+                      auditLogs: [aud, ...dataset.auditLogs],
+                    },
+                    [
+                      { sub: 'corrections', doc: corr },
+                      ...notifs.map((n) => ({ sub: 'notifications', doc: n })),
+                      { sub: 'audit_logs', doc: aud },
+                    ],
+                    undefined,
+                    undefined,
+                    {
+                      commitBeforeOptimistic: true,
+                      onError: (m) => {
+                        errMsg = m;
+                      },
+                    }
+                  );
+                  return ok === false ? { ok: false, error: errMsg || 'Could not save correction request.' } : { ok: true };
+                }}
+                onResolveCorrection={async (req, decision, note) => {
+                  const now = new Date().toISOString();
+                  const nextStatus: ResultCorrectionRequest['status'] =
+                    decision === 'accept' ? 'Correction Applied' : 'Returned to Teacher';
+                  const updatedCorr: ResultCorrectionRequest = {
+                    ...req,
+                    status: nextStatus,
+                    reviewedByUid: currentMember.uid,
+                    reviewedByName: currentMember.displayName,
+                    reviewedAt: now,
+                    examOfficerNote: note,
+                    ...(decision === 'accept'
+                      ? {
+                          appliedByUid: currentMember.uid,
+                          appliedByName: currentMember.displayName,
+                          appliedAt: now,
+                        }
+                      : {}),
+                  };
+                  const aud = makeAudit(
+                    decision === 'accept' ? 'Exam Officer Accepted Correction' : 'Exam Officer Returned Correction',
+                    'correction',
+                    req.id,
+                    `${req.studentName} · ${req.subjectName}`
+                  );
+                  let errMsg = '';
+                  const ok = await onMutateDataset(
+                    {
+                      ...dataset,
+                      corrections: dataset.corrections.map((c) => (c.id === req.id ? updatedCorr : c)),
+                      auditLogs: [aud, ...dataset.auditLogs],
+                    },
+                    [
+                      { sub: 'corrections', doc: updatedCorr },
+                      { sub: 'audit_logs', doc: aud },
+                    ],
+                    undefined,
+                    undefined,
+                    {
+                      commitBeforeOptimistic: true,
+                      onError: (m) => {
+                        errMsg = m;
+                      },
+                    }
+                  );
+                  return ok === false ? { ok: false, error: errMsg || 'Could not update correction.' } : { ok: true };
+                }}
               />
             ) : (
               <div className="bg-white border border-amber-300 rounded-xl p-8 max-w-xl mx-auto text-center space-y-3">
@@ -3549,24 +4426,128 @@ export function SchoolWorkspace({
             )
           )}
 
-          {/* RESULTS & APPROVALS (Principal / Class Master) */}
+          {/* CLASS RESULTS CONTROL DASHBOARD (Class Master) */}
           {section === 'approvals' && (
-            <ClassResultsApprovalPanel
-              dataset={dataset}
-              mode={canApproveResults ? 'approve' : 'review'}
-              canSubmitForApproval={canSubmitClass}
-              canVerify={false}
-              canApprove={canApproveResults}
-              canReturn={canReturnResults}
-              canPrintDownload={canPrintDownload}
-              canOverrideRemarks={hasPermission(perms, 'override_remarks')}
-              principalDisplayName={principalDisplayName}
-              processingMaintenance={platformSettings.maintenanceModules.result_processing}
-              publicationMaintenance={platformSettings.maintenanceModules.report_card_publication}
-              onSubmitClassForApproval={handleSubmitClassForVerification}
-              onApproveClass={handleApproveClass}
-              onReturnClass={handleReturnClass}
-            />
+            canApproveResults ? (
+              <ClassResultsApprovalPanel
+                dataset={dataset}
+                mode="approve"
+                canSubmitForApproval={canSubmitClass}
+                canVerify={false}
+                canApprove={canApproveResults}
+                canReturn={canReturnResults}
+                canPrintDownload={canPrintDownload}
+                canOverrideRemarks={hasPermission(perms, 'override_remarks')}
+                principalDisplayName={principalDisplayName}
+                processingMaintenance={platformSettings.maintenanceModules.result_processing}
+                publicationMaintenance={platformSettings.maintenanceModules.report_card_publication}
+                onSubmitClassForApproval={handleSubmitClassForVerification}
+                onApproveClass={handleApproveClass}
+                onReturnClass={handleReturnClass}
+              />
+            ) : (
+              <ClassResultsControlPanel
+                dataset={dataset}
+                actor={currentMember}
+                scopedClassIds={classMasterScopedIds}
+                canSubmitForApproval={canSubmitClass}
+                processingMaintenance={platformSettings.maintenanceModules.result_processing}
+                onSubmitClassForApproval={handleSubmitClassForVerification}
+                onForwardCorrectionToExamOfficer={async (correctionId, note) => {
+                  const req = dataset.corrections.find((c) => c.id === correctionId);
+                  if (!req) return { ok: false, error: 'Correction request not found.' };
+                  const now = new Date().toISOString();
+                  const upd: ResultCorrectionRequest = {
+                    ...req,
+                    status: 'Forwarded to Exam Officer',
+                    forwardedByClassMasterAt: now,
+                    classMasterNote: note,
+                  };
+                  const eoUids = resolveNotificationRecipientsByRoles({
+                    members: dataset.members,
+                    schoolId: dataset.school.id,
+                    targetRoles: ['exam_officer'],
+                    actorUid: currentMember.uid,
+                  });
+                  const notifs: AppNotification[] = [];
+                  if (eoUids.length > 0) {
+                    notifs.push(
+                      makeNotification(
+                        'Corrected Score Forwarded for Review',
+                        `${currentMember.displayName} forwarded corrected ${req.subjectName} (${req.field.toUpperCase()}) for ${req.studentName}.`,
+                        'correction',
+                        ['exam_officer'],
+                        'verification',
+                        undefined,
+                        eoUids,
+                        'correction',
+                        req.id
+                      )
+                    );
+                  }
+                  let errMsg = '';
+                  const ok = await onMutateDataset(
+                    {
+                      ...dataset,
+                      corrections: dataset.corrections.map((c) => (c.id === req.id ? upd : c)),
+                      notifications: [...notifs, ...dataset.notifications],
+                    },
+                    [
+                      { sub: 'corrections', doc: upd },
+                      ...notifs.map((n) => ({ sub: 'notifications', doc: n })),
+                    ],
+                    undefined,
+                    undefined,
+                    {
+                      commitBeforeOptimistic: true,
+                      onError: (m) => {
+                        errMsg = m;
+                      },
+                    }
+                  );
+                  return ok === false ? { ok: false, error: errMsg || 'Could not forward correction.' } : { ok: true };
+                }}
+                onReturnSubject={async (cid, sid, reason) => {
+                  const now = new Date().toISOString();
+                  const updated: AssessmentRecord[] = [];
+                  const nextAssessments = dataset.assessments.map((a) => {
+                    if (
+                      a.classId === cid &&
+                      a.subjectId === sid &&
+                      matchesAcademicPeriod(a, dataset.school.activeSessionId, dataset.school.activeTermId) &&
+                      a.status === 'Submitted'
+                    ) {
+                      const rec: AssessmentRecord = {
+                        ...a,
+                        status: 'Returned for correction',
+                        returnReason: reason,
+                        updatedAt: now,
+                      };
+                      updated.push(rec);
+                      return rec;
+                    }
+                    return a;
+                  });
+                  if (updated.length === 0) {
+                    return { ok: false, error: 'No submitted scores found to return for this subject.' };
+                  }
+                  let errMsg = '';
+                  const ok = await onMutateDataset(
+                    { ...dataset, assessments: nextAssessments },
+                    updated.map((r) => ({ sub: 'assessments', doc: r })),
+                    undefined,
+                    undefined,
+                    {
+                      commitBeforeOptimistic: true,
+                      onError: (m) => {
+                        errMsg = m;
+                      },
+                    }
+                  );
+                  return ok === false ? { ok: false, error: errMsg || 'Could not return subject scores.' } : { ok: true };
+                }}
+              />
+            )
           )}
 
           {/* REPORT CARDS (current term generation/publication/printing) */}
@@ -3747,6 +4728,11 @@ export function SchoolWorkspace({
               email={currentMember.email}
               authEmail={auth.currentUser?.email}
               schoolName={dataset.school.name}
+              canUploadClassMasterSignature={hasClassMasterAttendanceAccess(perms)}
+              activeClassMasterSignatureUrl={myActiveClassMasterSig?.dataUrl}
+              classMasterSignatureVersion={myActiveClassMasterSig?.version}
+              classMasterSignatureUpdatedAt={myActiveClassMasterSig?.uploadedAt}
+              onUploadClassMasterSignature={handleUploadClassMasterSignature}
               onSaveProfile={async (patch) => {
                 const updated: SchoolMember = {
                   ...currentMember,

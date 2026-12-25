@@ -7,11 +7,13 @@ import {
   Download,
   KeyRound,
   Layers,
+  PenTool,
   Plus,
   Printer,
   Send,
   ShieldCheck,
   Trash2,
+  Upload,
   UserCheck,
   X,
 } from 'lucide-react';
@@ -42,7 +44,14 @@ import {
 import { DEFAULT_GRADE_BANDS, DEFAULT_REMARK_BANDS } from '../../utils/defaults';
 import { downloadExamTimetablePdf } from '../../utils/pdfReportCard';
 import { resolveStaffDisplayRole } from '../../utils/permissions';
-import { escapeCsvCell, makeUniqueId } from '../../utils/security';
+import {
+  compressImageFileToDataUrl,
+  escapeCsvCell,
+  isSafeDataImageUrl,
+  makeUniqueId,
+  MAX_IMAGE_UPLOAD_BYTES,
+  validateImageUpload,
+} from '../../utils/security';
 import { formatPersonName } from '../../utils/formatting';
 import { logSafeDiagnostic, toUserFriendlyMessage } from '../../utils/userMessages';
 
@@ -58,6 +67,15 @@ export function MyProfilePanel(props: {
   authEmail?: string | null;
   schoolName?: string;
   onSaveProfile: (patch: { displayName: string; phone: string; email: string }) => Promise<void>;
+  canUploadClassMasterSignature?: boolean;
+  activeClassMasterSignatureUrl?: string;
+  classMasterSignatureVersion?: number;
+  classMasterSignatureUpdatedAt?: string;
+  onUploadClassMasterSignature?: (sig: {
+    dataUrl: string;
+    mimeType: string;
+    byteSize: number;
+  }) => Promise<void>;
 }) {
   const [name, setName] = useState(props.displayName);
   const [phone, setPhone] = useState(props.phone ?? '');
@@ -73,9 +91,51 @@ export function MyProfilePanel(props: {
   const [pwMsg, setPwMsg] = useState('');
   const [pwErr, setPwErr] = useState('');
 
+  const [sigUploading, setSigUploading] = useState(false);
+  const [sigMsg, setSigMsg] = useState('');
+  const [sigErr, setSigErr] = useState('');
+
   const hasPasswordProvider = Boolean(
     auth.currentUser?.providerData.some((p) => p.providerId === 'password')
   );
+
+  const handleClassMasterSigFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    setSigMsg('');
+    setSigErr('');
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !props.onUploadClassMasterSignature) return;
+    const check = validateImageUpload(file, MAX_IMAGE_UPLOAD_BYTES);
+    if (!check.valid) {
+      setSigErr(check.error ?? 'Invalid signature file.');
+      return;
+    }
+    setSigUploading(true);
+    try {
+      const optimized = await compressImageFileToDataUrl(file, {
+        maxDimension: 640,
+        targetChars: 420_000,
+        preserveTransparency: true,
+      });
+      const mimeMatch = optimized.dataUrl.match(/^data:(image\/[a-z]+);base64,/);
+      await props.onUploadClassMasterSignature({
+        dataUrl: optimized.dataUrl,
+        mimeType: mimeMatch?.[1] ?? file.type,
+        byteSize: optimized.outputBytes,
+      });
+      setSigMsg(
+        optimized.compressed
+          ? `Signature uploaded and optimized (${Math.round(optimized.outputBytes / 1024)} KB). It will appear on your class report cards.`
+          : 'Signature uploaded. It will appear on your class report cards.'
+      );
+    } catch (error) {
+      setSigErr(
+        error instanceof Error ? error.message : 'Unable to upload signature image. Please try again.'
+      );
+    } finally {
+      setSigUploading(false);
+    }
+  };
 
   const handleProfileSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -241,6 +301,68 @@ export function MyProfilePanel(props: {
           </p>
         </div>
       </div>
+
+      {props.canUploadClassMasterSignature && props.onUploadClassMasterSignature && (
+        <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm max-w-2xl">
+          <div className="flex items-center gap-3 pb-4 border-b border-slate-100">
+            <div className="w-9 h-9 rounded-lg bg-[#0F2A44]/10 text-[#0F2A44] flex items-center justify-center">
+              <PenTool className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-base font-semibold text-[#0F2A44]">Class Master Signature</h3>
+              <p className="text-xs text-slate-500">
+                Upload your official handwritten signature (PNG, JPG, or WebP). It will appear with your name on the left side of your class report cards.
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-5">
+            <div className="w-52 h-24 rounded-lg border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center p-2 shrink-0">
+              {isSafeDataImageUrl(props.activeClassMasterSignatureUrl) ? (
+                <img
+                  src={props.activeClassMasterSignatureUrl}
+                  alt="Class Master official signature preview"
+                  referrerPolicy="no-referrer"
+                  className="max-h-20 max-w-full w-auto h-auto object-contain"
+                />
+              ) : (
+                <span className="text-xs text-slate-400 italic text-center">No signature uploaded yet</span>
+              )}
+            </div>
+
+            <div className="space-y-2.5 flex-1 min-w-0">
+              <label className="inline-flex items-center gap-2 rounded-lg bg-[#0F2A44] text-white px-4 py-2 text-sm font-medium hover:bg-[#163A5F] cursor-pointer disabled:opacity-60">
+                <Upload className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  {sigUploading
+                    ? 'Uploading...'
+                    : props.activeClassMasterSignatureUrl
+                    ? 'Replace Signature'
+                    : 'Upload Signature'}
+                </span>
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="sr-only"
+                  disabled={sigUploading}
+                  onChange={handleClassMasterSigFile}
+                />
+              </label>
+              <p className="text-[11px] text-slate-500">
+                Printed under <strong>Class Master&apos;s Sign</strong> as <strong>{props.displayName}</strong>.
+                {props.classMasterSignatureVersion
+                  ? ` Current version: v${props.classMasterSignatureVersion}`
+                  : ''}
+                {props.classMasterSignatureUpdatedAt
+                  ? ` · Updated ${new Date(props.classMasterSignatureUpdatedAt).toLocaleDateString()}`
+                  : ''}
+              </p>
+              <ActionNotice message={sigErr} kind="error" duration="6s" onDismiss={() => setSigErr('')} className="text-xs" />
+              <ActionNotice message={sigMsg} kind="success" duration="4s" onDismiss={() => setSigMsg('')} className="text-xs" />
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm max-w-2xl">
         <div className="flex items-center gap-3 pb-4 border-b border-slate-100">

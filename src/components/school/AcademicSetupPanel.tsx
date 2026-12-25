@@ -66,13 +66,14 @@ export function SchoolProfileSignaturePanel({
   const schoolPrincipal =
     dataset.members.find((m) => m.isApprovedPrincipal) ??
     dataset.members.find((m) => m.roleTemplates.includes('principal'));
+  const principalSignatures = dataset.signatures.filter((s) => s.role !== 'class_master');
   const [principalName, setPrincipalName] = useState(
-    dataset.signatures.find((s) => s.isActive)?.principalName || schoolPrincipal?.displayName || ''
+    principalSignatures.find((s) => s.isActive)?.principalName || schoolPrincipal?.displayName || ''
   );
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
 
-  const activeSig = dataset.signatures.find((s) => s.isActive);
+  const activeSig = principalSignatures.find((s) => s.isActive);
 
   const handleLogoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setError('');
@@ -119,12 +120,15 @@ export function SchoolProfileSignaturePanel({
         preserveTransparency: true,
       });
       const mimeMatch = optimized.dataUrl.match(/^data:(image\/[a-z]+);base64,/);
-      const nextVersion = dataset.signatures.reduce((max, s) => Math.max(max, s.version), 0) + 1;
+      const nextVersion =
+        principalSignatures.reduce((max, s) => Math.max(max, s.version), 0) + 1;
       const sig: SignatureVersion = {
         id: makeUniqueId('sig'),
         schoolId: dataset.school.id,
         version: nextVersion,
         principalName: principalName.trim() || 'Principal',
+        role: 'principal',
+        ownerUid: schoolPrincipal?.uid || actor.uid,
         storageType: 'inline_data_url',
         dataUrl: optimized.dataUrl,
         mimeType: mimeMatch?.[1] ?? file.type,
@@ -383,10 +387,10 @@ export function SchoolProfileSignaturePanel({
           </div>
         </div>
 
-        {dataset.signatures.length > 0 && (
+        {principalSignatures.length > 0 && (
           <div className="text-xs text-slate-600 space-y-1">
             <p className="font-semibold text-slate-700">Signature Version History</p>
-            {[...dataset.signatures]
+            {[...principalSignatures]
               .sort((a, b) => b.version - a.version)
               .map((s) => (
                 <div key={s.id} className="flex items-center gap-3">

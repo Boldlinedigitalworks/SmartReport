@@ -1,12 +1,22 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
-import type { ReportCardSnapshot, Subject } from '../types/smartreport';
-import { formatApprovalStatusDisplay, sortReportCardLines } from './academicEngine';
+import type { GradeBand, ReportCardSnapshot, Subject } from '../types/smartreport';
+import {
+  formatReportCardClassLabel,
+  resolveReportCardGradingScale,
+  sortReportCardLines,
+} from './academicEngine';
+import { formatApprovedByLine, formatReportCardStatusLabel } from './examWorkflow';
 import { formatReportCardUpper } from './formatting';
 import {
   buildReportVerificationUrl,
   formatSessionHeaderLabel,
 } from './reportVerification';
+
+export interface ReportCardRenderOptions {
+  classMasterFallbackMap?: Record<string, { name?: string; signatureDataUrl?: string }>;
+  gradingBandsFallback?: GradeBand[];
+}
 
 const NAVY_R = 15;
 const NAVY_G = 42;
@@ -111,7 +121,8 @@ function drawReportCardPage(
   pdf: jsPDF,
   card: ReportCardSnapshot,
   subjectsCatalog?: Subject[],
-  qrDataUrl?: string
+  qrDataUrl?: string,
+  renderOptions?: ReportCardRenderOptions
 ): void {
   const pageWidth = pdf.internal.pageSize.getWidth(); // 210mm
   const pageHeight = pdf.internal.pageSize.getHeight(); // 297mm
@@ -215,10 +226,10 @@ function drawReportCardPage(
   const bioFields = [
     { label: 'STUDENT NAME', val: formatReportCardUpper(card.studentName), x: margin, w: colW1, y0: y },
     { label: 'STUDENT ID', val: formatReportCardUpper(card.studentNumber), x: margin + colW1, w: colW2, y0: y },
-    { label: 'CLASS', val: formatReportCardUpper(card.className), x: margin + colW1 + colW2, w: colW3, y0: y },
+    { label: 'CLASS', val: formatReportCardUpper(formatReportCardClassLabel(card.className)), x: margin + colW1 + colW2, w: colW3, y0: y },
     { label: 'ACADEMIC SESSION', val: formatReportCardUpper(card.sessionName), x: margin, w: colW1, y0: y + bioH / 2 },
     { label: 'TERM', val: formatReportCardUpper(card.termName), x: margin + colW1, w: colW2, y0: y + bioH / 2 },
-    { label: 'APPROVAL STATUS', val: formatReportCardUpper(formatApprovalStatusDisplay(card.status)), x: margin + colW1 + colW2, w: colW3, y0: y + bioH / 2 },
+    { label: 'APPROVAL STATUS', val: formatReportCardUpper(formatReportCardStatusLabel(card.status)), x: margin + colW1 + colW2, w: colW3, y0: y + bioH / 2 },
   ];
   bioFields.forEach((f, idx) => {
     pdf.setFont('helvetica', 'bold');
@@ -237,11 +248,16 @@ function drawReportCardPage(
   // Subject Table — NEVER drops rows; dynamically tightens padding/wrapping to fit 1 page A4
   const colWidths = [12, 72, 16, 16, 16, 16, 38]; // sum = 186mm
   const orderedSubjects = sortReportCardLines(card.subjects, subjectsCatalog);
+  const gradingScale = resolveReportCardGradingScale(
+    card.gradingConfigSnapshot,
+    orderedSubjects,
+    renderOptions?.gradingBandsFallback
+  );
 
-  // Reserve space below subject table for 5-col summary, grading key, combined 2-col remarks, compact resumption row, and QR/signature footer
-  const hasGradingKey = Boolean(card.gradingConfigSnapshot && card.gradingConfigSnapshot.length > 0);
-  const footerReservedH = 24;
-  const bottomLimit = pageHeight - outer - 4 - footerReservedH; // ~263mm
+  // Reserve space below subject table for 5-col summary, grading key, combined 2-col remarks, compact resumption row, signatures/QR, and footer strip
+  const hasGradingKey = gradingScale.length > 0;
+  const footerReservedH = 31;
+  const bottomLimit = pageHeight - outer - 4 - footerReservedH; // ~256mm
   const summaryAndSectionsMinH = 16.5 + (hasGradingKey ? 12 : 0) + 21 + 8.5 + 8; // ~66mm
   const maxTableHeight = Math.max(85, bottomLimit - y - summaryAndSectionsMinH);
 
@@ -406,17 +422,16 @@ function drawReportCardPage(
 
   y += kpiH + 3.2;
 
-  // Dynamic Grading Scale Key — centered heading, evenly justified bands across width
-  if (hasGradingKey && card.gradingConfigSnapshot) {
-    const bands = card.gradingConfigSnapshot;
-    const bandLabels = bands.map(
-      (b) => `${formatReportCardUpper(b.label)}: ${b.minScore}-${b.maxScore}% (${formatReportCardUpper(b.description)})`
+  // Dynamic Grading Scale Key — matches exact grades & remarks printed on the report card
+  if (hasGradingKey) {
+    const bandLabels = gradingScale.map(
+      (b) => `${formatReportCardUpper(b.label)}: ${b.minScore}-${b.maxScore}% (${formatReportCardUpper(b.remark)})`
     );
-    const bandFontSize = bands.length > 7 ? 5.6 : bands.length > 5 ? 6.1 : 6.5;
+    const bandFontSize = gradingScale.length > 7 ? 5.6 : gradingScale.length > 5 ? 6.1 : 6.5;
     pdf.setFont('helvetica', 'normal');
     pdf.setFontSize(bandFontSize);
 
-    const perRow = bands.length <= 6 ? bands.length : Math.ceil(bands.length / 2);
+    const perRow = gradingScale.length <= 6 ? gradingScale.length : Math.ceil(gradingScale.length / 2);
     const rowsOfBands: string[][] = [];
     for (let i = 0; i < bandLabels.length; i += perRow) {
       rowsOfBands.push(bandLabels.slice(i, i + perRow));
@@ -455,7 +470,7 @@ function drawReportCardPage(
   }
 
   // Combined Principal & Class Master Remarks (one shared outer border, 2 balanced columns)
-  const sigFooterY = pageHeight - outer - 25.5;
+  const sigFooterY = pageHeight - outer - 32.5;
   const gap = 2.8;
   const resumptionH = 7.6;
   const availForRemarks = Math.max(15, sigFooterY - y - resumptionH - gap * 2);
@@ -517,50 +532,92 @@ function drawReportCardPage(
   pdf.setTextColor(15, 23, 42);
   pdf.text(dateText, boxX + labelW + (boxW - labelW) / 2, y + resumptionH / 2 + 1.2, { align: 'center' });
 
-  // Bottom-Left QR Verification Area (published cards only) — caption: SCAN TO VERIFY
+  const footerTopY = pageHeight - outer - 8.5;
+  const sigLineY = footerTopY - 8.5;
+  const sigBoxW = 54;
+
+  // Bottom-Left: Class Master's Sign Area
+  const cmFallback = renderOptions?.classMasterFallbackMap?.[card.classId];
+  const classMasterDisplay =
+    card.classMasterName?.trim() || cmFallback?.name?.trim() || 'Class Master';
+  const classMasterSigUrl =
+    card.classMasterSignatureDataUrl || cmFallback?.signatureDataUrl;
+  const cmBoxX = margin;
+
+  if (classMasterSigUrl && classMasterSigUrl.startsWith('data:image/')) {
+    drawAspectFitImage(pdf, classMasterSigUrl, cmBoxX + 4, sigLineY - 13.5, sigBoxW - 8, 12.2, true);
+  }
+  pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.setLineWidth(0.45);
+  pdf.line(cmBoxX, sigLineY, cmBoxX + sigBoxW, sigLineY);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(7.4);
+  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.text("Class Master's Sign", cmBoxX + sigBoxW / 2, sigLineY + 3.5, { align: 'center' });
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(6.4);
+  pdf.setTextColor(71, 85, 105);
+  const cmDispClip = (pdf.splitTextToSize(classMasterDisplay, sigBoxW) as string[])[0] ?? classMasterDisplay;
+  pdf.text(cmDispClip, cmBoxX + sigBoxW / 2, sigLineY + 6.4, { align: 'center' });
+
+  // Bottom-Center: QR Verification Area (published cards only) — SCAN TO VERIFY + Ref only
   if (card.status === 'Published' && card.verificationRef && qrDataUrl) {
-    const qrSize = 16.5;
-    const qrY = pageHeight - outer - 22.5;
+    const qrSize = 15.5;
+    const qrX = pageWidth / 2 - qrSize / 2;
+    const qrY = sigLineY - 14.5;
     try {
-      pdf.addImage(qrDataUrl, 'PNG', margin, qrY, qrSize, qrSize);
+      pdf.addImage(qrDataUrl, 'PNG', qrX, qrY, qrSize, qrSize);
       pdf.setFont('helvetica', 'bold');
       pdf.setFontSize(5.4);
       pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
-      pdf.text('SCAN TO VERIFY', margin + qrSize / 2, qrY + qrSize + 2.6, { align: 'center' });
-      pdf.setFont('helvetica', 'bold');
-      pdf.setFontSize(5.9);
-      pdf.text('OFFICIAL PUBLISHED COPY', margin + qrSize + 2.5, qrY + 5.2);
+      pdf.text('SCAN TO VERIFY', pageWidth / 2, qrY + qrSize + 2.6, { align: 'center' });
       pdf.setFont('helvetica', 'normal');
-      pdf.setFontSize(5.5);
+      pdf.setFontSize(5.2);
       pdf.setTextColor(71, 85, 105);
-      pdf.text('Scan QR to confirm authenticity.', margin + qrSize + 2.5, qrY + 8.6);
-      pdf.text(`Ref: ${card.verificationRef.slice(0, 10)}`, margin + qrSize + 2.5, qrY + 12.0);
+      pdf.text(`Ref: ${card.verificationRef.slice(0, 10)}`, pageWidth / 2, qrY + qrSize + 5.1, {
+        align: 'center',
+      });
     } catch {
       // Skip QR gracefully if image encoding fails
     }
   }
 
-  // Bottom Principal's Sign Area (aspect-ratio preserved)
+  // Bottom-Right: Principal's Sign Area (aspect-ratio preserved)
   const principalDisplay =
-    card.signaturePrincipalName || card.approvedByName || 'School Principal';
-  const sigBoxW = 58;
+    card.signaturePrincipalName?.trim() || 'School Principal';
   const sigBoxX = margin + contentWidth - sigBoxW;
-  const sigLineY = pageHeight - outer - 10;
 
   if (card.signatureDataUrl && card.signatureDataUrl.startsWith('data:image/')) {
-    drawAspectFitImage(pdf, card.signatureDataUrl, sigBoxX + 4, sigLineY - 14, sigBoxW - 8, 12.5, true);
+    drawAspectFitImage(pdf, card.signatureDataUrl, sigBoxX + 4, sigLineY - 13.5, sigBoxW - 8, 12.2, true);
   }
   pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
   pdf.setLineWidth(0.45);
   pdf.line(sigBoxX, sigLineY, sigBoxX + sigBoxW, sigLineY);
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(7.6);
+  pdf.setFontSize(7.4);
   pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
-  pdf.text("Principal's Sign", sigBoxX + sigBoxW / 2, sigLineY + 3.8, { align: 'center' });
+  pdf.text("Principal's Sign", sigBoxX + sigBoxW / 2, sigLineY + 3.5, { align: 'center' });
   pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(6.6);
+  pdf.setFontSize(6.4);
   pdf.setTextColor(71, 85, 105);
-  pdf.text(principalDisplay, sigBoxX + sigBoxW / 2, sigLineY + 6.9, { align: 'center' });
+  const prnDispClip = (pdf.splitTextToSize(principalDisplay, sigBoxW) as string[])[0] ?? principalDisplay;
+  pdf.text(prnDispClip, sigBoxX + sigBoxW / 2, sigLineY + 6.4, { align: 'center' });
+
+  // Single-Line Footer Bar: Exam Officer Approval + SmartReport Credit
+  pdf.setDrawColor(203, 213, 225);
+  pdf.setLineWidth(0.25);
+  pdf.line(margin, footerTopY, margin + contentWidth, footerTopY);
+  const approvedByLine = formatApprovedByLine(card);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(6.2);
+  pdf.setTextColor(NAVY_R, NAVY_G, NAVY_B);
+  pdf.text(approvedByLine, margin, footerTopY + 3.8, { maxWidth: contentWidth - 44 });
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(6.1);
+  pdf.setTextColor(100, 116, 139);
+  pdf.text('Generated By: SmartReport', margin + contentWidth, footerTopY + 3.8, {
+    align: 'right',
+  });
 }
 
 function sanitizePdfFilename(raw: string): string {
@@ -585,11 +642,12 @@ async function generateQrForCard(card: ReportCardSnapshot): Promise<string | und
 
 export async function downloadReportCardPdf(
   card: ReportCardSnapshot,
-  subjectsCatalog?: Subject[]
+  subjectsCatalog?: Subject[],
+  renderOptions?: ReportCardRenderOptions
 ): Promise<void> {
   const qrDataUrl = await generateQrForCard(card);
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
-  drawReportCardPage(pdf, card, subjectsCatalog, qrDataUrl);
+  drawReportCardPage(pdf, card, subjectsCatalog, qrDataUrl, renderOptions);
   const safeStudent = sanitizePdfFilename(card.studentName);
   pdf.save(`${safeStudent}_Report_Card.pdf`);
 }
@@ -597,18 +655,19 @@ export async function downloadReportCardPdf(
 export async function downloadBatchReportCardsPdf(
   cards: ReportCardSnapshot[],
   filenameLabel: string,
-  subjectsCatalog?: Subject[]
+  subjectsCatalog?: Subject[],
+  renderOptions?: ReportCardRenderOptions
 ): Promise<void> {
   if (!cards.length) return;
   if (cards.length === 1) {
-    await downloadReportCardPdf(cards[0], subjectsCatalog);
+    await downloadReportCardPdf(cards[0], subjectsCatalog, renderOptions);
     return;
   }
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   for (let idx = 0; idx < cards.length; idx++) {
     if (idx > 0) pdf.addPage();
     const qrDataUrl = await generateQrForCard(cards[idx]);
-    drawReportCardPage(pdf, cards[idx], subjectsCatalog, qrDataUrl);
+    drawReportCardPage(pdf, cards[idx], subjectsCatalog, qrDataUrl, renderOptions);
   }
   const safeLabel = sanitizePdfFilename(filenameLabel);
   pdf.save(`${safeLabel}_Report_Cards.pdf`);

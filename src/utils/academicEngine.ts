@@ -597,6 +597,9 @@ export function parseBulkStudentLines(rawText: string): ParsedBulkStudentRow[] {
 
 export type CorrectionWorkflowStatus =
   | 'Correction Requested'
+  | 'Returned to Teacher'
+  | 'Resubmitted to Class Master'
+  | 'Forwarded to Exam Officer'
   | 'Under Review'
   | 'Correction Approved'
   | 'Correction Rejected'
@@ -608,7 +611,7 @@ export type CorrectionWorkflowStatus =
   | 'Rejected';
 
 /**
- * Normalizes legacy correction statuses to the approved granular Exam Officer workflow.
+ * Normalizes legacy and intermediate correction statuses to the approved granular Exam Officer workflow.
  */
 export function normalizeCorrectionStatus(
   status: CorrectionWorkflowStatus
@@ -624,6 +627,9 @@ export function normalizeCorrectionStatus(
   | 'Rejected' {
   if (status === 'Pending') return 'Correction Requested';
   if (status === 'Pending Exam Officer') return 'Correction Requested';
+  if (status === 'Returned to Teacher') return 'Correction Requested';
+  if (status === 'Resubmitted to Class Master') return 'Under Review';
+  if (status === 'Forwarded to Exam Officer') return 'Under Review';
   if (status === 'Awaiting Principal Approval') return 'Under Review';
   if (status === 'Approved') return 'Correction Applied';
   if (status === 'Rejected') return 'Correction Rejected';
@@ -766,17 +772,66 @@ export function generateActivationCode(schoolCode: string): string {
 }
 
 /**
- * Formats a class name cleanly with its configured level/arm and department code,
- * e.g. "Model Science — SS 2 [SCI]".
+ * Formats a class name cleanly with its configured level/arm without department bracket tags,
+ * e.g. "Model One - SS 1".
  */
-export function formatClassFullLabel(name: string, arm?: string, departmentCode?: string): string {
+export function formatClassFullLabel(name: string, arm?: string, _departmentCode?: string): string {
   const cleanName = name.trim();
   const cleanArm = arm?.trim();
-  const cleanDept = departmentCode?.trim().toUpperCase();
-  const withArm = cleanArm && !cleanName.toLowerCase().includes(cleanArm.toLowerCase())
-    ? `${cleanName} — ${cleanArm}`
+  return cleanArm && !cleanName.toLowerCase().includes(cleanArm.toLowerCase())
+    ? `${cleanName} - ${cleanArm}`
     : cleanName;
-  return cleanDept ? `${withArm} [${cleanDept}]` : withArm;
+}
+
+/**
+ * Normalizes a report-card class label by stripping any legacy department section tags
+ * (e.g. " [SCI]") and converting em-dash separators to " - ".
+ */
+export function formatReportCardClassLabel(rawClassName: string): string {
+  return (rawClassName ?? '')
+    .trim()
+    .replace(/\s*\[[A-Za-z0-9_-]+\]\s*$/g, '')
+    .replace(/\s*—\s*/g, ' - ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Returns the grading scale key bands sorted highest-to-lowest, ensuring every band's
+ * displayed remark matches the real gradeRemark/gradeDescription printed on the report card.
+ */
+export function resolveReportCardGradingScale(
+  gradingConfigSnapshot: GradeBand[] | undefined,
+  subjects: Pick<ReportCardSubjectLine, 'grade' | 'gradeDescription' | 'gradeRemark'>[] = [],
+  fallbackBands: GradeBand[] = []
+): Array<{ label: string; minScore: number; maxScore: number; remark: string }> {
+  const source =
+    gradingConfigSnapshot && gradingConfigSnapshot.length > 0
+      ? gradingConfigSnapshot
+      : fallbackBands;
+  if (!source || source.length === 0) return [];
+
+  const remarkByGrade = new Map<string, string>();
+  for (const line of subjects) {
+    const key = (line.grade ?? '').trim().toUpperCase();
+    const realRemark = (line.gradeRemark ?? line.gradeDescription ?? '').trim();
+    if (key && realRemark && !remarkByGrade.has(key)) {
+      remarkByGrade.set(key, realRemark);
+    }
+  }
+
+  return [...source]
+    .sort((a, b) => b.minScore - a.minScore)
+    .map((b) => {
+      const key = (b.label ?? '').trim().toUpperCase();
+      const configuredRemark = (b.remark?.trim() || b.description || '').trim();
+      return {
+        label: b.label,
+        minScore: b.minScore,
+        maxScore: b.maxScore,
+        remark: remarkByGrade.get(key) || configuredRemark,
+      };
+    });
 }
 
 /**

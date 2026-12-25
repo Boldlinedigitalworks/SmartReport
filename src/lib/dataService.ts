@@ -29,6 +29,7 @@ import type {
   AttendanceRecord,
   AttendanceRegister,
   AuditLogEntry,
+  ClassWorkflowRecord,
   Department,
   ExamScheduleItem,
   GradingConfig,
@@ -683,6 +684,7 @@ export async function loadSchoolDataset(
       timetables,
       attendanceRegisters,
       attendanceRecords,
+      classWorkflows,
     ] = await Promise.all([
       readScopes.canViewInvitations
         ? loadSub<TeacherInvitation>('invitations', 100).catch(() => [])
@@ -727,6 +729,7 @@ export async function loadSchoolDataset(
       })().catch(() => [] as TimetableRecord[]),
       loadSub<AttendanceRegister>('attendance_registers', 30).catch(() => []),
       loadSub<AttendanceRecord>('attendance_records', 500).catch(() => []),
+      loadSub<ClassWorkflowRecord>('class_workflows', 150).catch(() => []),
     ]);
 
     timetables.sort((a, b) => b.versionNumber - a.versionNumber);
@@ -780,6 +783,7 @@ export async function loadSchoolDataset(
       auditLogs,
       attendanceRegisters,
       attendanceRecords,
+      classWorkflows,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, root);
@@ -914,6 +918,9 @@ export function subscribeToSchoolDataset(
   }));
   watchSub<AttendanceRecord>('attendance_records', 500, (attendanceRecords) => ({
     attendanceRecords,
+  }));
+  watchSub<ClassWorkflowRecord>('class_workflows', 150, (classWorkflows) => ({
+    classWorkflows,
   }));
 
   // Scoped listener: non-Principal roles MUST filter Published timetables only.
@@ -1144,6 +1151,7 @@ export async function provisionNewSchool(params: {
     auditLogs: [auditEntry],
     attendanceRegisters: [],
     attendanceRecords: [],
+    classWorkflows: [],
   };
 }
 

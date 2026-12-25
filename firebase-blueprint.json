@@ -239,7 +239,7 @@
     },
     "/environments/{env}/schools/{schoolId}/signatures/{signatureId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },
-      "description": "Versioned Principal signature metadata (inline compressed image or R2 key)."
+      "description": "Versioned Principal and Class Master signature metadata (inline compressed image or R2 key), role- and ownerUid-scoped."
     },
     "/environments/{env}/schools/{schoolId}/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },

@@ -43,6 +43,14 @@ import {
 } from '../../utils/excelResultIO';
 import { downloadBatchReportCardsPdf } from '../../utils/pdfReportCard';
 import { makeUniqueId } from '../../utils/security';
+import {
+  evaluateTeacherFieldEditability,
+  findActivePrincipalSignature,
+  findClassWorkflow,
+  formatReportCardStatusLabel,
+  isSubjectLockedForTeacher,
+  resolveClassMasterSignatureForClass,
+} from '../../utils/examWorkflow';
 import { MaintenanceNotice, StatusText } from '../StatusText';
 import { BatchReportCardsView, ReportCardSheet } from '../ReportCardSheet';
 import { ActionNotice } from '../ActionNotice';
@@ -140,13 +148,79 @@ export function ScoreEntryPanel({
     );
   };
 
-  // Scores remain editable & re-submittable by the assigned Subject Teacher
-  // until report cards are Approved / Generated / Published.
-  const isLockedStatus = (status?: AssessmentStatus, studentId?: string) =>
-    status === 'Approved' ||
-    status === 'Report Card Generated' ||
-    status === 'Published' ||
-    hasFinalizedReportCard(studentId);
+  const activeClassWorkflow = useMemo(
+    () =>
+      findClassWorkflow(
+        dataset.classWorkflows,
+        dataset.school.activeSessionId,
+        dataset.school.activeTermId,
+        effectiveClassId
+      ),
+    [
+      dataset.classWorkflows,
+      dataset.school.activeSessionId,
+      dataset.school.activeTermId,
+      effectiveClassId,
+    ]
+  );
+
+  const subjectLockInfo = useMemo(
+    () =>
+      isSubjectLockedForTeacher({
+        classWorkflow: activeClassWorkflow,
+        subjectId: effectiveSubjectId,
+        corrections: dataset.corrections,
+        sessionId: dataset.school.activeSessionId,
+        termId: dataset.school.activeTermId,
+        classId: effectiveClassId,
+      }),
+    [
+      activeClassWorkflow,
+      effectiveSubjectId,
+      dataset.corrections,
+      dataset.school.activeSessionId,
+      dataset.school.activeTermId,
+      effectiveClassId,
+    ]
+  );
+
+  const getFieldEditState = (
+    studentId: string,
+    field: 'ca1' | 'ca2' | 'exam',
+    assessment?: AssessmentRecord
+  ) =>
+    evaluateTeacherFieldEditability({
+      assessment,
+      classWorkflow: activeClassWorkflow,
+      corrections: dataset.corrections,
+      sessionId: dataset.school.activeSessionId,
+      termId: dataset.school.activeTermId,
+      classId: effectiveClassId,
+      subjectId: effectiveSubjectId,
+      studentId,
+      field,
+      canEnterCa,
+      canEnterExam,
+      hasFinalizedReportCard: hasFinalizedReportCard(studentId),
+    });
+
+  // A student row is locked only if ALL three score fields are non-editable.
+  const isLockedStatus = (status?: AssessmentStatus, studentId?: string) => {
+    if (
+      status === 'Approved' ||
+      status === 'Report Card Generated' ||
+      status === 'Published' ||
+      hasFinalizedReportCard(studentId)
+    ) {
+      return true;
+    }
+    if (!studentId) return false;
+    const ex = getExisting(studentId);
+    const e1 = getFieldEditState(studentId, 'ca1', ex);
+    const e2 = getFieldEditState(studentId, 'ca2', ex);
+    const ee = getFieldEditState(studentId, 'exam', ex);
+    return !e1.editable && !e2.editable && !ee.editable;
+  };
 
   const gradeBands = dataset.gradingConfigs[0]?.bands ?? [];
   const cfg = resolveAssessmentConfig(dataset.assessmentConfigs, effectiveClassId, effectiveSubjectId);
@@ -196,7 +270,7 @@ export function ScoreEntryPanel({
         return !isLockedStatus(ex?.status, stu.id);
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [students, dataset.assessments, dataset.reportCards, dataset.school.activeSessionId, dataset.school.activeTermId, effectiveClassId, effectiveSubjectId]
+    [students, dataset.assessments, dataset.reportCards, dataset.corrections, dataset.classWorkflows, dataset.school.activeSessionId, dataset.school.activeTermId, effectiveClassId, effectiveSubjectId, activeClassWorkflow]
   );
 
   const hasPreviouslySubmittedEditable = useMemo(
@@ -711,7 +785,7 @@ export function ScoreEntryPanel({
         <div>
           <h2 className="text-xl font-bold text-slate-950">CA &amp; Examination Entry</h2>
           <p className="text-sm text-slate-600 mt-0.5">
-            Enter whole numbers only (no decimals or leading zeros). Blank is not 0. Submitted scores remain editable and can be re-submitted until report cards are Approved/Published (editing a Verified score sends it back for Exam Officer re-verification).
+            Enter whole numbers only (no decimals or leading zeros). Blank is not 0. Submitted scores remain editable before Class Master submission and lock automatically once forwarded to the Exam Officer.
           </p>
         </div>
 
@@ -758,6 +832,31 @@ export function ScoreEntryPanel({
       )}
       <ActionNotice message={error} kind="error" duration="6s" onDismiss={() => setError('')} />
       <ActionNotice message={feedback} kind="success" duration="6s" onDismiss={() => setFeedback('')} />
+
+      {(subjectLockInfo.locked || subjectLockInfo.hasReopenedField) && (
+        <div
+          className={`flex items-start gap-2.5 rounded-lg border px-4 py-3 text-xs ${
+            subjectLockInfo.hasReopenedField
+              ? 'border-amber-300 bg-amber-50 text-amber-900'
+              : 'border-slate-300 bg-slate-50 text-slate-700'
+          }`}
+        >
+          <Lock className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <div>
+            <p className="font-semibold">
+              {subjectLockInfo.hasReopenedField
+                ? 'Specific Score Field Reopened for Correction'
+                : 'Subject Locked for Editing'}
+            </p>
+            <p className="mt-0.5">
+              {subjectLockInfo.reason ||
+                (subjectLockInfo.hasReopenedField
+                  ? 'Only the specific field requested by the Exam Officer is highlighted and editable. All other fields remain locked.'
+                  : 'This subject has been submitted to the Exam Officer and is currently locked for editing.')}
+            </p>
+          </div>
+        </div>
+      )}
 
       {authorizedClasses.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-600">
@@ -886,11 +985,12 @@ export function ScoreEntryPanel({
           <tbody className="divide-y divide-slate-200">
             {students.map((stu, idx) => {
               const ex = getExisting(stu.id);
-              const isRowLocked = isLockedStatus(ex?.status, stu.id);
-              const locked =
-                isSaving ||
-                Boolean(maintenance?.underMaintenance) ||
-                isRowLocked;
+              const ca1State = getFieldEditState(stu.id, 'ca1', ex);
+              const ca2State = getFieldEditState(stu.id, 'ca2', ex);
+              const examState = getFieldEditState(stu.id, 'exam', ex);
+              const isRowLocked = !ca1State.editable && !ca2State.editable && !examState.editable;
+              const rowDisabledBase =
+                isSaving || Boolean(maintenance?.underMaintenance);
               const vals = getValues(stu.id);
               const p1 = parseStrictWholeScore(vals.ca1, cfg.maxCa1, 'CA 1');
               const p2 = parseStrictWholeScore(vals.ca2, cfg.maxCa2, 'CA 2');
@@ -907,6 +1007,11 @@ export function ScoreEntryPanel({
                   ? resolveGrade(check.totalScore, cfg.maxCa1 + cfg.maxCa2 + cfg.maxExam, gradeBands)
                   : null;
               const isChecked = effectiveSelectedIds.includes(stu.id);
+              const reopenedNote =
+                (ca1State.isCorrectionReopen && ca1State.reason) ||
+                (ca2State.isCorrectionReopen && ca2State.reason) ||
+                (examState.isCorrectionReopen && examState.reason) ||
+                '';
 
               return (
                 <tr key={stu.id} className={isChecked ? 'bg-blue-50/40' : 'hover:bg-slate-50'}>
@@ -926,6 +1031,9 @@ export function ScoreEntryPanel({
                     {ex?.returnReason && (
                       <p className="text-xs text-red-700 mt-0.5">Returned: {ex.returnReason}</p>
                     )}
+                    {reopenedNote && (
+                      <p className="text-[11px] font-medium text-amber-800 mt-0.5">{reopenedNote}</p>
+                    )}
                     {(!p1.valid || !p2.valid || !pe.valid) && (
                       <p className="text-[11px] text-red-700 mt-0.5">
                         {p1.error || p2.error || pe.error}
@@ -936,14 +1044,18 @@ export function ScoreEntryPanel({
                     <input
                       type="text"
                       inputMode="numeric"
-                      disabled={locked || !canEnterCa}
+                      disabled={rowDisabledBase || !ca1State.editable}
                       aria-label={`CA 1 for ${stu.fullName}`}
                       aria-invalid={!p1.valid}
                       value={vals.ca1}
                       onChange={(e) => setField(stu.id, 'ca1', e.target.value)}
                       placeholder="—"
                       className={`w-16 px-2 py-1 border rounded text-right font-mono tabular-nums text-sm disabled:bg-slate-100 ${
-                        !p1.valid ? 'border-red-500 bg-red-50 text-red-900' : 'border-slate-300'
+                        ca1State.isCorrectionReopen
+                          ? 'border-amber-500 bg-amber-50 text-amber-950'
+                          : !p1.valid
+                          ? 'border-red-500 bg-red-50 text-red-900'
+                          : 'border-slate-300'
                       }`}
                     />
                   </td>
@@ -951,14 +1063,18 @@ export function ScoreEntryPanel({
                     <input
                       type="text"
                       inputMode="numeric"
-                      disabled={locked || !canEnterCa}
+                      disabled={rowDisabledBase || !ca2State.editable}
                       aria-label={`CA 2 for ${stu.fullName}`}
                       aria-invalid={!p2.valid}
                       value={vals.ca2}
                       onChange={(e) => setField(stu.id, 'ca2', e.target.value)}
                       placeholder="—"
                       className={`w-16 px-2 py-1 border rounded text-right font-mono tabular-nums text-sm disabled:bg-slate-100 ${
-                        !p2.valid ? 'border-red-500 bg-red-50 text-red-900' : 'border-slate-300'
+                        ca2State.isCorrectionReopen
+                          ? 'border-amber-500 bg-amber-50 text-amber-950'
+                          : !p2.valid
+                          ? 'border-red-500 bg-red-50 text-red-900'
+                          : 'border-slate-300'
                       }`}
                     />
                   </td>
@@ -969,14 +1085,18 @@ export function ScoreEntryPanel({
                     <input
                       type="text"
                       inputMode="numeric"
-                      disabled={locked || !canEnterExam}
+                      disabled={rowDisabledBase || !examState.editable}
                       aria-label={`Examination score for ${stu.fullName}`}
                       aria-invalid={!pe.valid}
                       value={vals.exam}
                       onChange={(e) => setField(stu.id, 'exam', e.target.value)}
                       placeholder="—"
                       className={`w-16 px-2 py-1 border rounded text-right font-mono tabular-nums text-sm disabled:bg-slate-100 ${
-                        !pe.valid ? 'border-red-500 bg-red-50 text-red-900' : 'border-slate-300'
+                        examState.isCorrectionReopen
+                          ? 'border-amber-500 bg-amber-50 text-amber-950'
+                          : !pe.valid
+                          ? 'border-red-500 bg-red-50 text-red-900'
+                          : 'border-slate-300'
                       }`}
                     />
                   </td>
@@ -1312,7 +1432,8 @@ export function ClassResultsApprovalPanel({
     }
     const ses = dataset.sessions.find((s) => s.id === dataset.school.activeSessionId);
     const trm = dataset.terms.find((t) => t.id === dataset.school.activeTermId);
-    const activeSig = dataset.signatures.find((s) => s.isActive);
+    const activeSig = findActivePrincipalSignature(dataset.signatures);
+    const cmInfo = resolveClassMasterSignatureForClass(dataset, classId);
     const ovr = overrides[row.studentId];
 
     setPreviewCard({
@@ -1324,7 +1445,7 @@ export function ClassResultsApprovalPanel({
       termId: dataset.school.activeTermId,
       termName: trm?.name ?? '',
       classId,
-      className: schoolClass?.name ?? '',
+      className: schoolClass ? formatClassFullLabel(schoolClass.name, schoolClass.arm) : '',
       studentId: row.studentId,
       studentName: row.studentName,
       studentNumber: row.studentNumber,
@@ -1348,7 +1469,9 @@ export function ClassResultsApprovalPanel({
       signatureVersionId: activeSig?.id,
       signatureDataUrl: activeSig?.dataUrl,
       signaturePrincipalName: activeSig?.principalName || principalDisplayName,
-      approvedByName: principalDisplayName,
+      classMasterSignatureVersionId: cmInfo.signatureVersionId,
+      classMasterSignatureDataUrl: cmInfo.signatureDataUrl,
+      classMasterName: cmInfo.name,
       status: row.overallStatus,
       revisionNumber: 1,
       createdAt: new Date().toISOString(),
@@ -1356,12 +1479,21 @@ export function ClassResultsApprovalPanel({
   };
 
   if (previewCard) {
+    const cmFallbackMap: Record<string, { name?: string; signatureDataUrl?: string }> = {};
+    for (const c of dataset.classes) {
+      const info = resolveClassMasterSignatureForClass(dataset, c.id);
+      if (info.name || info.signatureDataUrl) {
+        cmFallbackMap[c.id] = { name: info.name, signatureDataUrl: info.signatureDataUrl };
+      }
+    }
     return (
       <ReportCardSheet
         card={previewCard}
         subjectsCatalog={dataset.subjects}
         canPrintDownload={canPrintDownload}
         onClose={() => setPreviewCard(null)}
+        classMasterFallbackMap={cmFallbackMap}
+        gradingBandsFallback={gradeBands}
       />
     );
   }
@@ -1781,23 +1913,41 @@ export function ReportCardsAndHistoryPanel({
   };
 
   if (batchCards && canPrintDownload) {
+    const cmFallbackMap: Record<string, { name?: string; signatureDataUrl?: string }> = {};
+    for (const c of dataset.classes) {
+      const info = resolveClassMasterSignatureForClass(dataset, c.id);
+      if (info.name || info.signatureDataUrl) {
+        cmFallbackMap[c.id] = { name: info.name, signatureDataUrl: info.signatureDataUrl };
+      }
+    }
     return (
       <BatchReportCardsView
         cards={batchCards.cards}
         subjectsCatalog={dataset.subjects}
         batchLabel={batchCards.label}
         onClose={() => setBatchCards(null)}
+        classMasterFallbackMap={cmFallbackMap}
+        gradingBandsFallback={dataset.gradingConfigs[0]?.bands ?? []}
       />
     );
   }
 
   if (selectedCard) {
+    const cmFallbackMap: Record<string, { name?: string; signatureDataUrl?: string }> = {};
+    for (const c of dataset.classes) {
+      const info = resolveClassMasterSignatureForClass(dataset, c.id);
+      if (info.name || info.signatureDataUrl) {
+        cmFallbackMap[c.id] = { name: info.name, signatureDataUrl: info.signatureDataUrl };
+      }
+    }
     return (
       <ReportCardSheet
         card={selectedCard}
         subjectsCatalog={dataset.subjects}
         canPrintDownload={canPrintDownload}
         onClose={() => setSelectedCard(null)}
+        classMasterFallbackMap={cmFallbackMap}
+        gradingBandsFallback={dataset.gradingConfigs[0]?.bands ?? []}
       />
     );
   }
@@ -2097,7 +2247,7 @@ export function ReportCardsAndHistoryPanel({
                   <td className="py-3 px-3 text-right font-mono tabular-nums">{rc.average.toFixed(2)}%</td>
                   <td className="py-3 px-3 font-mono font-semibold text-blue-950">{rc.positionDisplay}</td>
                   <td className="py-3 px-4">
-                    <StatusText status={rc.status} className="text-xs" />
+                    <StatusText status={formatReportCardStatusLabel(rc.status)} className="text-xs" />
                   </td>
                   <td className="py-3 px-4 text-right whitespace-nowrap">
                     <button
@@ -2825,37 +2975,65 @@ export function MonitoringPanel({
   dataset: SchoolDataset;
   scopedClassIds?: string[];
 }) {
+  const [sessionFilter, setSessionFilter] = useState(dataset.school.activeSessionId);
+  const availableTerms = useMemo(
+    () => dataset.terms.filter((t) => t.sessionId === sessionFilter),
+    [dataset.terms, sessionFilter]
+  );
+  const [termFilter, setTermFilter] = useState(dataset.school.activeTermId);
+  const effectiveTermId = availableTerms.some((t) => t.id === termFilter)
+    ? termFilter
+    : availableTerms.find((t) => t.isActive)?.id || availableTerms[0]?.id || dataset.school.activeTermId;
+
+  const [classFilter, setClassFilter] = useState('all');
+  const [subjectFilter, setSubjectFilter] = useState('all');
+  const [assessmentTypeFilter, setAssessmentTypeFilter] = useState<'all' | 'ca1' | 'ca2' | 'exam'>('all');
+  const [submissionStatusFilter, setSubmissionStatusFilter] = useState<string>('all');
+  const [verificationStatusFilter, setVerificationStatusFilter] = useState<string>('all');
+
   const classes = useMemo(() => {
-    if (!scopedClassIds || scopedClassIds.length === 0) return dataset.classes;
-    return dataset.classes.filter((c) => scopedClassIds.includes(c.id));
+    const active = dataset.classes.filter((c) => c.isActive !== false && !c.isArchived);
+    if (!scopedClassIds || scopedClassIds.length === 0) return active;
+    return active.filter((c) => scopedClassIds.includes(c.id));
   }, [dataset.classes, scopedClassIds]);
 
   const rows = useMemo(() => {
     const list: {
       key: string;
+      classId: string;
       className: string;
+      subjectId: string;
       subjectLabel: string;
       teacherName: string;
       entered: number;
+      ca1Entered: number;
+      ca2Entered: number;
+      examEntered: number;
       expected: number;
       submitted: number;
       verified: number;
       approved: number;
       returned: number;
+      submissionStatus: string;
+      verificationStatus: string;
     }[] = [];
+
     for (const cls of classes) {
+      if (classFilter !== 'all' && cls.id !== classFilter) continue;
       const stuIds = new Set(
         dataset.students
           .filter((s) => s.classId === cls.id && s.status === 'Active')
           .map((s) => s.id)
       );
+      const cw = findClassWorkflow(dataset.classWorkflows, sessionFilter, effectiveTermId, cls.id);
       for (const subId of cls.subjectIds) {
-        const sub = dataset.subjects.find((s) => s.id === subId);
+        if (subjectFilter !== 'all' && subId !== subjectFilter) continue;
+        const sub = dataset.subjects.find((s) => s.id === subId && s.isActive !== false);
         if (!sub) continue;
         const recs = dataset.assessments.filter(
           (a) =>
-            a.sessionId === dataset.school.activeSessionId &&
-            a.termId === dataset.school.activeTermId &&
+            a.sessionId === sessionFilter &&
+            a.termId === effectiveTermId &&
             a.classId === cls.id &&
             a.subjectId === subId &&
             stuIds.has(a.studentId)
@@ -2867,31 +3045,214 @@ export function MonitoringPanel({
               (as) => as.classId === cls.id && as.subjectId === subId
             )
         );
+        const expected = stuIds.size;
+        const entered = recs.filter((r) => r.ca1 !== null && r.ca2 !== null && r.exam !== null).length;
+        const ca1Entered = recs.filter((r) => r.ca1 !== null).length;
+        const ca2Entered = recs.filter((r) => r.ca2 !== null).length;
+        const examEntered = recs.filter((r) => r.exam !== null).length;
+        const submitted = recs.filter((r) =>
+          ['Submitted', 'Resubmitted', 'Verified', 'Approved', 'Report Card Generated', 'Published'].includes(r.status)
+        ).length;
+        const verified = recs.filter((r) =>
+          ['Verified', 'Approved', 'Report Card Generated', 'Published'].includes(r.status)
+        ).length;
+        const approved = recs.filter((r) =>
+          ['Approved', 'Report Card Generated', 'Published'].includes(r.status)
+        ).length;
+        const returned = recs.filter((r) => r.status === 'Returned for correction').length;
+        const published = recs.filter((r) => r.status === 'Published').length;
+
+        const submissionStatus =
+          returned > 0
+            ? 'Returned'
+            : expected > 0 && submitted === expected
+            ? 'Submitted'
+            : recs.length > 0
+            ? 'Draft'
+            : 'Pending';
+
+        const verificationStatus =
+          expected > 0 && published === expected
+            ? 'Published'
+            : expected > 0 && approved === expected
+            ? 'Approved'
+            : expected > 0 && verified === expected
+            ? 'Verified'
+            : cw?.status === 'Partially Submitted'
+            ? 'Partially Submitted'
+            : cw?.status === 'Under Verification'
+            ? 'Under Verification'
+            : 'Pending';
+
+        if (submissionStatusFilter !== 'all' && submissionStatus !== submissionStatusFilter) continue;
+        if (verificationStatusFilter !== 'all' && verificationStatus !== verificationStatusFilter) continue;
+
         list.push({
           key: `${cls.id}_${subId}`,
+          classId: cls.id,
           className: `${cls.name}${cls.arm ? ` — ${cls.arm}` : ''}`,
+          subjectId: subId,
           subjectLabel: `${sub.code} | ${sub.name}`,
           teacherName: teacher?.displayName ?? 'Unassigned',
-          entered: recs.filter((r) => r.ca1 !== null && r.ca2 !== null && r.exam !== null).length,
-          expected: stuIds.size,
-          submitted: recs.filter((r) => ['Submitted', 'Resubmitted'].includes(r.status)).length,
-          verified: recs.filter((r) => r.status === 'Verified').length,
-          approved: recs.filter((r) => ['Approved', 'Report Card Generated', 'Published'].includes(r.status)).length,
-          returned: recs.filter((r) => r.status === 'Returned for correction').length,
+          entered,
+          ca1Entered,
+          ca2Entered,
+          examEntered,
+          expected,
+          submitted,
+          verified,
+          approved,
+          returned,
+          submissionStatus,
+          verificationStatus,
         });
       }
     }
     return list;
-  }, [classes, dataset]);
+  }, [
+    classes,
+    dataset,
+    sessionFilter,
+    effectiveTermId,
+    classFilter,
+    subjectFilter,
+    submissionStatusFilter,
+    verificationStatusFilter,
+  ]);
+
+  const resetFilters = () => {
+    setSessionFilter(dataset.school.activeSessionId);
+    setTermFilter(dataset.school.activeTermId);
+    setClassFilter('all');
+    setSubjectFilter('all');
+    setAssessmentTypeFilter('all');
+    setSubmissionStatusFilter('all');
+    setVerificationStatusFilter('all');
+  };
 
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-6 shadow-sm space-y-4">
-      <div>
-        <h2 className="text-xl font-bold text-[#0F2A44]">CA &amp; Exam Monitoring</h2>
-        <p className="text-xs text-slate-600 mt-0.5">
-          Live completion matrix tracking score entry, submissions, returned items, verification, and approval per class and subject.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-[#0F2A44]">CA &amp; Exam Monitoring</h2>
+          <p className="text-xs text-slate-600 mt-0.5">
+            Live completion matrix tracking score entry, submissions, returned items, verification, and approval within your authorized scope.
+          </p>
+        </div>
+        <span className="text-xs font-mono text-slate-600 bg-slate-100 px-2.5 py-1 rounded">
+          {rows.length} row{rows.length === 1 ? '' : 's'}
+        </span>
       </div>
+
+      {/* Part E Filters */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs">
+        <div>
+          <label className="block font-semibold text-slate-600 mb-1">Session</label>
+          <select
+            value={sessionFilter}
+            onChange={(e) => setSessionFilter(e.target.value)}
+            className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+          >
+            {dataset.sessions.map((s) => (
+              <option key={s.id} value={s.id}>{s.name}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="block font-semibold text-slate-600 mb-1">Term</label>
+          <select
+            value={effectiveTermId}
+            onChange={(e) => setTermFilter(e.target.value)}
+            className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+          >
+            {availableTerms.map((t) => (
+              <option key={t.id} value={t.id}>{t.name}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="block font-semibold text-slate-600 mb-1">Class</label>
+          <select
+            value={classFilter}
+            onChange={(e) => setClassFilter(e.target.value)}
+            className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+          >
+            <option value="all">All Classes</option>
+            {classes.map((c) => (
+              <option key={c.id} value={c.id}>{formatClassFullLabel(c.name, c.arm, c.departmentCode)}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="block font-semibold text-slate-600 mb-1">Subject</label>
+          <select
+            value={subjectFilter}
+            onChange={(e) => setSubjectFilter(e.target.value)}
+            className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+          >
+            <option value="all">All Subjects</option>
+            {dataset.subjects
+              .filter((s) => s.isActive !== false)
+              .map((s) => (
+                <option key={s.id} value={s.id}>{s.code} | {s.name}</option>
+              ))}
+          </select>
+        </div>
+        <div>
+          <label className="block font-semibold text-slate-600 mb-1">Assessment</label>
+          <select
+            value={assessmentTypeFilter}
+            onChange={(e) => setAssessmentTypeFilter(e.target.value as 'all' | 'ca1' | 'ca2' | 'exam')}
+            className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+          >
+            <option value="all">All Components</option>
+            <option value="ca1">CA 1</option>
+            <option value="ca2">CA 2</option>
+            <option value="exam">Exam</option>
+          </select>
+        </div>
+        <div>
+          <label className="block font-semibold text-slate-600 mb-1">Submission</label>
+          <select
+            value={submissionStatusFilter}
+            onChange={(e) => setSubmissionStatusFilter(e.target.value)}
+            className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+          >
+            <option value="all">All</option>
+            <option value="Pending">Pending</option>
+            <option value="Draft">Draft</option>
+            <option value="Submitted">Submitted</option>
+            <option value="Returned">Returned</option>
+          </select>
+        </div>
+        <div>
+          <label className="block font-semibold text-slate-600 mb-1">Verification</label>
+          <select
+            value={verificationStatusFilter}
+            onChange={(e) => setVerificationStatusFilter(e.target.value)}
+            className="w-full px-2 py-1.5 border border-slate-300 rounded bg-white"
+          >
+            <option value="all">All</option>
+            <option value="Pending">Pending</option>
+            <option value="Partially Submitted">Partially Submitted</option>
+            <option value="Under Verification">Under Verification</option>
+            <option value="Verified">Verified</option>
+            <option value="Approved">Approved</option>
+            <option value="Published">Published</option>
+          </select>
+        </div>
+      </div>
+
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={resetFilters}
+          className="text-xs font-semibold text-blue-900 hover:underline"
+        >
+          Reset Filters
+        </button>
+      </div>
+
       <div className="overflow-x-auto">
         <table className="w-full text-sm border-collapse">
           <thead className="bg-slate-50 border-y border-slate-200 text-left text-xs uppercase tracking-wide text-slate-600">
@@ -2900,35 +3261,57 @@ export function MonitoringPanel({
               <th className="py-2.5 px-3">Class</th>
               <th className="py-2.5 px-3">Subject</th>
               <th className="py-2.5 px-3">Subject Teacher</th>
-              <th className="py-2.5 px-3 text-right">Complete</th>
+              <th className="py-2.5 px-3 text-right">
+                {assessmentTypeFilter === 'ca1'
+                  ? 'CA 1'
+                  : assessmentTypeFilter === 'ca2'
+                  ? 'CA 2'
+                  : assessmentTypeFilter === 'exam'
+                  ? 'Exam'
+                  : 'Complete'}
+              </th>
               <th className="py-2.5 px-3 text-right">Submitted</th>
               <th className="py-2.5 px-3 text-right">Returned</th>
-              <th className="py-2.5 px-3 text-right">Verified</th>
-              <th className="py-2.5 px-3 text-right">Approved</th>
+              <th className="py-2.5 px-3">Submission</th>
+              <th className="py-2.5 px-3">Verification</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {rows.map((r, idx) => (
-              <tr key={r.key} className="hover:bg-slate-50/70">
-                <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
-                <td className="py-2.5 px-3 font-medium text-[#0F2A44]">{r.className}</td>
-                <td className="py-2.5 px-3 text-slate-800">{r.subjectLabel}</td>
-                <td className="py-2.5 px-3 text-slate-600">{r.teacherName}</td>
-                <td className="py-2.5 px-3 text-right font-mono">
-                  <span className={r.expected > 0 && r.entered === r.expected ? 'text-emerald-700 font-semibold' : 'text-amber-800'}>
-                    {r.entered}/{r.expected}
-                  </span>
-                </td>
-                <td className="py-2.5 px-3 text-right font-mono">{r.submitted}</td>
-                <td className="py-2.5 px-3 text-right font-mono text-red-700">{r.returned}</td>
-                <td className="py-2.5 px-3 text-right font-mono text-indigo-700">{r.verified}</td>
-                <td className="py-2.5 px-3 text-right font-mono text-emerald-700">{r.approved}</td>
-              </tr>
-            ))}
+            {rows.map((r, idx) => {
+              const metricValue =
+                assessmentTypeFilter === 'ca1'
+                  ? r.ca1Entered
+                  : assessmentTypeFilter === 'ca2'
+                  ? r.ca2Entered
+                  : assessmentTypeFilter === 'exam'
+                  ? r.examEntered
+                  : r.entered;
+              return (
+                <tr key={r.key} className="hover:bg-slate-50/70">
+                  <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
+                  <td className="py-2.5 px-3 font-medium text-[#0F2A44]">{r.className}</td>
+                  <td className="py-2.5 px-3 text-slate-800">{r.subjectLabel}</td>
+                  <td className="py-2.5 px-3 text-slate-600">{r.teacherName}</td>
+                  <td className="py-2.5 px-3 text-right font-mono">
+                    <span className={r.expected > 0 && metricValue === r.expected ? 'text-emerald-700 font-semibold' : 'text-amber-800'}>
+                      {metricValue}/{r.expected}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3 text-right font-mono">{r.submitted}</td>
+                  <td className="py-2.5 px-3 text-right font-mono text-red-700">{r.returned}</td>
+                  <td className="py-2.5 px-3">
+                    <StatusText status={r.submissionStatus} className="text-xs" />
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <StatusText status={r.verificationStatus} className="text-xs" />
+                  </td>
+                </tr>
+              );
+            })}
             {rows.length === 0 && (
               <tr>
                 <td colSpan={9} className="py-8 text-center text-slate-500">
-                  No class-subject mappings found yet.
+                  No class-subject records match the selected filters.
                 </td>
               </tr>
             )}

@@ -286,8 +286,8 @@ test('formatClassWithArm, formatClassFullLabel and formatSubjectDisplay format l
   assert.equal(formatClassWithArm('SS 2', 'sci'), 'SS 2 (SCI)');
   assert.equal(formatClassWithArm('JSS 1', ''), 'JSS 1');
   assert.equal(formatClassWithArm('JSS 1'), 'JSS 1');
-  assert.equal(formatClassFullLabel('Model Science', 'SS 2', 'sci'), 'Model Science — SS 2 [SCI]');
-  assert.equal(formatClassFullLabel('SS 2 Science', 'SS 2', 'SCI'), 'SS 2 Science [SCI]');
+  assert.equal(formatClassFullLabel('Model Science', 'SS 2', 'sci'), 'Model Science - SS 2');
+  assert.equal(formatClassFullLabel('SS 2 Science', 'SS 2', 'SCI'), 'SS 2 Science');
   assert.equal(formatSubjectDisplay('phy', 'Physics', 'sci'), 'PHY | Physics [SCI]');
   assert.equal(formatSubjectDisplay('mth', 'Mathematics'), 'MTH | Mathematics');
 });

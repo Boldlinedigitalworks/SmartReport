@@ -145,7 +145,7 @@ test('buildRoleOrderedMenu returns exact role-ordered menus and merges multi-rol
   assert.equal(examMasterMenu.find((m) => m.id === 'classes')?.label, 'My Assigned Class');
   assert.equal(examMasterMenu.some((m) => m.id === 'departments' && m.label === 'Subjects & Subject Teachers'), true);
   assert.equal(examMasterMenu.some((m) => m.id === 'verification'), true);
-  assert.equal(examMasterMenu.some((m) => m.id === 'approvals' && m.label === 'Class Result Review'), true);
+  assert.equal(examMasterMenu.some((m) => m.id === 'approvals' && m.label === 'Class Results Control'), true);
   assert.equal(examMasterMenu.some((m) => m.id === 'student_history'), true);
 
   const tripleMenu = buildRoleOrderedMenu(

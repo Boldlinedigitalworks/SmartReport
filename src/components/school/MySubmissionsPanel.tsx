@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, FileSpreadsheet } from 'lucide-react';
+import { ChevronDown, ChevronRight, FileSpreadsheet, Lock } from 'lucide-react';
 import type { SchoolDataset, SchoolMember } from '../../types/smartreport';
 import { getEffectiveTeacherAssignments } from '../../utils/academicStructure';
+import { buildSubjectTeacherDashboardRows } from '../../utils/examWorkflow';
 import {
   buildSubmissionHistoryBatches,
   type SubmissionHistoryBatch,
@@ -52,6 +53,24 @@ export function MySubmissionsPanel({
   const assignedPairs = useMemo(
     () => getEffectiveTeacherAssignments(dataset, actor),
     [dataset, actor]
+  );
+
+  const activeSessionId = sessionFilter === 'all' ? dataset.school.activeSessionId : sessionFilter;
+  const activeTermId =
+    termFilter === 'all'
+      ? dataset.terms.find((t) => t.sessionId === activeSessionId && t.isActive)?.id ||
+        dataset.school.activeTermId
+      : termFilter;
+
+  const teacherDashboard = useMemo(
+    () =>
+      buildSubjectTeacherDashboardRows({
+        dataset,
+        actor,
+        sessionId: activeSessionId,
+        termId: activeTermId,
+      }),
+    [dataset, actor, activeSessionId, activeTermId]
   );
 
   // Compute summary metrics across all of this teacher's batches (including drafts for visibility)
@@ -261,7 +280,133 @@ export function MySubmissionsPanel({
         </button>
       </div>
 
-      {/* Summary metrics */}
+      {/* Part C: 7 KPI Summary Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-3">
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-[11px] font-medium text-slate-500">Assigned Subjects</p>
+          <p className="text-2xl font-bold font-mono text-slate-950 mt-1">
+            {teacherDashboard.summary.assignedSubjects}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-[11px] font-medium text-slate-500">Pending Entry</p>
+          <p className="text-2xl font-bold font-mono text-amber-700 mt-1">
+            {teacherDashboard.summary.pendingEntry}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-[11px] font-medium text-slate-500">Drafts</p>
+          <p className="text-2xl font-bold font-mono text-slate-700 mt-1">
+            {teacherDashboard.summary.drafts}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-[11px] font-medium text-slate-500">Submitted</p>
+          <p className="text-2xl font-bold font-mono text-blue-900 mt-1">
+            {teacherDashboard.summary.submitted}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-[11px] font-medium text-slate-500">Returned</p>
+          <p className="text-2xl font-bold font-mono text-red-700 mt-1">
+            {teacherDashboard.summary.returned}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-[11px] font-medium text-slate-500">Correction Requests</p>
+          <p className="text-2xl font-bold font-mono text-orange-700 mt-1">
+            {teacherDashboard.summary.correctionRequests}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-3.5">
+          <p className="text-[11px] font-medium text-slate-500">Locked Subjects</p>
+          <p className="text-2xl font-bold font-mono text-emerald-700 mt-1">
+            {teacherDashboard.summary.lockedSubjects}
+          </p>
+        </div>
+      </div>
+
+      {/* Part C: Exact Subject Submission Status Table */}
+      <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 bg-slate-50/70">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">Subject Submission Status</h3>
+            <p className="text-xs text-slate-500">
+              Scores remain editable before Class Master submission and lock automatically once the class is submitted.
+            </p>
+          </div>
+          <span className="text-xs font-mono text-slate-500">
+            {teacherDashboard.rows.length} assigned
+          </span>
+        </div>
+        {teacherDashboard.rows.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500">
+            No active subject assignments found for the selected academic period.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs">
+              <thead className="bg-slate-100 border-b border-slate-200 text-left uppercase text-slate-600 font-semibold">
+                <tr>
+                  <th className="py-2.5 px-3 w-12">S/N</th>
+                  <th className="py-2.5 px-3">Class</th>
+                  <th className="py-2.5 px-3">Subject</th>
+                  <th className="py-2.5 px-3 text-right">Student Count</th>
+                  <th className="py-2.5 px-3">Submission Status</th>
+                  <th className="py-2.5 px-3">Last Updated</th>
+                  <th className="py-2.5 px-3 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {teacherDashboard.rows.map((row) => (
+                  <tr key={`${row.classId}__${row.subjectId}`} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-3 font-mono text-slate-500">{row.sn}</td>
+                    <td className="py-2.5 px-3 font-semibold text-slate-900">{row.className}</td>
+                    <td className="py-2.5 px-3">
+                      <span className="font-mono text-slate-500 mr-1.5">{row.subjectCode}</span>
+                      <span className="font-medium text-slate-900">{row.subjectName}</span>
+                      {row.isSupplementary && (
+                        <span className="ml-2 text-[10px] font-semibold text-amber-700">
+                          Supplementary
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                      {row.completeCount}/{row.studentCount}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="inline-flex items-center gap-1.5">
+                        {row.isLocked && (
+                          <Lock className="w-3 h-3 text-slate-500 shrink-0" aria-label="Locked" />
+                        )}
+                        <StatusText status={row.submissionStatus} className="text-[11px]" />
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-600 whitespace-nowrap">
+                      {row.lastUpdated ? formatTimestamp(row.lastUpdated) : '—'}
+                    </td>
+                    <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => onOpenInEntry(row.classId, row.subjectId)}
+                        className="text-xs font-semibold text-blue-900 hover:underline"
+                      >
+                        {row.hasActiveCorrection
+                          ? 'Edit Correction'
+                          : row.isLocked
+                          ? 'View Scores'
+                          : 'Open Entry'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* Historical batch summary */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white border border-slate-200 rounded-lg p-4">
           <p className="text-xs font-medium text-slate-500">Submitted Batches</p>

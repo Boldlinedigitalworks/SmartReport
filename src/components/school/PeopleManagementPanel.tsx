@@ -53,6 +53,7 @@ import { useUnsavedGuard } from '../../hooks/useUnsavedGuard';
 import { ActionNotice } from '../ActionNotice';
 import { MaintenanceNotice, StatusText } from '../StatusText';
 import { QrInviteModal } from '../QrInviteModal';
+import { buildAutomaticPermissionsForRoles } from '../../utils/examWorkflow';
 
 export function StudentsPanel({
   dataset,
@@ -1375,11 +1376,12 @@ export function TeachersAndInvitesPanel({
       return;
     }
     const preview = applyRolePresetToMember(member, preset);
+    const scopedPermissions = buildAutomaticPermissionsForRoles(preview.roleTemplates);
     mutateEditorDraft((prev) => ({
       ...prev,
       roleTemplates: [...preview.roleTemplates],
       roleLabel: preview.roleLabel,
-      permissions: [...preview.permissions],
+      permissions: scopedPermissions,
       isApprovedPrincipal: Boolean(preview.isApprovedPrincipal),
       isInitialRegistrant: Boolean(preview.isInitialRegistrant),
       classMasterClassIds:
@@ -2605,7 +2607,12 @@ export function TeachersAndInvitesPanel({
             )}
 
             <div className="border-t border-slate-200 pt-4">
-              <h4 className="text-sm font-semibold text-slate-900 mb-2">Individual Permissions</h4>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <h4 className="text-sm font-semibold text-slate-900">Individual Permissions</h4>
+                <span className="text-[11px] text-slate-500">
+                  Auto-selected for assigned responsibilities · Monitoring (view_teacher_activity) stays explicitly controllable
+                </span>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
                 {ALL_PERMISSIONS.map((perm) => {
                   const checked = editorDraft.permissions.includes(perm.key);

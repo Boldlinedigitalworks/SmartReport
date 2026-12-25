@@ -1,13 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Download, Lock, Printer, X } from 'lucide-react';
-import type { ReportCardSnapshot, Subject } from '../types/smartreport';
+import type { GradeBand, ReportCardSnapshot, Subject } from '../types/smartreport';
 import {
   downloadBatchReportCardsPdf,
   downloadReportCardPdf,
+  type ReportCardRenderOptions,
 } from '../utils/pdfReportCard';
 import { isSafeDataImageUrl } from '../utils/security';
-import { formatApprovalStatusDisplay, sortReportCardLines } from '../utils/academicEngine';
+import {
+  formatReportCardClassLabel,
+  resolveReportCardGradingScale,
+  sortReportCardLines,
+} from '../utils/academicEngine';
+import { formatApprovedByLine, formatReportCardStatusLabel } from '../utils/examWorkflow';
 import { formatReportCardUpper } from '../utils/formatting';
 import {
   buildReportVerificationUrl,
@@ -61,24 +67,18 @@ function VerificationQrBlock({ verificationRef }: { verificationRef: string }) {
 
   if (!qrDataUrl) return null;
   return (
-    <div className="flex items-center gap-2.5">
-      <div className="flex flex-col items-center shrink-0">
-        <img
-          src={qrDataUrl}
-          alt="Report verification QR code"
-          className="w-[62px] h-[62px] sm:w-[68px] sm:h-[68px] object-contain"
-        />
-        <p className="mt-0.5 text-[7.5px] font-extrabold uppercase tracking-[0.12em] text-[#0F2A44] text-center whitespace-nowrap">
-          SCAN TO VERIFY
-        </p>
-      </div>
-      <div className="text-[8.5px] text-slate-600 leading-tight max-w-[130px]">
-        <p className="font-semibold text-[#0F2A44]">Official Published Copy</p>
-        <p className="mt-0.5">Verify authenticity without exposing scores.</p>
-        <p className="font-mono text-[8px] text-slate-500 mt-0.5 break-all">
-          Ref: {verificationRef.slice(0, 10)}
-        </p>
-      </div>
+    <div className="flex flex-col items-center shrink-0">
+      <img
+        src={qrDataUrl}
+        alt="Report verification QR code"
+        className="w-[62px] h-[62px] sm:w-[68px] sm:h-[68px] object-contain"
+      />
+      <p className="mt-0.5 text-[7.5px] font-extrabold uppercase tracking-[0.12em] text-[#0F2A44] text-center whitespace-nowrap">
+        SCAN TO VERIFY
+      </p>
+      <p className="font-mono text-[8px] text-slate-600 leading-tight text-center break-all">
+        Ref: {verificationRef.slice(0, 10)}
+      </p>
     </div>
   );
 }
@@ -86,13 +86,27 @@ function VerificationQrBlock({ verificationRef }: { verificationRef: string }) {
 function SingleCardArticle({
   card,
   subjectsCatalog,
+  renderOptions,
 }: {
   card: ReportCardSnapshot;
   subjectsCatalog?: Subject[];
+  renderOptions?: ReportCardRenderOptions;
 }) {
   const principalDisplay =
-    card.signaturePrincipalName || card.approvedByName || 'School Principal';
+    card.signaturePrincipalName?.trim() || 'School Principal';
+  const cmFallback = renderOptions?.classMasterFallbackMap?.[card.classId];
+  const classMasterDisplay =
+    card.classMasterName?.trim() || cmFallback?.name?.trim() || 'Class Master';
+  const classMasterSigUrl =
+    card.classMasterSignatureDataUrl || cmFallback?.signatureDataUrl;
+  const approvedByLine = formatApprovedByLine(card);
+  const statusDisplayLabel = formatReportCardStatusLabel(card.status);
   const orderedSubjects = sortReportCardLines(card.subjects, subjectsCatalog);
+  const gradingScale = resolveReportCardGradingScale(
+    card.gradingConfigSnapshot,
+    orderedSubjects,
+    renderOptions?.gradingBandsFallback
+  );
   const schoolInitials = card.schoolName
     .split(/\s+/)
     .filter(Boolean)
@@ -177,7 +191,7 @@ function SingleCardArticle({
                       Class
                     </span>
                     <span className="font-bold text-slate-950 break-words">
-                      {formatReportCardUpper(card.className)}
+                      {formatReportCardUpper(formatReportCardClassLabel(card.className))}
                     </span>
                   </td>
                 </tr>
@@ -203,7 +217,7 @@ function SingleCardArticle({
                       Approval Status
                     </span>
                     <span className="font-bold text-emerald-800 break-words">
-                      {formatReportCardUpper(formatApprovalStatusDisplay(card.status))}
+                      {formatReportCardUpper(statusDisplayLabel)}
                     </span>
                   </td>
                 </tr>
@@ -312,15 +326,15 @@ function SingleCardArticle({
             </table>
           </section>
 
-          {/* Dynamic Grading Scale Key — centered heading + evenly justified bands */}
-          {card.gradingConfigSnapshot && card.gradingConfigSnapshot.length > 0 && (
+          {/* Dynamic Grading Scale Key — matches exact grades & remarks on the report card */}
+          {gradingScale.length > 0 && (
             <section className="border border-slate-400 px-2.5 py-1.5 bg-white">
               <p className="text-[9px] font-bold uppercase tracking-[0.14em] text-[#0F2A44] text-center mb-1">
                 GRADING SCALE KEY
               </p>
               <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[9.5px] text-slate-800 leading-snug text-center">
-                {card.gradingConfigSnapshot.map((b) => (
-                  <span key={b.label} className="whitespace-nowrap px-0.5">
+                {gradingScale.map((b) => (
+                  <span key={`${b.label}-${b.minScore}-${b.maxScore}`} className="whitespace-nowrap px-0.5">
                     <strong className="font-mono text-[#0F2A44]">
                       {formatReportCardUpper(b.label)}
                     </strong>
@@ -328,7 +342,7 @@ function SingleCardArticle({
                     <span className="font-mono">
                       {b.minScore}–{b.maxScore}%
                     </span>{' '}
-                    ({formatReportCardUpper(b.description)})
+                    ({formatReportCardUpper(b.remark)})
                   </span>
                 ))}
               </div>
@@ -368,35 +382,69 @@ function SingleCardArticle({
           </section>
         </div>
 
-        {/* Footer: QR Verification (Bottom-Left) & Principal Signature (Bottom-Right) */}
-        <footer className="pt-4 flex items-end justify-between gap-4">
-          <div className="min-w-0">
-            {showQr && card.verificationRef ? (
-              <VerificationQrBlock verificationRef={card.verificationRef} />
-            ) : (
-              <p className="text-[9px] text-slate-400 italic">
-                Verification QR appears once published.
-              </p>
-            )}
-          </div>
+        {/* Signatures + Centered QR + Single-Line Footer */}
+        <footer className="pt-3 space-y-2.5">
+          <div className="grid grid-cols-3 items-end gap-3">
+            {/* Left: Class Master's Sign */}
+            <div className="text-center w-full max-w-[200px] justify-self-start">
+              <div className="h-14 flex items-end justify-center mb-1">
+                {isSafeDataImageUrl(classMasterSigUrl) ? (
+                  <img
+                    src={classMasterSigUrl}
+                    alt="Class Master official signature"
+                    referrerPolicy="no-referrer"
+                    className="max-h-14 max-w-full w-auto h-auto object-contain"
+                  />
+                ) : (
+                  <span className="text-[10px] text-slate-400 italic">Signature space</span>
+                )}
+              </div>
+              <div className="border-t-2 border-[#0F2A44] pt-1">
+                <p className="text-xs font-bold text-[#0F2A44]">Class Master&apos;s Sign</p>
+                <p className="text-[10px] text-slate-600 truncate">{classMasterDisplay}</p>
+              </div>
+            </div>
 
-          <div className="text-center w-60 max-w-full shrink-0">
-            <div className="h-14 flex items-end justify-center mb-1">
-              {isSafeDataImageUrl(card.signatureDataUrl) ? (
-                <img
-                  src={card.signatureDataUrl}
-                  alt="Principal official signature"
-                  referrerPolicy="no-referrer"
-                  className="max-h-14 max-w-full w-auto h-auto object-contain"
-                />
+            {/* Center: Verification QR */}
+            <div className="flex flex-col items-center justify-end justify-self-center">
+              {showQr && card.verificationRef ? (
+                <VerificationQrBlock verificationRef={card.verificationRef} />
               ) : (
-                <span className="text-[10px] text-slate-400 italic">Official signature space</span>
+                <p className="text-[9px] text-slate-400 italic text-center">
+                  QR appears once published
+                </p>
               )}
             </div>
-            <div className="border-t-2 border-[#0F2A44] pt-1">
-              <p className="text-xs font-bold text-[#0F2A44]">Principal&apos;s Sign</p>
-              <p className="text-[10px] text-slate-600">{principalDisplay}</p>
+
+            {/* Right: Principal's Sign */}
+            <div className="text-center w-full max-w-[200px] justify-self-end">
+              <div className="h-14 flex items-end justify-center mb-1">
+                {isSafeDataImageUrl(card.signatureDataUrl) ? (
+                  <img
+                    src={card.signatureDataUrl}
+                    alt="Principal official signature"
+                    referrerPolicy="no-referrer"
+                    className="max-h-14 max-w-full w-auto h-auto object-contain"
+                  />
+                ) : (
+                  <span className="text-[10px] text-slate-400 italic">Official signature space</span>
+                )}
+              </div>
+              <div className="border-t-2 border-[#0F2A44] pt-1">
+                <p className="text-xs font-bold text-[#0F2A44]">Principal&apos;s Sign</p>
+                <p className="text-[10px] text-slate-600 truncate">{principalDisplay}</p>
+              </div>
             </div>
+          </div>
+
+          {/* Footer Bar: Single-line Exam Officer Approval + SmartReport Attribution */}
+          <div className="border-t border-slate-300 pt-1.5 flex flex-wrap items-center justify-between gap-2 text-[9px] text-slate-700">
+            <p className="font-bold text-[#0F2A44] tracking-wide whitespace-nowrap">
+              {approvedByLine}
+            </p>
+            <p className="text-slate-500 font-medium whitespace-nowrap">
+              Generated By: <span className="font-semibold text-slate-700">SmartReport</span>
+            </p>
           </div>
         </footer>
       </div>
@@ -409,12 +457,20 @@ export function ReportCardSheet({
   subjectsCatalog,
   canPrintDownload,
   onClose,
+  classMasterFallbackMap,
+  gradingBandsFallback,
 }: {
   card: ReportCardSnapshot;
   subjectsCatalog?: Subject[];
   canPrintDownload: boolean;
   onClose?: () => void;
+  classMasterFallbackMap?: ReportCardRenderOptions['classMasterFallbackMap'];
+  gradingBandsFallback?: GradeBand[];
 }) {
+  const renderOptions: ReportCardRenderOptions = {
+    classMasterFallbackMap,
+    gradingBandsFallback,
+  };
   return (
     <div className="print-container">
       <div className="no-print flex flex-wrap items-center justify-between gap-3 mb-4">
@@ -436,7 +492,7 @@ export function ReportCardSheet({
               </button>
               <button
                 type="button"
-                onClick={() => void downloadReportCardPdf(card, subjectsCatalog)}
+                onClick={() => void downloadReportCardPdf(card, subjectsCatalog, renderOptions)}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="w-4 h-4" aria-hidden="true" />
@@ -462,7 +518,7 @@ export function ReportCardSheet({
         </div>
       </div>
 
-      <SingleCardArticle card={card} subjectsCatalog={subjectsCatalog} />
+      <SingleCardArticle card={card} subjectsCatalog={subjectsCatalog} renderOptions={renderOptions} />
     </div>
   );
 }
@@ -472,12 +528,20 @@ export function BatchReportCardsView({
   subjectsCatalog,
   batchLabel,
   onClose,
+  classMasterFallbackMap,
+  gradingBandsFallback,
 }: {
   cards: ReportCardSnapshot[];
   subjectsCatalog?: Subject[];
   batchLabel: string;
   onClose: () => void;
+  classMasterFallbackMap?: ReportCardRenderOptions['classMasterFallbackMap'];
+  gradingBandsFallback?: GradeBand[];
 }) {
+  const renderOptions: ReportCardRenderOptions = {
+    classMasterFallbackMap,
+    gradingBandsFallback,
+  };
   return (
     <div className="print-container">
       <div className="no-print flex flex-wrap items-center justify-between gap-3 mb-4 bg-white border border-slate-200 rounded-md p-3">
@@ -495,7 +559,9 @@ export function BatchReportCardsView({
           </button>
           <button
             type="button"
-            onClick={() => void downloadBatchReportCardsPdf(cards, batchLabel, subjectsCatalog)}
+            onClick={() =>
+              void downloadBatchReportCardsPdf(cards, batchLabel, subjectsCatalog, renderOptions)
+            }
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 whitespace-nowrap"
           >
             <Download className="w-4 h-4" aria-hidden="true" />
@@ -515,7 +581,7 @@ export function BatchReportCardsView({
       <div className="space-y-6">
         {cards.map((card, i) => (
           <div key={card.id} className={i > 0 ? 'break-before-page' : ''}>
-            <SingleCardArticle card={card} subjectsCatalog={subjectsCatalog} />
+            <SingleCardArticle card={card} subjectsCatalog={subjectsCatalog} renderOptions={renderOptions} />
           </div>
         ))}
       </div>

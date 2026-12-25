@@ -49,6 +49,73 @@ export type AssessmentStatus =
   | 'Report Card Generated'
   | 'Published';
 
+export type SubjectWorkflowStatus =
+  | 'Draft'
+  | 'Submitted to Class Master'
+  | 'Returned to Teacher'
+  | 'Ready for Class Submission'
+  | 'Submitted to Exam Officer'
+  | 'Outstanding Subject'
+  | 'Correction Requested'
+  | 'Supplementary Submission'
+  | 'Under Verification'
+  | 'Verified'
+  | 'Approved'
+  | 'Published';
+
+export type ClassWorkflowStatus =
+  | 'Draft'
+  | 'Awaiting Submission'
+  | 'Partially Submitted'
+  | 'Submitted to Exam Officer'
+  | 'Ready for Verification'
+  | 'Under Verification'
+  | 'Correction Requested'
+  | 'Supplementary Submissions'
+  | 'Verified'
+  | 'Approved'
+  | 'Ready for Publication'
+  | 'Published';
+
+export interface SupplementarySubmissionEntry {
+  subjectId: string;
+  subjectCode?: string;
+  subjectName?: string;
+  submittedByUid: string;
+  submittedByName: string;
+  submittedAt: string;
+  classMasterUid?: string;
+  classMasterName?: string;
+  forwardedAt?: string;
+}
+
+export interface ClassWorkflowRecord {
+  id: string;
+  schoolId: string;
+  sessionId: string;
+  termId: string;
+  classId: string;
+  status: ClassWorkflowStatus;
+  isPartial: boolean;
+  submittedByUid?: string;
+  submittedByName?: string;
+  submittedAt?: string;
+  submissionNote?: string;
+  submittedSubjectIds: string[];
+  outstandingSubjectIds: string[];
+  supplementarySubmissions?: SupplementarySubmissionEntry[];
+  verifiedByUid?: string;
+  verifiedByName?: string;
+  verifiedAt?: string;
+  approvedByUid?: string;
+  approvedByName?: string;
+  approvedAt?: string;
+  publishedByUid?: string;
+  publishedByName?: string;
+  publishedAt?: string;
+  updatedAt: string;
+}
+
 export type MaintenanceModuleKey =
   | 'school_login'
   | 'school_registration'
@@ -491,6 +558,11 @@ export interface AssessmentRecord {
   updatedBy: string;
   updatedAt: string;
   submittedAt?: string;
+  lockedByClassSubmissionAt?: string;
+  isSupplementary?: boolean;
+  supplementarySubmittedAt?: string;
+  activeCorrectionId?: string;
+  activeCorrectionField?: 'ca1' | 'ca2' | 'exam';
   isTestData?: boolean;
   testBatchId?: string;
   testSessionId?: string;
@@ -501,6 +573,8 @@ export interface SignatureVersion {
   schoolId: string;
   version: number;
   principalName: string;
+  role?: 'principal' | 'class_master';
+  ownerUid?: string;
   storageType: 'inline_data_url' | 'cloudflare_r2';
   dataUrl?: string;
   r2ObjectKey?: string;
@@ -563,6 +637,9 @@ export interface ReportCardSnapshot {
   signatureVersionId?: string;
   signatureDataUrl?: string;
   signaturePrincipalName?: string;
+  classMasterSignatureVersionId?: string;
+  classMasterSignatureDataUrl?: string;
+  classMasterName?: string;
   status: AssessmentStatus;
   verifiedByName?: string;
   verifiedAt?: string;
@@ -609,6 +686,9 @@ export interface ReportVerificationRecord {
 
 export type CorrectionStatus =
   | 'Correction Requested'
+  | 'Returned to Teacher'
+  | 'Resubmitted to Class Master'
+  | 'Forwarded to Exam Officer'
   | 'Under Review'
   | 'Correction Approved'
   | 'Correction Rejected'
@@ -657,6 +737,14 @@ export interface ResultCorrectionRequest {
   authorizedByName?: string;
   authorizedAt?: string;
   decisionNote?: string;
+  isExamOfficerInitiated?: boolean;
+  assignedClassMasterUid?: string;
+  assignedClassMasterName?: string;
+  responsibleTeacherUid?: string;
+  responsibleTeacherName?: string;
+  forwardedByClassMasterAt?: string;
+  classMasterNote?: string;
+  reopenedComponent?: 'ca1' | 'ca2' | 'exam';
   isTestData?: boolean;
   testBatchId?: string;
   testSessionId?: string;
@@ -922,6 +1010,7 @@ export interface SchoolDataset {
   auditLogs: AuditLogEntry[];
   attendanceRegisters?: AttendanceRegister[];
   attendanceRecords?: AttendanceRecord[];
+  classWorkflows?: ClassWorkflowRecord[];
 }
 
 export interface ClassResultSummaryRow {

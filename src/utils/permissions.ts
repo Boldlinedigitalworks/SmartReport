@@ -275,6 +275,7 @@ export function buildRoleOrderedMenu(
   const canManageAttendance = hasClassMasterAttendanceAccess(permissions);
   const hasSubjectTeacher =
     templates.has('subject_teacher') || hasPermission(permissions, 'enter_ca') || hasPermission(permissions, 'enter_exam');
+  const canViewMonitoring = hasPermission(permissions, 'view_teacher_activity');
 
   const items: RoleMenuItem[] = [];
   const added = new Set<SchoolNavSectionId>();
@@ -330,9 +331,9 @@ export function buildRoleOrderedMenu(
     push('timetable', 'School Timetables');
     push('exam_schedule', 'Examination Schedule');
     push('monitoring', 'CA & Exam Monitoring');
-    push('verification', 'Result Verification');
+    push('verification', 'Examination Control');
     if (hasClassMaster) {
-      push('approvals', 'Class Result Review');
+      push('approvals', 'Class Results Control');
     }
     if (hasSubjectTeacher) {
       push('assessments', 'CA & Exam Entry');
@@ -358,8 +359,10 @@ export function buildRoleOrderedMenu(
     }
     push('departments', 'Subjects & Subject Teachers');
     push('timetable', hasSubjectTeacher ? 'Class & My Timetable' : 'Class Timetable');
-    push('monitoring', 'CA & Exam Monitoring');
-    push('approvals', 'Class Result Review');
+    if (canViewMonitoring) {
+      push('monitoring', 'CA & Exam Monitoring');
+    }
+    push('approvals', 'Class Results Control');
     if (hasSubjectTeacher) {
       push('assessments', 'CA & Exam Entry');
       push('my_submissions', 'My Result Submissions');
@@ -376,6 +379,9 @@ export function buildRoleOrderedMenu(
   push('classes', 'My Subjects & Classes');
   push('students', 'Students');
   push('timetable', 'My Timetable');
+  if (canViewMonitoring) {
+    push('monitoring', 'CA & Exam Monitoring');
+  }
   push('assessments', 'CA & Exam Entry');
   push('my_submissions', 'My Result Submissions');
   push('corrections', 'Corrections');
