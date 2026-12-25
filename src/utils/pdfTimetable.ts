@@ -9,7 +9,11 @@ import type {
   TimetableRecord,
 } from '../types/smartreport';
 import { formatClassFullLabel } from './academicEngine';
-import { splitStandardAndFridaySchedules } from './timetableEngine';
+import {
+  formatPeriodSpanLabel,
+  getEntryDurationPeriods,
+  splitStandardAndFridaySchedules,
+} from './timetableEngine';
 
 function detectImageFormat(dataUrl: string): 'PNG' | 'JPEG' | 'WEBP' {
   if (dataUrl.includes('image/jpeg') || dataUrl.includes('image/jpg')) return 'JPEG';
@@ -234,50 +238,77 @@ function drawScheduleBlock(params: {
     });
 
     let cx = margin + dayColW;
+    let skipNextIdx = -1;
     slots.forEach((slot, idx) => {
       const w = slotWidths[idx];
-      if (!slot.isBreak) {
-        pdf.rect(cx, y, w, bodyRowH);
-        const dayHasSlot = dayObj.slots.some(
-          (ds) => !ds.isBreak && ds.periodNumber === slot.periodNumber
-        );
-        if (dayHasSlot) {
-          const entry = entries.find(
-            (e) => e.day === dayObj.day && e.periodNumber === slot.periodNumber
-          );
-          if (entry) {
-            const { line1, line2 } = cellText(entry);
-            const innerW = w - 2.6;
-            const preferredL1 = w >= 28 ? 13 : w >= 22 ? 11.5 : 10;
-            const l1Font = fitFontSize(pdf, line1, innerW, preferredL1, 8.5, 'bold');
-            pdf.setFont('helvetica', 'bold');
-            pdf.setFontSize(l1Font);
-            const wrapped1 = pdf.splitTextToSize(line1, innerW).slice(0, 2);
+      if (slot.isBreak) {
+        cx += w;
+        return;
+      }
+      if (idx === skipNextIdx) {
+        skipNextIdx = -1;
+        cx += w;
+        return;
+      }
 
-            if (line2) {
-              const preferredL2 = w >= 28 ? 9.5 : 8.5;
-              const l2Font = fitFontSize(pdf, line2, innerW, preferredL2, 7.2, 'normal');
-              const l1LineH = l1Font * 0.4;
-              const l2LineH = l2Font * 0.4;
-              const totalTextH = wrapped1.length * l1LineH + 2.2 + l2LineH;
-              const firstY = y + (bodyRowH - totalTextH) / 2 + l1LineH * 0.85;
-              pdf.text(wrapped1, cx + w / 2, firstY, { align: 'center' });
+      const dayHasSlot = dayObj.slots.some(
+        (ds) => !ds.isBreak && ds.periodNumber === slot.periodNumber
+      );
+      if (!dayHasSlot) {
+        pdf.setFillColor(242, 242, 242);
+        pdf.rect(cx, y, w, bodyRowH, 'FD');
+        cx += w;
+        return;
+      }
 
-              pdf.setFont('helvetica', 'normal');
-              pdf.setFontSize(l2Font);
-              const wrapped2 = pdf.splitTextToSize(line2, innerW).slice(0, 2);
-              pdf.text(wrapped2, cx + w / 2, firstY + wrapped1.length * l1LineH + 1.2, {
-                align: 'center',
-              });
-            } else {
-              const l1LineH = l1Font * 0.4;
-              const firstY = y + (bodyRowH - wrapped1.length * l1LineH) / 2 + l1LineH * 0.85;
-              pdf.text(wrapped1, cx + w / 2, firstY, { align: 'center' });
-            }
-          }
+      const entry = entries.find(
+        (e) => e.day === dayObj.day && e.periodNumber === slot.periodNumber
+      );
+      const nextSlot = slots[idx + 1];
+      const canMergeDouble =
+        Boolean(entry) &&
+        Boolean(nextSlot) &&
+        !nextSlot.isBreak &&
+        nextSlot.periodNumber === slot.periodNumber + 1 &&
+        getEntryDurationPeriods(entry!) === 2 &&
+        dayObj.slots.some((ds) => !ds.isBreak && ds.periodNumber === nextSlot.periodNumber);
+
+      const cellW = canMergeDouble ? w + slotWidths[idx + 1] : w;
+      if (canMergeDouble) {
+        skipNextIdx = idx + 1;
+      }
+
+      pdf.rect(cx, y, cellW, bodyRowH);
+      if (entry) {
+        const rawText = cellText(entry);
+        const line1 = canMergeDouble ? `${formatPeriodSpanLabel(entry)} | ${rawText.line1}` : rawText.line1;
+        const line2 = rawText.line2;
+        const innerW = cellW - 2.6;
+        const preferredL1 = cellW >= 36 ? 13 : cellW >= 28 ? 12.5 : cellW >= 22 ? 11.5 : 10;
+        const l1Font = fitFontSize(pdf, line1, innerW, preferredL1, 8.5, 'bold');
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(l1Font);
+        const wrapped1 = pdf.splitTextToSize(line1, innerW).slice(0, 2);
+
+        if (line2) {
+          const preferredL2 = cellW >= 28 ? 9.5 : 8.5;
+          const l2Font = fitFontSize(pdf, line2, innerW, preferredL2, 7.2, 'normal');
+          const l1LineH = l1Font * 0.4;
+          const l2LineH = l2Font * 0.4;
+          const totalTextH = wrapped1.length * l1LineH + 2.2 + l2LineH;
+          const firstY = y + (bodyRowH - totalTextH) / 2 + l1LineH * 0.85;
+          pdf.text(wrapped1, cx + cellW / 2, firstY, { align: 'center' });
+
+          pdf.setFont('helvetica', 'normal');
+          pdf.setFontSize(l2Font);
+          const wrapped2 = pdf.splitTextToSize(line2, innerW).slice(0, 2);
+          pdf.text(wrapped2, cx + cellW / 2, firstY + wrapped1.length * l1LineH + 1.2, {
+            align: 'center',
+          });
         } else {
-          pdf.setFillColor(242, 242, 242);
-          pdf.rect(cx, y, w, bodyRowH, 'FD');
+          const l1LineH = l1Font * 0.4;
+          const firstY = y + (bodyRowH - wrapped1.length * l1LineH) / 2 + l1LineH * 0.85;
+          pdf.text(wrapped1, cx + cellW / 2, firstY, { align: 'center' });
         }
       }
       cx += w;
@@ -464,7 +495,10 @@ export function downloadPersonalTimetablePdf(params: {
     { label: 'Teacher', value: teacher.displayName },
     { label: 'Staff ID', value: teacher.staffId },
     { label: 'Subjects', value: uniqueSubjects || '—' },
-    { label: 'Periods / Week', value: String(teacherEntries.length) },
+    {
+      label: 'Periods / Week',
+      value: String(teacherEntries.reduce((sum, e) => sum + getEntryDurationPeriods(e), 0)),
+    },
     { label: 'Session', value: sessionName },
     { label: 'Term', value: termName },
   ];

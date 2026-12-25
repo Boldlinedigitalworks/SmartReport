@@ -490,16 +490,31 @@ function SmartReportApp() {
   const canViewDraftTimetables = readScopes.canViewAllTimetables;
   const canViewInvitations = readScopes.canViewInvitations;
   const canViewUnpublishedReportCards = readScopes.canViewUnpublishedReportCards;
+  const canViewAllCorrections = readScopes.canViewAllCorrections;
+  const classMasterIdsKey = Array.from(
+    new Set([
+      ...(currentActorMember?.classMasterClassIds ?? []),
+      ...(activeDataset?.classes ?? [])
+        .filter((c) => Boolean(authUid && c.classMasterUid === authUid))
+        .map((c) => c.id),
+    ])
+  )
+    .sort()
+    .join(',');
   useEffect(() => {
     if (viewMode !== 'school' || !activeEnv || !activeSchoolId || !authUid) {
       return;
     }
     const ownerViewing = isVerifiedOwnerEmail;
+    const classMasterClassIds = classMasterIdsKey ? classMasterIdsKey.split(',') : [];
 
     const unsub = subscribeToSchoolDataset(activeEnv, activeSchoolId, {
       canViewDraftTimetables,
       canViewInvitations,
       canViewUnpublishedReportCards,
+      canViewAllCorrections,
+      actorUid: authUid,
+      classMasterClassIds,
       onPatch: (patch, meta) => {
         setActiveDataset((prev) => {
           if (!prev || prev.school.id !== activeSchoolId) return prev;
@@ -598,6 +613,8 @@ function SmartReportApp() {
     canViewDraftTimetables,
     canViewInvitations,
     canViewUnpublishedReportCards,
+    canViewAllCorrections,
+    classMasterIdsKey,
   ]);
 
   // --- Auth handlers (Central Role-Based Login) ---
@@ -619,11 +636,15 @@ function SmartReportApp() {
     password: string
   ) => {
     setAuthError('');
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setAuthError('Your device appears to be offline. Please check your internet connection and try again.');
+      return;
+    }
     setAuthLoading(true);
     try {
       let authEmail = rawIdentifier.trim();
       if (!authEmail.includes('@')) {
-        // Resolve Staff ID -> auth email via hashed get-only index
+        // Resolve Staff ID -> auth email via hashed get-only index (retries transient disconnects automatically)
         const idx = await lookupStaffAuthEmailByStaffId(authEmail);
         if (!idx?.authEmail) {
           setAuthError(
@@ -633,7 +654,20 @@ function SmartReportApp() {
         }
         authEmail = idx.authEmail;
       }
-      await signInWithEmailAndPassword(auth, authEmail, password);
+      try {
+        await signInWithEmailAndPassword(auth, authEmail, password);
+      } catch (signInErr) {
+        const errCode =
+          typeof signInErr === 'object' && signInErr !== null && 'code' in signInErr
+            ? String((signInErr as { code?: unknown }).code ?? '')
+            : '';
+        if (errCode === 'auth/network-request-failed') {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          await signInWithEmailAndPassword(auth, authEmail, password);
+        } else {
+          throw signInErr;
+        }
+      }
     } catch (err) {
       logSafeDiagnostic('identifier_sign_in', err);
       setAuthError(toUserFriendlyMessage(err, 'sign_in'));

@@ -500,15 +500,55 @@ export function SchoolWorkspace({
     if (records.length === 0) {
       return { ok: false, error: 'No assessment records to save.' };
     }
+    // Enforce hard lock against ordinary editing of Issued / Approved records
+    const lockedAttempt = records.find((r) => {
+      const existing = dataset.assessments.find((a) => a.id === r.id);
+      if (
+        existing &&
+        (existing.status === 'Published' ||
+          existing.status === 'Approved' ||
+          existing.status === 'Report Card Generated')
+      ) {
+        return true;
+      }
+      const hasIssuedCard = dataset.reportCards.some(
+        (rc) =>
+          rc.studentId === r.studentId &&
+          rc.sessionId === r.sessionId &&
+          rc.termId === r.termId &&
+          rc.classId === r.classId &&
+          rc.status === 'Published' &&
+          rc.isLatest !== false
+      );
+      return hasIssuedCard;
+    });
+    if (lockedAttempt) {
+      return {
+        ok: false,
+        error: 'Results for this student/class are already Issued and locked. Submit changes through Corrections.',
+      };
+    }
+    const targetCw = findClassWorkflow(
+      dataset.classWorkflows,
+      records[0]?.sessionId ?? '',
+      records[0]?.termId ?? '',
+      records[0]?.classId ?? ''
+    );
+    const isPreVerificationUpdate = Boolean(
+      targetCw?.submittedAt &&
+        ['Submitted to Exam Officer', 'Partially Submitted', 'Supplementary Submissions', 'Ready for Verification'].includes(
+          targetCw.status
+        )
+    );
     let nextAssessments = [...dataset.assessments];
     for (const r of records) {
       nextAssessments = upsertById(nextAssessments, r);
     }
     const aud = makeAudit(
-      actionLabel,
+      isPreVerificationUpdate ? `${actionLabel} (Pre-Verification Edit)` : actionLabel,
       'assessments',
       records[0]?.subjectId ?? 'batch',
-      `${records.length} student records`
+      `${records.length} student records${isPreVerificationUpdate ? ' — edited while class awaiting Exam Officer verification' : ''}`
     );
     const isSubmitted = records.some((r) => r.status === 'Submitted' || r.status === 'Resubmitted');
     const ops: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [
@@ -1365,6 +1405,21 @@ export function SchoolWorkspace({
         (r.overallStatus === 'Verified' || r.overallStatus === 'Approved')
     );
 
+    const hasIssuedCards = dataset.reportCards.some(
+      (rc) =>
+        rc.classId === classId &&
+        rc.sessionId === dataset.school.activeSessionId &&
+        rc.termId === dataset.school.activeTermId &&
+        rc.status === 'Published' &&
+        rc.isLatest !== false
+    );
+    if (hasIssuedCards) {
+      return {
+        ok: false,
+        error: 'Report cards for this class have already been Issued. Duplicate generation is blocked — use Corrections to update an issued card in place.',
+      };
+    }
+
     if (summaries.length === 0) {
       return {
         ok: false,
@@ -1575,7 +1630,7 @@ export function SchoolWorkspace({
       }
       return a;
     });
-    const aud = makeAudit('Published Report Cards', 'class', classId, `${updatedCards.length} report cards published`);
+    const aud = makeAudit('Issued Report Cards', 'class', classId, `${updatedCards.length} report cards issued`);
     const classLabel = cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : 'class';
     const principalUids = resolveNotificationRecipientsByRoles({
       members: dataset.members,
@@ -1597,8 +1652,8 @@ export function SchoolWorkspace({
     if (classStakeholderUids.length > 0) {
       newNotifications.push(
         makeNotification(
-          'Official Report Cards Published',
-          `${updatedCards.length} report card(s) for ${classLabel} have been published by ${currentMember.displayName}.`,
+          'Official Report Cards Issued',
+          `${updatedCards.length} report card(s) for ${classLabel} have been issued by ${currentMember.displayName}.`,
           'report_card',
           ['principal', 'class_master', 'subject_teacher'],
           'report_cards',
@@ -1674,7 +1729,7 @@ export function SchoolWorkspace({
       return {
         ok: true,
         count: updatedCards.length,
-        error: `Published ${updatedCards.length} report card(s), but ${qrErrors} public QR verification record(s) could not be saved. Republish or check connection.`,
+        error: `Issued ${updatedCards.length} report card(s), but ${qrErrors} public QR verification record(s) could not be saved. Check connection and try again.`,
       };
     }
     return { ok: true, count: updatedCards.length };
@@ -1941,10 +1996,10 @@ export function SchoolWorkspace({
           : workingWorkflows;
 
         const aud = makeAudit(
-          'Published Report Cards',
+          'Issued Report Cards',
           'class',
           cid,
-          `${publishedCards.length} report cards published (bulk publication)`
+          `${publishedCards.length} report cards issued (bulk issuance)`
         );
         const principalUids = resolveNotificationRecipientsByRoles({
           members: dataset.members,
@@ -1966,8 +2021,8 @@ export function SchoolWorkspace({
         if (classStakeholderUids.length > 0) {
           newNotifications.push(
             makeNotification(
-              'Official Report Cards Published',
-              `${publishedCards.length} report card(s) for ${cName} have been published by ${currentMember.displayName}.`,
+              'Official Report Cards Issued',
+              `${publishedCards.length} report card(s) for ${cName} have been issued by ${currentMember.displayName}.`,
               'report_card',
               ['principal', 'class_master', 'subject_teacher'],
               'report_cards',
@@ -2065,7 +2120,7 @@ export function SchoolWorkspace({
           count: publishedCards.length,
           ...(qrErrors > 0
             ? {
-                error: `Published ${publishedCards.length} report card(s), but ${qrErrors} public QR verification record(s) could not be saved.`,
+                error: `Issued ${publishedCards.length} report card(s), but ${qrErrors} public QR verification record(s) could not be saved.`,
               }
             : {}),
         });
@@ -2222,8 +2277,8 @@ export function SchoolWorkspace({
         return a;
       });
 
-      // If this student already had a Published report card, version & supersede it cleanly.
-      const prevPublished = dataset.reportCards
+      // Regenerate existing ISSUED report card IN PLACE (same permanent ID & verificationRef, NO duplicate card!)
+      const existingIssued = dataset.reportCards
         .filter(
           (rc) =>
             rc.studentId === req.studentId &&
@@ -2234,8 +2289,8 @@ export function SchoolWorkspace({
         )
         .sort((a, b) => b.revisionNumber - a.revisionNumber)[0];
 
-      const cls = dataset.classes.find((c) => c.id === (prevPublished?.classId ?? req.classId));
-      if (prevPublished && cls) {
+      const cls = dataset.classes.find((c) => c.id === (existingIssued?.classId ?? req.classId));
+      if (existingIssued && cls) {
         const summaries = buildClassResultSummaries({
           schoolClass: cls,
           students: dataset.students,
@@ -2248,20 +2303,40 @@ export function SchoolWorkspace({
         });
         const studentRow = summaries.find((r) => r.studentId === req.studentId);
         if (studentRow) {
-          const newId = makeUniqueId('rc');
-          const newVerRef = generateVerificationRef();
-          previousSnapshotId = prevPublished.id;
-          republishedSnapshotId = newId;
+          const permanentVerRef = existingIssued.verificationRef || generateVerificationRef();
+          const nextRevisionNumber = (existingIssued.revisionNumber || 1) + 1;
+          previousSnapshotId = existingIssued.id;
+          republishedSnapshotId = existingIssued.id;
 
-          const supersededPrev: ReportCardSnapshot = {
-            ...prevPublished,
-            isLatest: false,
-            supersededById: newId,
-            supersededAt: now,
-          };
-          const newSnap: ReportCardSnapshot = {
-            ...prevPublished,
-            id: newId,
+          const cmInfo = resolveClassMasterSignatureForClass(dataset, cls.id);
+          const nextHistory = [
+            ...(existingIssued.revisionHistory ?? []).slice(-24),
+            {
+              revisionNumber: nextRevisionNumber,
+              correctionId: req.id,
+              subjectName: req.subjectName,
+              field: req.field,
+              previousValue: req.originalValue,
+              newValue: req.proposedValue,
+              reason: req.reason,
+              requestedByUid: req.requestedByUid,
+              requestedByName: req.requestedByName,
+              approvedByUid: currentMember.uid,
+              approvedByName: currentMember.displayName,
+              appliedByUid: currentMember.uid,
+              appliedByName: currentMember.displayName,
+              appliedAt: now,
+            },
+          ];
+
+          const updatedSnap: ReportCardSnapshot = {
+            ...existingIssued,
+            // Preserve permanent identity & QR reference — never create a duplicate card!
+            id: existingIssued.id,
+            verificationRef: permanentVerRef,
+            createdAt: existingIssued.createdAt,
+            publishedAt: existingIssued.publishedAt ?? now,
+            // Refresh academic content from approved corrected assessment
             subjects: studentRow.lines,
             aggregate: studentRow.aggregate,
             average: studentRow.average,
@@ -2270,53 +2345,32 @@ export function SchoolWorkspace({
             totalStudentsInClass: summaries.length,
             teacherRemark: studentRow.teacherRemark,
             principalRemark: studentRow.principalRemark,
-            signatureVersionId: activeSig?.id ?? prevPublished.signatureVersionId,
-            signatureDataUrl: activeSig?.dataUrl ?? prevPublished.signatureDataUrl,
+            signatureVersionId: activeSig?.id ?? existingIssued.signatureVersionId,
+            signatureDataUrl: activeSig?.dataUrl ?? existingIssued.signatureDataUrl,
             signaturePrincipalName: principalDisplayName,
-            ...(() => {
-              const cmInfo = resolveClassMasterSignatureForClass(dataset, cls.id);
-              return {
-                classMasterSignatureVersionId:
-                  cmInfo.signatureVersionId ?? prevPublished.classMasterSignatureVersionId,
-                classMasterSignatureDataUrl:
-                  cmInfo.signatureDataUrl ?? prevPublished.classMasterSignatureDataUrl,
-                classMasterName: cmInfo.name ?? prevPublished.classMasterName,
-              };
-            })(),
+            classMasterSignatureVersionId:
+              cmInfo.signatureVersionId ?? existingIssued.classMasterSignatureVersionId,
+            classMasterSignatureDataUrl:
+              cmInfo.signatureDataUrl ?? existingIssued.classMasterSignatureDataUrl,
+            classMasterName: cmInfo.name ?? existingIssued.classMasterName,
             status: 'Published',
-            verificationRef: newVerRef,
             isLatest: true,
             isRepublished: true,
-            revisionNumber: prevPublished.revisionNumber + 1,
-            publishedByUid: currentMember.uid,
-            publishedByName: currentMember.displayName,
-            publishedAt: now,
-            generatedByUid: currentMember.uid,
-            generatedByName: currentMember.displayName,
-            generatedAt: now,
-            createdAt: now,
+            revisionNumber: nextRevisionNumber,
+            lastRegeneratedAt: now,
+            revisionHistory: nextHistory,
           };
 
-          nextReportCards = [
-            ...dataset.reportCards.map((rc) => (rc.id === prevPublished.id ? supersededPrev : rc)),
-            newSnap,
-          ];
-          ops.push({ sub: 'report_cards', doc: supersededPrev });
-          ops.push({ sub: 'report_cards', doc: newSnap });
+          nextReportCards = dataset.reportCards.map((rc) =>
+            rc.id === existingIssued.id ? updatedSnap : rc
+          );
+          ops.push({ sub: 'report_cards', doc: updatedSnap });
 
-          if (prevPublished.verificationRef) {
-            supersededVerRec = buildReportVerificationRecord({
-              snapshot: supersededPrev,
-              schoolCode: dataset.school.code,
-              verificationRef: prevPublished.verificationRef,
-              status: 'Superseded',
-              nowIso: now,
-            });
-          }
+          // Keep permanent QR verification URL valid and pointing to the updated existing card
           republishedVerRec = buildReportVerificationRecord({
-            snapshot: newSnap,
+            snapshot: updatedSnap,
             schoolCode: dataset.school.code,
-            verificationRef: newVerRef,
+            verificationRef: permanentVerRef,
             status: 'Valid',
             nowIso: now,
           });
@@ -2343,7 +2397,7 @@ export function SchoolWorkspace({
       `Correction ${finalStatus}`,
       'correction',
       req.id,
-      `${req.studentName} ${req.subjectName} (${req.field}: ${req.originalValue} -> ${req.proposedValue})${republishedSnapshotId ? ' [Republished new card revision]' : ''} — ${note}`
+      `${req.studentName} ${req.subjectName} (${req.field}: ${req.originalValue} -> ${req.proposedValue})${republishedSnapshotId ? ' [Regenerated existing issued card in place]' : ''} — ${note}`
     );
 
     const teacherAndMasterUids = Array.from(
@@ -2364,7 +2418,7 @@ export function SchoolWorkspace({
       newNotifications.push(
         makeNotification(
           `Correction ${finalStatus}`,
-          `Exam Officer ${currentMember.displayName} ${isApply ? 'applied' : 'rejected'} the correction for ${req.studentName} (${req.subjectName}).${republishedSnapshotId ? ' A new report card revision has been published.' : ''}`,
+          `Exam Officer ${currentMember.displayName} ${isApply ? 'applied' : 'rejected'} the correction for ${req.studentName} (${req.subjectName}).${republishedSnapshotId ? ' The existing issued report card has been updated in place.' : ''}`,
           'correction',
           ['subject_teacher', 'class_master'],
           'corrections',
@@ -4642,6 +4696,61 @@ export function SchoolWorkspace({
                 );
               }}
               onExamOfficerReview={handleExamOfficerReview}
+              onReturnToTeacher={(req, note) => {
+                const now = new Date().toISOString();
+                const updReq: ResultCorrectionRequest = {
+                  ...req,
+                  status: 'Returned to Teacher',
+                  isExamOfficerInitiated: true,
+                  reopenedComponent: req.field,
+                  reviewedByUid: currentMember.uid,
+                  reviewedByName: currentMember.displayName,
+                  reviewedAt: now,
+                  examOfficerNote: note,
+                };
+                const aud = makeAudit(
+                  'Returned Correction to Subject Teacher',
+                  'correction',
+                  req.id,
+                  `${req.studentName} · ${req.subjectName} (${req.field.toUpperCase()}) — ${note}`
+                );
+                const targets = Array.from(
+                  new Set([
+                    ...(req.responsibleTeacherUid ? [req.responsibleTeacherUid] : []),
+                    ...(req.requestedByUid ? [req.requestedByUid] : []),
+                    ...(req.assignedClassMasterUid ? [req.assignedClassMasterUid] : []),
+                  ])
+                ).filter((u) => u !== currentMember.uid);
+                const newNotifs: AppNotification[] = [];
+                if (targets.length > 0) {
+                  newNotifs.push(
+                    makeNotification(
+                      'Correction Returned for Score Edit',
+                      `Exam Officer returned ${req.studentName} (${req.subjectName} — ${req.field.toUpperCase()}) for editing.`,
+                      'correction',
+                      ['subject_teacher', 'class_master'],
+                      'assessments',
+                      undefined,
+                      targets,
+                      'correction',
+                      req.id
+                    )
+                  );
+                }
+                onMutateDataset(
+                  {
+                    ...dataset,
+                    corrections: upsertById(dataset.corrections, updReq),
+                    notifications: [...newNotifs, ...dataset.notifications],
+                    auditLogs: [aud, ...dataset.auditLogs],
+                  },
+                  [
+                    { sub: 'corrections', doc: updReq },
+                    ...newNotifs.map((n) => ({ sub: 'notifications', doc: n })),
+                    { sub: 'audit_logs', doc: aud },
+                  ]
+                );
+              }}
               onExamOfficerCorrect={handleExamOfficerCorrect}
               onDecideCorrection={handleDecideCorrection}
             />

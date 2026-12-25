@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   buildReportVerificationRecord,
   buildReportVerificationUrl,
+  DEFAULT_PUBLIC_VERIFY_ORIGIN,
   formatSessionHeaderLabel,
   generateVerificationRef,
+  isPrivateOrPreviewOrigin,
   maskStudentIdForVerification,
+  resolvePublicVerificationOrigin,
 } from './reportVerification';
 import type { ReportCardSnapshot } from '../types/smartreport';
 
@@ -102,4 +105,24 @@ test('buildReportVerificationRecord strictly omits scores, grades, and averages'
   assert.equal(keys.includes('aggregate'), false);
   assert.equal(keys.includes('position'), false);
   assert.equal(keys.includes('studentNumber'), false);
+});
+
+test('resolvePublicVerificationOrigin never emits private preview or localhost origins', () => {
+  assert.equal(isPrivateOrPreviewOrigin('https://ais-dev-abc123.europe-west1.run.app'), true);
+  assert.equal(isPrivateOrPreviewOrigin('https://ais-pre-abc123.europe-west1.run.app'), true);
+  assert.equal(isPrivateOrPreviewOrigin('http://localhost:3000'), true);
+  assert.equal(isPrivateOrPreviewOrigin('https://portal.smartreport.workers.dev'), false);
+
+  assert.equal(
+    resolvePublicVerificationOrigin('https://ais-dev-abc123.europe-west1.run.app'),
+    DEFAULT_PUBLIC_VERIFY_ORIGIN
+  );
+  assert.equal(
+    resolvePublicVerificationOrigin('https://verify.myschool.edu.ng/'),
+    'https://verify.myschool.edu.ng'
+  );
+  assert.equal(
+    buildReportVerificationUrl('srver_abc123456789', 'https://ais-pre-xyz.run.app'),
+    `${DEFAULT_PUBLIC_VERIFY_ORIGIN}/verify/srver_abc123456789`
+  );
 });

@@ -152,15 +152,29 @@ export function buildAutomaticPermissionsForRoles(
   return Array.from(perms);
 }
 
+export function isClassAwaitingVerification(classWorkflow?: ClassWorkflowRecord): boolean {
+  if (!classWorkflow?.submittedAt) return false;
+  return (
+    classWorkflow.status === 'Submitted to Exam Officer' ||
+    classWorkflow.status === 'Partially Submitted' ||
+    classWorkflow.status === 'Supplementary Submissions' ||
+    classWorkflow.status === 'Ready for Verification'
+  );
+}
+
 /**
  * Checks whether a Subject Teacher may edit a specific assessment record/component.
- * Part C & F Rules:
- * - Before Class Master submits the class: editable & resubmittable (even after teacher submitted).
- * - After Class Master submits the class: submitted subjects are LOCKED.
- * - Exception: if Exam Officer issued a specific correction request targeting this exact
- *   (session, term, class, subject, student, component), ONLY that single component is unlocked!
- * - Outstanding subjects from a partial class submission remain editable for supplementary submission.
- * - After final class Approval or Publication: ALWAYS permanently locked (no post-approval reopening).
+ * Rules:
+ * - Before Class Master submits the class: editable & resubmittable.
+ * - Editing exception (AWAITING VERIFICATION): When Class Master has submitted the class
+ *   and Exam Officer has NOT yet started verification / verified / approved / issued it,
+ *   the assigned Subject Teacher MAY still edit & resubmit their own assigned subject scores
+ *   (audit-logged). They still cannot edit another teacher's subject or another class.
+ * - While Exam Officer has verified/approved/issued the record or class: locked!
+ * - Exception during active verification: if Exam Officer issued/approved a specific correction
+ *   request targeting this exact (session, term, class, subject, student, component), ONLY
+ *   that single component is unlocked!
+ * - After final class Approval or Issuance: ALWAYS permanently locked for ordinary editing.
  */
 export function evaluateTeacherFieldEditability(params: {
   assessment?: Pick<
@@ -178,7 +192,7 @@ export function evaluateTeacherFieldEditability(params: {
   canEnterCa: boolean;
   canEnterExam: boolean;
   hasFinalizedReportCard?: boolean;
-}): { editable: boolean; reason?: string; isCorrectionReopen?: boolean; correctionId?: string } {
+}): { editable: boolean; reason?: string; isCorrectionReopen?: boolean; isPreVerificationEdit?: boolean; correctionId?: string } {
   const {
     assessment,
     classWorkflow,
@@ -202,7 +216,7 @@ export function evaluateTeacherFieldEditability(params: {
     };
   }
 
-  // Hard permanent lock once approved or published (NO post-approval reopening)
+  // Hard permanent lock once approved or issued (NO ordinary post-issuance editing)
   if (
     hasFinalizedReportCard ||
     assessment?.status === 'Approved' ||
@@ -214,7 +228,35 @@ export function evaluateTeacherFieldEditability(params: {
   ) {
     return {
       editable: false,
-      reason: 'Permanently locked after Exam Officer approval/publication.',
+      reason: 'Locked after Exam Officer approval/issuance. Use Corrections for authorized changes.',
+    };
+  }
+
+  // Check if an explicit Exam Officer correction request reopens this exact field
+  const activeCorr = getActiveCorrectionForAssessment({
+    corrections,
+    sessionId,
+    termId,
+    classId,
+    subjectId,
+    studentId,
+  });
+  if (activeCorr && activeCorr.field === field) {
+    return {
+      editable: true,
+      isCorrectionReopen: true,
+      correctionId: activeCorr.id,
+      reason: `Reopened for Exam Officer correction (${field.toUpperCase()}): ${activeCorr.reason}`,
+    };
+  }
+
+  // Lock once Exam Officer has verified the record or started verification
+  if (assessment?.status === 'Verified' || classWorkflow?.status === 'Verified') {
+    return {
+      editable: false,
+      reason: activeCorr
+        ? `Locked after verification. Only ${activeCorr.field.toUpperCase()} is reopened for correction.`
+        : 'Locked after Exam Officer verification. Request changes via Corrections.',
     };
   }
 
@@ -227,36 +269,28 @@ export function evaluateTeacherFieldEditability(params: {
     classSubmitted && classWorkflow?.outstandingSubjectIds?.includes(subjectId)
   );
 
-  // If this subject is locked by class submission, only an active Exam Officer correction
-  // targeting this EXACT student + subject + field unlocks it.
-  if (subjectSubmittedInClass && !isOutstandingSubject) {
-    const activeCorr = getActiveCorrectionForAssessment({
-      corrections,
-      sessionId,
-      termId,
-      classId,
-      subjectId,
-      studentId,
-    });
-    if (activeCorr && activeCorr.field === field) {
-      return {
-        editable: true,
-        isCorrectionReopen: true,
-        correctionId: activeCorr.id,
-        reason: `Reopened for Exam Officer correction (${field.toUpperCase()}): ${activeCorr.reason}`,
-      };
-    }
-    return {
-      editable: false,
-      reason: activeCorr
-        ? `Locked after class submission. Only ${activeCorr.field.toUpperCase()} is reopened for correction.`
-        : 'Locked after Class Master submitted the class to the Exam Officer.',
-    };
-  }
-
   // Outstanding subject after partial submission remains editable for supplementary submission
   if (isOutstandingSubject) {
     return { editable: true };
+  }
+
+  // IMPORTANT EDITING EXCEPTION: Class Master submitted and class is AWAITING VERIFICATION
+  if (subjectSubmittedInClass && isClassAwaitingVerification(classWorkflow)) {
+    return {
+      editable: true,
+      isPreVerificationEdit: true,
+      reason: 'Class is awaiting Exam Officer verification — your edits will be audit-logged.',
+    };
+  }
+
+  // If class is actively Under Verification (Exam Officer reviewing) and not reopened for this field
+  if (subjectSubmittedInClass) {
+    return {
+      editable: false,
+      reason: activeCorr
+        ? `Locked during verification. Only ${activeCorr.field.toUpperCase()} is reopened for correction.`
+        : 'Locked while Exam Officer is verifying this class.',
+    };
   }
 
   // Before class submission: editable & resubmittable
@@ -270,7 +304,7 @@ export function isSubjectLockedForTeacher(params: {
   sessionId: string;
   termId: string;
   classId: string;
-}): { locked: boolean; reason?: string; hasReopenedField: boolean } {
+}): { locked: boolean; reason?: string; hasReopenedField: boolean; awaitingVerificationEditable?: boolean } {
   const { classWorkflow, subjectId, corrections, sessionId, termId, classId } = params;
   if (!classWorkflow) {
     return { locked: false, hasReopenedField: false };
@@ -280,10 +314,11 @@ export function isSubjectLockedForTeacher(params: {
     classWorkflow.status === 'Ready for Publication' ||
     classWorkflow.status === 'Published'
   ) {
+    const label = classWorkflow.status === 'Published' ? 'Issued' : classWorkflow.status;
     return {
       locked: true,
       hasReopenedField: false,
-      reason: `Class results are ${classWorkflow.status} and permanently locked.`,
+      reason: `Class results are ${label} and locked. Use Corrections for authorized changes.`,
     };
   }
   const hasReopenedField = Boolean(
@@ -297,20 +332,92 @@ export function isSubjectLockedForTeacher(params: {
         (c.status === 'Correction Requested' || c.status === 'Returned to Teacher')
     )
   );
+  if (classWorkflow.status === 'Verified') {
+    return {
+      locked: !hasReopenedField,
+      hasReopenedField,
+      reason: hasReopenedField
+        ? 'Only the specific student score approved by the Exam Officer is unlocked for correction.'
+        : 'Locked after Exam Officer verification. Request changes through Corrections.',
+    };
+  }
   if (
     classWorkflow.submittedAt &&
     classWorkflow.submittedSubjectIds.includes(subjectId) &&
     !classWorkflow.outstandingSubjectIds.includes(subjectId)
   ) {
+    if (isClassAwaitingVerification(classWorkflow)) {
+      return {
+        locked: false,
+        hasReopenedField,
+        awaitingVerificationEditable: true,
+        reason:
+          'Awaiting Exam Officer verification. You may still edit your assigned subject scores before verification begins (changes are audit-logged).',
+      };
+    }
     return {
       locked: !hasReopenedField,
       hasReopenedField,
       reason: hasReopenedField
         ? 'Only the specific student score requested by the Exam Officer is unlocked for correction.'
-        : 'Locked after Class Master submitted this subject to the Exam Officer.',
+        : 'Locked while Exam Officer is verifying this subject.',
     };
   }
   return { locked: false, hasReopenedField };
+}
+
+/**
+ * Enforces private, role-based visibility of Correction requests and history.
+ * - Exam Officer (handle/authorize corrections or verify results): full authorized school queue
+ * - Principal (read-only monitoring via view_audit_logs): school-wide read-only monitoring
+ * - Class Master: ONLY assigned class(es) or own created requests
+ * - Subject Teacher: ONLY own created requests, assigned responsibleTeacherUid, or active assigned (class, subject)
+ */
+export function filterCorrectionsForActor(params: {
+  corrections: ResultCorrectionRequest[];
+  actor: Pick<SchoolMember, 'uid' | 'roleTemplates' | 'permissions' | 'classMasterClassIds' | 'assignedSubjectAssignments'>;
+  classes: SchoolClass[];
+  subjectAssignments?: SchoolDataset['subjectAssignments'];
+}): ResultCorrectionRequest[] {
+  const { corrections, actor, classes, subjectAssignments = [] } = params;
+  const perms = new Set(actor.permissions ?? []);
+  const roles = new Set(actor.roleTemplates ?? []);
+
+  const canSeeAll =
+    perms.has('handle_corrections') ||
+    perms.has('authorize_corrections') ||
+    perms.has('verify_results') ||
+    perms.has('view_audit_logs') ||
+    roles.has('exam_officer') ||
+    roles.has('principal') ||
+    roles.has('school_admin');
+
+  if (canSeeAll) {
+    return corrections;
+  }
+
+  const classMasterIds = new Set<string>([
+    ...(actor.classMasterClassIds ?? []),
+    ...classes.filter((c) => c.classMasterUid === actor.uid).map((c) => c.id),
+  ]);
+
+  const assignedSubjectKeys = new Set<string>();
+  for (const a of actor.assignedSubjectAssignments ?? []) {
+    assignedSubjectKeys.add(`${a.classId}__${a.subjectId}`);
+  }
+  for (const a of subjectAssignments) {
+    if (a.teacherUid === actor.uid && a.isActive) {
+      assignedSubjectKeys.add(`${a.classId}__${a.subjectId}`);
+    }
+  }
+
+  return corrections.filter((c) => {
+    if (c.requestedByUid === actor.uid) return true;
+    if (c.responsibleTeacherUid === actor.uid) return true;
+    if (classMasterIds.has(c.classId)) return true;
+    if (assignedSubjectKeys.has(`${c.classId}__${c.subjectId}`)) return true;
+    return false;
+  });
 }
 
 export interface SubjectTeacherDashboardRow {
@@ -947,7 +1054,7 @@ export function evaluateClassVerificationGate(
   row: SchoolExamControlRow
 ): { allowed: boolean; reason?: string } {
   if (row.verificationStatus === 'Published') {
-    return { allowed: false, reason: 'This class has already been published and locked.' };
+    return { allowed: false, reason: 'This class has already been issued and locked.' };
   }
   if (row.verificationStatus === 'Approved') {
     return { allowed: false, reason: 'This class has already received final approval.' };
@@ -977,7 +1084,7 @@ export function evaluateClassApprovalGate(
   row: SchoolExamControlRow
 ): { allowed: boolean; reason?: string } {
   if (row.verificationStatus === 'Published') {
-    return { allowed: false, reason: 'This class is already published and permanently locked.' };
+    return { allowed: false, reason: 'This class is already issued and permanently locked.' };
   }
   if (row.verificationStatus === 'Approved') {
     return { allowed: false, reason: 'This class has already been approved.' };
@@ -1022,7 +1129,7 @@ export function validateBulkPublicationSelection(
       continue;
     }
     if (row.verificationStatus === 'Published') {
-      rejected.push({ classId: cid, className: row.className, reason: 'Already published (duplicate publication prevented).' });
+      rejected.push({ classId: cid, className: row.className, reason: 'Already issued (duplicate issuance prevented).' });
       continue;
     }
     if (row.unresolvedCorrectionsCount > 0) {
@@ -1034,7 +1141,7 @@ export function validateBulkPublicationSelection(
       continue;
     }
     if (!row.canPublish) {
-      rejected.push({ classId: cid, className: row.className, reason: 'Not approved yet. Only approved classes may be published.' });
+      rejected.push({ classId: cid, className: row.className, reason: 'Not approved yet. Only approved classes may be issued.' });
       continue;
     }
     eligible.push(row);
@@ -1048,10 +1155,22 @@ export function validateBulkPublicationSelection(
 }
 
 /**
- * Part H: Report Card Status Display — STRICTLY keeps Approved distinct from Published!
+ * Canonical display mapping for stored workflow/report-card status strings.
+ * Keeps stored Firestore enum `'Published'` unchanged for backward compatibility
+ * while displaying `'Issued'` / `'ISSUED'` everywhere in the UI.
+ */
+export function formatWorkflowStatusLabel(status: string): string {
+  if (status === 'Published') return 'Issued';
+  if (status === 'PUBLISHED') return 'ISSUED';
+  if (status === 'Ready for Publication') return 'Ready to Issue';
+  return status;
+}
+
+/**
+ * Part H: Report Card Status Display — STRICTLY keeps Approved distinct from Issued!
  */
 export function formatReportCardStatusLabel(status: AssessmentStatus): string {
-  if (status === 'Published') return 'Published';
+  if (status === 'Published') return 'Issued';
   if (status === 'Approved' || status === 'Report Card Generated') return 'Approved';
   if (status === 'Verified') return 'Verified';
   return status;

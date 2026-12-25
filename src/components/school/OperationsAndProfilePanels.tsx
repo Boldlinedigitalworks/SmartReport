@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Bell,
   BookOpen,
   CalendarClock,
@@ -12,6 +13,7 @@ import {
   Printer,
   Send,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   UserCheck,
@@ -53,6 +55,12 @@ import {
   validateImageUpload,
 } from '../../utils/security';
 import { formatPersonName } from '../../utils/formatting';
+import {
+  buildSmartCoordinatedProposal,
+  detectExamScheduleConflicts,
+  detectSharedSubjectsAcrossClasses,
+  getActiveInvigilatorOptions,
+} from '../../utils/examScheduleEngine';
 import { logSafeDiagnostic, toUserFriendlyMessage } from '../../utils/userMessages';
 
 /* ========================= MY PROFILE PANEL ========================= */
@@ -1356,10 +1364,78 @@ export function ExamSchedulePanel(props: {
   const [startTime, setStartTime] = useState('09:00');
   const [endTime, setEndTime] = useState('11:00');
   const [venue, setVenue] = useState('');
-  const [invigilatorName, setInvigilatorName] = useState('');
+  const [invigilatorUid, setInvigilatorUid] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formSuccess, setFormSuccess] = useState<string | null>(null);
+
+  // Smart Shared Subject Scheduling state (Exam Officer only)
+  const [showSmartPanel, setShowSmartPanel] = useState(false);
+  const [smartSubjectId, setSmartSubjectId] = useState('');
+  const [smartSelectedClassIds, setSmartSelectedClassIds] = useState<string[]>([]);
+  const [smartDate, setSmartDate] = useState('');
+  const [smartStartTime, setSmartStartTime] = useState('09:00');
+  const [smartEndTime, setSmartEndTime] = useState('11:00');
+  const [smartSharedVenue, setSmartSharedVenue] = useState('');
+  const [smartOverrides, setSmartOverrides] = useState<
+    Record<string, { venue?: string; invigilatorUid?: string }>
+  >({});
+  const [smartApplying, setSmartApplying] = useState(false);
 
   const classMap = useMemo(() => new Map(props.dataset.classes.map((c) => [c.id, c])), [props.dataset.classes]);
   const subjectMap = useMemo(() => new Map(props.dataset.subjects.map((s) => [s.id, s])), [props.dataset.subjects]);
+  const invigilatorOptions = useMemo(
+    () => getActiveInvigilatorOptions(props.dataset.members),
+    [props.dataset.members]
+  );
+  const invigilatorMap = useMemo(
+    () => new Map(invigilatorOptions.map((o) => [o.uid, o])),
+    [invigilatorOptions]
+  );
+  const sharedSubjectGroups = useMemo(
+    () => detectSharedSubjectsAcrossClasses(props.dataset),
+    [props.dataset]
+  );
+  const selectedSharedGroup = useMemo(
+    () => sharedSubjectGroups.find((g) => g.subjectId === smartSubjectId) ?? sharedSubjectGroups[0],
+    [sharedSubjectGroups, smartSubjectId]
+  );
+
+  const activeSmartClassIds = useMemo(() => {
+    if (!selectedSharedGroup) return [];
+    const allowed = new Set(selectedSharedGroup.classes.map((c) => c.id));
+    const filtered = smartSelectedClassIds.filter((id) => allowed.has(id));
+    return filtered.length > 0 ? filtered : selectedSharedGroup.classes.map((c) => c.id);
+  }, [selectedSharedGroup, smartSelectedClassIds]);
+
+  const smartPreview = useMemo(() => {
+    if (!showSmartPanel || !selectedSharedGroup || !smartDate || activeSmartClassIds.length === 0) {
+      return null;
+    }
+    return buildSmartCoordinatedProposal({
+      dataset: props.dataset,
+      subjectId: selectedSharedGroup.subjectId,
+      classIds: activeSmartClassIds,
+      examDate: smartDate,
+      startTime: smartStartTime,
+      endTime: smartEndTime,
+      sharedVenue: smartSharedVenue,
+      perClassOverrides: smartOverrides,
+      examGroupId: `exg_preview_${selectedSharedGroup.subjectId}`,
+      actorName: props.actorName,
+      makeId: (p) => `${p}_prev_${Math.random().toString(36).slice(2, 7)}`,
+    });
+  }, [
+    showSmartPanel,
+    selectedSharedGroup,
+    smartDate,
+    smartStartTime,
+    smartEndTime,
+    smartSharedVenue,
+    smartOverrides,
+    activeSmartClassIds,
+    props.dataset,
+    props.actorName,
+  ]);
 
   const sortedSchedules = useMemo(
     () =>
@@ -1369,9 +1445,53 @@ export function ExamSchedulePanel(props: {
     [props.dataset.examSchedules]
   );
 
+  const resetSingleForm = () => {
+    setExamDate('');
+    setStartTime('09:00');
+    setEndTime('11:00');
+    setVenue('');
+    setInvigilatorUid('');
+    setFormError(null);
+  };
+
+  const singleDraftConflicts = useMemo(() => {
+    if (!classId || !subjectId || !examDate) return [];
+    const inv = invigilatorUid ? invigilatorMap.get(invigilatorUid) : undefined;
+    return detectExamScheduleConflicts({
+      existing: props.dataset.examSchedules,
+      proposed: [
+        {
+          id: 'exs_draft_preview',
+          schoolId: props.dataset.school.id,
+          sessionId: props.dataset.school.activeSessionId,
+          termId: props.dataset.school.activeTermId,
+          classId,
+          subjectId,
+          examDate,
+          startTime,
+          endTime,
+          venue: venue.trim(),
+          invigilatorUid: inv?.uid,
+          invigilatorName: inv?.displayName ?? '',
+          createdBy: props.actorName,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+      dataset: props.dataset,
+    });
+  }, [classId, subjectId, examDate, startTime, endTime, venue, invigilatorUid, invigilatorMap, props.dataset, props.actorName]);
+
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
+    setFormSuccess(null);
     if (!classId || !subjectId || !examDate) return;
+    const blockingErrors = singleDraftConflicts.filter((c) => c.severity === 'error');
+    if (blockingErrors.length > 0) {
+      setFormError(blockingErrors[0].message);
+      return;
+    }
+    const inv = invigilatorUid ? invigilatorMap.get(invigilatorUid) : undefined;
     await props.onSaveSchedule({
       id: makeUniqueId('exs'),
       schoolId: props.dataset.school.id,
@@ -1383,13 +1503,60 @@ export function ExamSchedulePanel(props: {
       startTime,
       endTime,
       venue: venue.trim(),
-      invigilatorName: invigilatorName.trim(),
+      ...(inv ? { invigilatorUid: inv.uid } : {}),
+      invigilatorName: inv?.displayName ?? '',
       createdBy: props.actorName,
       createdAt: new Date().toISOString(),
     });
-    setExamDate('');
-    setVenue('');
-    setInvigilatorName('');
+    resetSingleForm();
+    setFormSuccess('Examination schedule entry added.');
+  };
+
+  const handleApplySmartSchedule = async () => {
+    if (!selectedSharedGroup || !smartDate || activeSmartClassIds.length === 0) {
+      setFormError('Choose a shared subject, date, and at least one affected class.');
+      return;
+    }
+    const finalProposal = buildSmartCoordinatedProposal({
+      dataset: props.dataset,
+      subjectId: selectedSharedGroup.subjectId,
+      classIds: activeSmartClassIds,
+      examDate: smartDate,
+      startTime: smartStartTime,
+      endTime: smartEndTime,
+      sharedVenue: smartSharedVenue,
+      perClassOverrides: smartOverrides,
+      examGroupId: makeUniqueId('exg'),
+      actorName: props.actorName,
+      makeId: makeUniqueId,
+    });
+    if (finalProposal.errorCount > 0) {
+      setFormError(
+        `Cannot apply coordinated schedule yet: ${finalProposal.errorCount} unresolved conflict(s). ${finalProposal.conflicts[0]?.message ?? ''}`
+      );
+      return;
+    }
+    setSmartApplying(true);
+    setFormError(null);
+    setFormSuccess(null);
+    try {
+      for (const item of finalProposal.items) {
+        await props.onSaveSchedule(item);
+      }
+      setFormSuccess(
+        `Coordinated schedule applied for ${selectedSharedGroup.subjectName} across ${finalProposal.items.length} class(es).`
+      );
+      setShowSmartPanel(false);
+      setSmartDate('');
+      setSmartSharedVenue('');
+      setSmartOverrides({});
+      setSmartSelectedClassIds([]);
+    } catch (err) {
+      logSafeDiagnostic('smart_exam_schedule_apply', err);
+      setFormError(toUserFriendlyMessage(err));
+    } finally {
+      setSmartApplying(false);
+    }
   };
 
   const activeSession = props.dataset.sessions.find((s) => s.id === props.dataset.school.activeSessionId);
@@ -1437,6 +1604,32 @@ export function ExamSchedulePanel(props: {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {props.canManage && (
+            <button
+              type="button"
+              onClick={() => {
+                setFormError(null);
+                setFormSuccess(null);
+                setShowSmartPanel((prev) => {
+                  const next = !prev;
+                  if (next && sharedSubjectGroups[0]) {
+                    const first = sharedSubjectGroups[0];
+                    setSmartSubjectId((cur) => cur || first.subjectId);
+                    setSmartSelectedClassIds(first.classes.map((c) => c.id));
+                  }
+                  return next;
+                });
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-semibold ${
+                showSmartPanel
+                  ? 'border-[#0F2A44] bg-[#0F2A44]/10 text-[#0F2A44]'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Sparkles className="w-4 h-4" aria-hidden="true" />
+              {showSmartPanel ? 'Close Smart Scheduler' : 'Smart Shared Scheduling'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -1478,73 +1671,327 @@ export function ExamSchedulePanel(props: {
         </div>
       </div>
 
-      {props.canManage && (
-        <form onSubmit={handleAdd} className="no-print grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3 bg-slate-50 p-4 rounded-lg border border-slate-200">
-          <select
-            value={classId}
-            onChange={(e) => setClassId(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
-            required
-          >
-            <option value="">Select Class</option>
-            {props.dataset.classes.map((c) => (
-              <option key={c.id} value={c.id}>
-                {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
-              </option>
-            ))}
-          </select>
-          <select
-            value={subjectId}
-            onChange={(e) => setSubjectId(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
-            required
-          >
-            <option value="">Select Subject</option>
-            {props.dataset.subjects.map((s) => (
-              <option key={s.id} value={s.id}>
-                {formatSubjectDisplay(s.code, s.name)}
-              </option>
-            ))}
-          </select>
-          <input
-            type="date"
-            value={examDate}
-            onChange={(e) => setExamDate(e.target.value)}
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
-            required
-          />
-          <div className="flex gap-1.5">
-            <input
-              type="time"
-              value={startTime}
-              onChange={(e) => setStartTime(e.target.value)}
-              className="w-1/2 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"
-            />
-            <input
-              type="time"
-              value={endTime}
-              onChange={(e) => setEndTime(e.target.value)}
-              className="w-1/2 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"
-            />
+      {formError && (
+        <ActionNotice kind="error" message={formError} onDismiss={() => setFormError(null)} />
+      )}
+      {formSuccess && (
+        <ActionNotice kind="success" message={formSuccess} onDismiss={() => setFormSuccess(null)} />
+      )}
+
+      {/* Smart Shared Subject Scheduling Panel (Exam Officer Only) */}
+      {props.canManage && showSmartPanel && (
+        <div className="no-print bg-slate-50 border border-[#0F2A44]/25 rounded-xl p-4 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[#0F2A44] flex items-center gap-1.5">
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
+                Smart Shared Subject Scheduling
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Detects shared subjects linked across multiple classes/sections by actual Subject ID, checks conflicts, and applies one coordinated exam slot only when you approve.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSmartPanel(false)}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+              Close
+            </button>
           </div>
-          <input
-            value={venue}
-            onChange={(e) => setVenue(e.target.value)}
-            placeholder="Venue / Hall"
-            className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
-          />
-          <div className="flex gap-2">
+
+          {sharedSubjectGroups.length === 0 ? (
+            <p className="text-xs text-slate-600 bg-white border border-slate-200 rounded-lg p-3">
+              No subjects are currently linked to two or more active classes in Class Subject Setup.
+            </p>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                <label className="text-xs font-medium text-slate-700 space-y-1">
+                  <span>Shared Subject (by linked ID)</span>
+                  <select
+                    value={selectedSharedGroup?.subjectId ?? ''}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setSmartSubjectId(nextId);
+                      const grp = sharedSubjectGroups.find((g) => g.subjectId === nextId);
+                      setSmartSelectedClassIds(grp ? grp.classes.map((c) => c.id) : []);
+                      setSmartOverrides({});
+                    }}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  >
+                    {sharedSubjectGroups.map((grp) => (
+                      <option key={grp.subjectId} value={grp.subjectId}>
+                        {grp.subjectCode} — {grp.subjectName} ({grp.classes.length} classes
+                        {grp.hasMultipleSections ? ` · ${grp.sectionLabels.length} sections` : ''})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="text-xs font-medium text-slate-700 space-y-1">
+                  <span>Common Exam Date</span>
+                  <input
+                    type="date"
+                    value={smartDate}
+                    onChange={(e) => setSmartDate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  />
+                </label>
+
+                <div className="text-xs font-medium text-slate-700 space-y-1">
+                  <span>Common Time Window</span>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="time"
+                      value={smartStartTime}
+                      onChange={(e) => setSmartStartTime(e.target.value)}
+                      className="w-1/2 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"
+                    />
+                    <input
+                      type="time"
+                      value={smartEndTime}
+                      onChange={(e) => setSmartEndTime(e.target.value)}
+                      className="w-1/2 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <label className="text-xs font-medium text-slate-700 space-y-1">
+                  <span>Default Shared Venue (optional)</span>
+                  <input
+                    value={smartSharedVenue}
+                    onChange={(e) => setSmartSharedVenue(e.target.value)}
+                    placeholder="e.g., Main Examination Hall"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+                  />
+                </label>
+              </div>
+
+              {selectedSharedGroup && (
+                <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-800">
+                      Affected Sections: {selectedSharedGroup.sectionLabels.join(', ')}
+                    </span>
+                    <span className="text-slate-500">
+                      {activeSmartClassIds.length} of {selectedSharedGroup.classes.length} class(es) selected
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {selectedSharedGroup.classes.map((cls) => {
+                      const checked = activeSmartClassIds.includes(cls.id);
+                      const ov = smartOverrides[cls.id] ?? {};
+                      return (
+                        <div
+                          key={cls.id}
+                          className="py-2 flex flex-col sm:flex-row sm:items-center gap-2 text-xs"
+                        >
+                          <label className="flex items-center gap-2 sm:w-56 shrink-0 font-medium text-slate-800">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setSmartSelectedClassIds((prev) => {
+                                  const base = prev.length > 0 ? prev : selectedSharedGroup.classes.map((c) => c.id);
+                                  if (e.target.checked) {
+                                    return base.includes(cls.id) ? base : [...base, cls.id];
+                                  }
+                                  return base.filter((id) => id !== cls.id);
+                                });
+                              }}
+                              className="rounded border-slate-300"
+                            />
+                            <span>{formatClassFullLabel(cls.name, cls.arm, cls.departmentCode)}</span>
+                          </label>
+                          <input
+                            value={ov.venue ?? ''}
+                            onChange={(e) =>
+                              setSmartOverrides((prev) => ({
+                                ...prev,
+                                [cls.id]: { ...prev[cls.id], venue: e.target.value },
+                              }))
+                            }
+                            placeholder={smartSharedVenue || 'Venue override (optional)'}
+                            disabled={!checked}
+                            className="flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-50"
+                          />
+                          <select
+                            value={ov.invigilatorUid ?? ''}
+                            onChange={(e) =>
+                              setSmartOverrides((prev) => ({
+                                ...prev,
+                                [cls.id]: { ...prev[cls.id], invigilatorUid: e.target.value },
+                              }))
+                            }
+                            disabled={!checked}
+                            className="sm:w-64 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs disabled:bg-slate-50"
+                          >
+                            <option value="">Select Invigilator (optional)</option>
+                            {invigilatorOptions.map((opt) => (
+                              <option key={opt.uid} value={opt.uid}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {smartPreview && smartPreview.conflicts.length > 0 && (
+                <div className="space-y-1.5">
+                  {smartPreview.conflicts.map((cf) => (
+                    <div
+                      key={cf.id}
+                      className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs ${
+                        cf.severity === 'error'
+                          ? 'bg-rose-50 border-rose-200 text-rose-800'
+                          : 'bg-amber-50 border-amber-200 text-amber-900'
+                      }`}
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{cf.message}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setShowSmartPanel(false)}
+                  className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    smartApplying ||
+                    !smartDate ||
+                    activeSmartClassIds.length === 0 ||
+                    Boolean(smartPreview && smartPreview.errorCount > 0)
+                  }
+                  onClick={handleApplySmartSchedule}
+                  className="rounded-lg bg-[#0F2A44] text-white px-4 py-2 text-xs font-semibold hover:bg-[#163A5F] disabled:opacity-50"
+                >
+                  {smartApplying ? 'Applying...' : 'Approve & Apply Coordinated Schedule'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {props.canManage && (
+        <form onSubmit={handleAdd} className="no-print space-y-2.5 bg-slate-50 p-4 rounded-lg border border-slate-200">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+            <select
+              value={classId}
+              onChange={(e) => setClassId(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              required
+            >
+              <option value="">Select Class</option>
+              {props.dataset.classes.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                </option>
+              ))}
+            </select>
+            <select
+              value={subjectId}
+              onChange={(e) => setSubjectId(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              required
+            >
+              <option value="">Select Subject</option>
+              {props.dataset.subjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {formatSubjectDisplay(s.code, s.name)}
+                </option>
+              ))}
+            </select>
             <input
-              value={invigilatorName}
-              onChange={(e) => setInvigilatorName(e.target.value)}
-              placeholder="Invigilator"
-              className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              type="date"
+              value={examDate}
+              onChange={(e) => setExamDate(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+              required
             />
+            <div className="flex gap-1.5">
+              <input
+                type="time"
+                value={startTime}
+                onChange={(e) => setStartTime(e.target.value)}
+                className="w-1/2 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"
+              />
+              <input
+                type="time"
+                value={endTime}
+                onChange={(e) => setEndTime(e.target.value)}
+                className="w-1/2 rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs"
+              />
+            </div>
+            <input
+              value={venue}
+              onChange={(e) => setVenue(e.target.value)}
+              placeholder="Venue / Hall"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+            />
+            <select
+              value={invigilatorUid}
+              onChange={(e) => setInvigilatorUid(e.target.value)}
+              aria-label="Invigilator (registered active staff)"
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs"
+            >
+              <option value="">Select Invigilator</option>
+              {invigilatorOptions.map((opt) => (
+                <option key={opt.uid} value={opt.uid}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {singleDraftConflicts.length > 0 && (
+            <div className="space-y-1">
+              {singleDraftConflicts.map((cf) => (
+                <div
+                  key={cf.id}
+                  className={`flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                    cf.severity === 'error'
+                      ? 'bg-rose-50 border-rose-200 text-rose-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}
+                >
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{cf.message}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {(examDate || venue || invigilatorUid) && (
+              <button
+                type="button"
+                onClick={resetSingleForm}
+                className="rounded-lg border border-slate-300 bg-white text-slate-700 px-3 py-1.5 text-xs font-medium hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+            )}
             <button
               type="submit"
-              className="rounded-lg bg-[#0F2A44] text-white px-3 py-2 text-xs font-medium hover:bg-[#163A5F] shrink-0"
+              disabled={singleDraftConflicts.some((c) => c.severity === 'error')}
+              className="rounded-lg bg-[#0F2A44] text-white px-4 py-1.5 text-xs font-medium hover:bg-[#163A5F] disabled:opacity-50"
             >
-              Add
+              Add Entry
             </button>
           </div>
         </form>
@@ -1568,6 +2015,10 @@ export function ExamSchedulePanel(props: {
             {sortedSchedules.map((item, idx) => {
               const cls = classMap.get(item.classId);
               const sub = subjectMap.get(item.subjectId);
+              const invLabel =
+                (item.invigilatorUid && invigilatorMap.get(item.invigilatorUid)?.displayName) ||
+                item.invigilatorName ||
+                '—';
               return (
                 <tr key={item.id} className="hover:bg-slate-50/70">
                   <td className="py-2.5 px-3 font-mono text-xs text-slate-500">{idx + 1}</td>
@@ -1580,9 +2031,14 @@ export function ExamSchedulePanel(props: {
                   </td>
                   <td className="py-2.5 px-3 font-medium text-[#0F2A44]">
                     {sub ? formatSubjectDisplay(sub.code, sub.name) : '—'}
+                    {item.examGroupId && (
+                      <span className="ml-1.5 inline-block text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                        Shared
+                      </span>
+                    )}
                   </td>
                   <td className="py-2.5 px-3 text-slate-600">{item.venue || '—'}</td>
-                  <td className="py-2.5 px-3 text-slate-600">{item.invigilatorName || '—'}</td>
+                  <td className="py-2.5 px-3 text-slate-600">{invLabel}</td>
                   {props.canManage && (
                     <td className="no-print py-2.5 px-3 text-right">
                       <button

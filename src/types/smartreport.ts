@@ -436,7 +436,9 @@ export interface ExamScheduleItem {
   startTime: string;
   endTime: string;
   venue?: string;
+  invigilatorUid?: string;
   invigilatorName?: string;
+  examGroupId?: string;
   notes?: string;
   createdBy: string;
   createdAt: string;
@@ -660,10 +662,29 @@ export interface ReportCardSnapshot {
   revokedAt?: string;
   revocationReason?: string;
   isRepublished?: boolean;
+  lastRegeneratedAt?: string;
+  revisionHistory?: ReportCardRevisionEntry[];
   isTestData?: boolean;
   testBatchId?: string;
   testSessionId?: string;
   createdAt: string;
+}
+
+export interface ReportCardRevisionEntry {
+  revisionNumber: number;
+  correctionId: string;
+  subjectName: string;
+  field: 'ca1' | 'ca2' | 'exam';
+  previousValue: number;
+  newValue: number;
+  reason: string;
+  requestedByUid: string;
+  requestedByName: string;
+  approvedByUid: string;
+  approvedByName: string;
+  appliedByUid: string;
+  appliedByName: string;
+  appliedAt: string;
 }
 
 export interface ReportVerificationRecord {
@@ -841,6 +862,8 @@ export interface TimetableEntry {
   periodNumber: number;
   startTime: string;
   endTime: string;
+  durationPeriods?: 1 | 2;
+  endPeriodNumber?: number;
   isManualAdjustment?: boolean;
 }
 

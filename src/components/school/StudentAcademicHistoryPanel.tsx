@@ -207,7 +207,7 @@ export function StudentAcademicHistoryPanel({
             'Latest Avg (%)',
             'Cumulative Avg (%)',
             'Best Avg (%)',
-            'Published Terms',
+            'Issued Terms',
             'Status',
           ];
 
@@ -386,7 +386,7 @@ export function StudentAcademicHistoryPanel({
                 </div>
               </div>
               <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="text-[11px] text-slate-500">Published</div>
+                <div className="text-[11px] text-slate-500">Issued</div>
                 <div className="text-lg font-bold font-mono text-slate-950">
                   {activeStudentRow.publishedCount}
                 </div>

@@ -9,7 +9,11 @@ import type {
   TimetableRecord,
 } from '../../types/smartreport';
 import { formatClassFullLabel } from '../../utils/academicEngine';
-import { splitStandardAndFridaySchedules } from '../../utils/timetableEngine';
+import {
+  formatPeriodSpanLabel,
+  getEntryDurationPeriods,
+  splitStandardAndFridaySchedules,
+} from '../../utils/timetableEngine';
 
 export interface TimetablePrintSheetProps {
   mode: 'class' | 'personal' | 'master';
@@ -106,63 +110,95 @@ function ScheduleGridTable({
             </tr>
           </thead>
           <tbody>
-            {days.map((dayObj) => (
-              <tr key={dayObj.day}>
-                <td
-                  className={`border border-black px-2 font-bold uppercase text-center text-sm bg-white ${
-                    hasSplitSchedule ? 'py-4 print:py-5' : 'py-6 print:py-7'
-                  }`}
-                >
-                  {dayObj.day}
-                </td>
-                {slots
-                  .filter((s) => !s.isBreak)
-                  .map((slot) => {
-                    const dayHasSlot = dayObj.slots.some(
-                      (ds) => !ds.isBreak && ds.periodNumber === slot.periodNumber
-                    );
-                    if (!dayHasSlot) {
-                      return (
-                        <td
-                          key={`${dayObj.day}_${slot.id}`}
-                          className="border border-black bg-neutral-100 text-center text-xs text-neutral-500"
-                        >
-                          —
-                        </td>
-                      );
-                    }
-                    const entry = entries.find(
-                      (e) => e.day === dayObj.day && e.periodNumber === slot.periodNumber
-                    );
-                    if (!entry) {
-                      return (
-                        <td
-                          key={`${dayObj.day}_${slot.id}`}
-                          className="border border-black px-1 py-2 text-center bg-white"
-                        />
-                      );
-                    }
-                    const { line1, line2 } = renderCell(entry);
-                    return (
-                      <td
-                        key={`${dayObj.day}_${slot.id}`}
-                        className={`border border-black px-1.5 text-center align-middle bg-white ${
-                          hasSplitSchedule ? 'py-3 print:py-4' : 'py-4 print:py-6'
-                        }`}
-                      >
-                        <div className="font-bold text-base leading-tight break-words">
-                          {line1}
-                        </div>
-                        {line2 && (
-                          <div className="text-xs font-medium leading-tight mt-1 break-words text-neutral-900">
-                            {line2}
-                          </div>
-                        )}
-                      </td>
-                    );
-                  })}
-              </tr>
-            ))}
+            {days.map((dayObj) => {
+              const teachingSlots = slots.filter((s) => !s.isBreak);
+              const renderedCells: React.ReactNode[] = [];
+              let skipNext = false;
+
+              teachingSlots.forEach((slot, sIdx) => {
+                if (skipNext) {
+                  skipNext = false;
+                  return;
+                }
+                const dayHasSlot = dayObj.slots.some(
+                  (ds) => !ds.isBreak && ds.periodNumber === slot.periodNumber
+                );
+                if (!dayHasSlot) {
+                  renderedCells.push(
+                    <td
+                      key={`${dayObj.day}_${slot.id}`}
+                      className="border border-black bg-neutral-100 text-center text-xs text-neutral-500"
+                    >
+                      —
+                    </td>
+                  );
+                  return;
+                }
+                const entry = entries.find(
+                  (e) => e.day === dayObj.day && e.periodNumber === slot.periodNumber
+                );
+                if (!entry) {
+                  renderedCells.push(
+                    <td
+                      key={`${dayObj.day}_${slot.id}`}
+                      className="border border-black px-1 py-2 text-center bg-white"
+                    />
+                  );
+                  return;
+                }
+
+                // Merge horizontally across two adjacent teaching slots when entry is a valid double period with no break between them
+                const nextTeaching = teachingSlots[sIdx + 1];
+                const slotIdxInAll = slots.findIndex((s) => s.id === slot.id);
+                const nextIdxInAll = nextTeaching ? slots.findIndex((s) => s.id === nextTeaching.id) : -1;
+                const noBreakBetween =
+                  Boolean(nextTeaching) &&
+                  nextTeaching.periodNumber === slot.periodNumber + 1 &&
+                  nextIdxInAll === slotIdxInAll + 1;
+                const nextDayHasSlot =
+                  Boolean(nextTeaching) &&
+                  dayObj.slots.some((ds) => !ds.isBreak && ds.periodNumber === nextTeaching.periodNumber);
+                const isDoubleMerged =
+                  getEntryDurationPeriods(entry) === 2 && noBreakBetween && nextDayHasSlot;
+
+                if (isDoubleMerged) {
+                  skipNext = true;
+                }
+
+                const { line1, line2 } = renderCell(entry);
+                renderedCells.push(
+                  <td
+                    key={`${dayObj.day}_${slot.id}`}
+                    colSpan={isDoubleMerged ? 2 : 1}
+                    className={`border border-black px-1.5 text-center align-middle bg-white ${
+                      hasSplitSchedule ? 'py-3 print:py-4' : 'py-4 print:py-6'
+                    }`}
+                  >
+                    <div className="font-bold text-base leading-tight break-words">
+                      {isDoubleMerged ? `${formatPeriodSpanLabel(entry)} | ${line1}` : line1}
+                    </div>
+                    {line2 && (
+                      <div className="text-xs font-medium leading-tight mt-1 break-words text-neutral-900">
+                        {line2}
+                      </div>
+                    )}
+                  </td>
+                );
+              });
+
+              return (
+                <tr key={dayObj.day}>
+                  <td
+                    className={`border border-black px-2 font-bold uppercase text-center text-sm bg-white ${
+                      hasSplitSchedule ? 'py-4 print:py-5' : 'py-6 print:py-7'
+                    }`}
+                  >
+                    {dayObj.day}
+                  </td>
+                  {renderedCells}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -327,7 +363,12 @@ export function TimetablePrintSheet({
             { label: 'Teacher', value: teacher.displayName },
             { label: 'Staff ID', value: teacher.staffId },
             { label: 'Subjects', value: subjectCodes || '—' },
-            { label: 'Periods / Week', value: String(teacherEntries.length) },
+            {
+              label: 'Periods / Week',
+              value: String(
+                teacherEntries.reduce((sum, e) => sum + getEntryDurationPeriods(e), 0)
+              ),
+            },
             { label: 'Session', value: sessionName },
             { label: 'Term', value: termName },
             { label: 'School Code', value: school.code },

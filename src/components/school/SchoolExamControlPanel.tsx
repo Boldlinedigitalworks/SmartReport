@@ -241,12 +241,12 @@ export function SchoolExamControlPanel({
           .map((r) => `${r.className}: ${r.error || 'failed'}`)
           .join('; ');
         setFeedback({
-          message: `Published ${outcome.okCount} class(es), ${outcome.failCount} failed (${failedNames}).`,
+          message: `Issued ${outcome.okCount} class(es), ${outcome.failCount} failed (${failedNames}).`,
           kind: outcome.okCount > 0 ? 'error' : 'error',
         });
       } else {
         setFeedback({
-          message: `Successfully published ${outcome.okCount} approved class(es) (${bulkValidation.totalStudents} student(s)).`,
+          message: `Successfully issued ${outcome.okCount} approved class(es) (${bulkValidation.totalStudents} student(s)).`,
           kind: 'success',
         });
       }
@@ -399,8 +399,8 @@ export function SchoolExamControlPanel({
           { label: 'Supplementary Submissions', value: summary.supplementarySubmissions, tone: 'text-violet-700' },
           { label: 'Verified', value: summary.verified, tone: 'text-teal-700' },
           { label: 'Approved', value: summary.approved, tone: 'text-emerald-700' },
-          { label: 'Ready for Publication', value: summary.readyForPublication, tone: 'text-emerald-800' },
-          { label: 'Published', value: summary.published, tone: 'text-[#0F2A44]' },
+          { label: 'Ready to Issue', value: summary.readyForPublication, tone: 'text-emerald-800' },
+          { label: 'Issued', value: summary.published, tone: 'text-[#0F2A44]' },
         ].map((card) => (
           <div key={card.label} className="bg-white border border-slate-200 rounded-lg p-3">
             <p className="text-[11px] font-medium text-slate-500 leading-tight">{card.label}</p>
@@ -498,7 +498,7 @@ export function SchoolExamControlPanel({
                         {row.verificationStatus === 'Published' && (
                           <span className="inline-flex items-center gap-1 text-[10.5px] text-slate-500 font-medium">
                             <Lock className="w-3 h-3" aria-hidden="true" />
-                            Published
+                            Issued
                           </span>
                         )}
                       </div>
@@ -556,9 +556,10 @@ export function SchoolExamControlPanel({
                   setDrillClassId(null);
                   setCorrectionForm(null);
                 }}
-                className="p-1.5 rounded border border-slate-200 hover:bg-slate-50"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <X className="w-4 h-4" aria-hidden="true" />
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                Close
               </button>
             </div>
           </div>
@@ -830,7 +831,7 @@ export function SchoolExamControlPanel({
                   className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800 disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                  Publish Selected ({selectedPublishIds.length})
+                  Issue Selected ({selectedPublishIds.length})
                 </button>
               </div>
             )}
@@ -892,12 +893,12 @@ export function SchoolExamControlPanel({
           {showPublishConfirm && (
             <div className="p-4 border-t border-emerald-200 bg-emerald-50 space-y-3 text-xs">
               <p className="font-bold text-emerald-950">
-                Confirm Centralized Bulk Publication
+                Confirm Centralized Bulk Issuance
               </p>
               <p className="text-emerald-900">
-                Publishing <strong>{bulkValidation.eligible.length}</strong> class(es) covering{' '}
-                <strong>{bulkValidation.totalStudents}</strong> student(s). Each class is published
-                atomically and duplicate publication is prevented.
+                Issuing <strong>{bulkValidation.eligible.length}</strong> class(es) covering{' '}
+                <strong>{bulkValidation.totalStudents}</strong> student(s). Each class is issued
+                atomically and duplicate issuance is prevented.
               </p>
               {bulkValidation.rejected.length > 0 && (
                 <div className="rounded border border-red-200 bg-red-50 p-2 text-red-800">
@@ -918,7 +919,7 @@ export function SchoolExamControlPanel({
                   onClick={() => void handleConfirmBulkPublish()}
                   className="px-4 py-1.5 rounded bg-emerald-700 text-white font-semibold hover:bg-emerald-800 disabled:opacity-50"
                 >
-                  {isWorking ? 'Publishing...' : `Confirm & Publish (${bulkValidation.eligible.length})`}
+                  {isWorking ? 'Issuing...' : `Confirm & Issue (${bulkValidation.eligible.length})`}
                 </button>
               </div>
             </div>

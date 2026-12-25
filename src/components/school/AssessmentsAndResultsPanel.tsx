@@ -45,6 +45,7 @@ import { downloadBatchReportCardsPdf } from '../../utils/pdfReportCard';
 import { makeUniqueId } from '../../utils/security';
 import {
   evaluateTeacherFieldEditability,
+  filterCorrectionsForActor,
   findActivePrincipalSignature,
   findClassWorkflow,
   formatReportCardStatusLabel,
@@ -789,7 +790,7 @@ export function ScoreEntryPanel({
           </p>
         </div>
 
-        {authorizedClasses.length > 0 && !maintenance?.underMaintenance && (canEnterCa || canEnterExam) && (
+        {authorizedClasses.length > 0 && !maintenance?.underMaintenance && (canEnterCa || canEnterExam) && editableStudents.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -833,10 +834,10 @@ export function ScoreEntryPanel({
       <ActionNotice message={error} kind="error" duration="6s" onDismiss={() => setError('')} />
       <ActionNotice message={feedback} kind="success" duration="6s" onDismiss={() => setFeedback('')} />
 
-      {(subjectLockInfo.locked || subjectLockInfo.hasReopenedField) && (
+      {(subjectLockInfo.locked || subjectLockInfo.hasReopenedField || subjectLockInfo.awaitingVerificationEditable) && (
         <div
           className={`flex items-start gap-2.5 rounded-lg border px-4 py-3 text-xs ${
-            subjectLockInfo.hasReopenedField
+            subjectLockInfo.hasReopenedField || subjectLockInfo.awaitingVerificationEditable
               ? 'border-amber-300 bg-amber-50 text-amber-900'
               : 'border-slate-300 bg-slate-50 text-slate-700'
           }`}
@@ -846,6 +847,8 @@ export function ScoreEntryPanel({
             <p className="font-semibold">
               {subjectLockInfo.hasReopenedField
                 ? 'Specific Score Field Reopened for Correction'
+                : subjectLockInfo.awaitingVerificationEditable
+                ? 'Awaiting Exam Officer Verification — Editing Open (Audit-Logged)'
                 : 'Subject Locked for Editing'}
             </p>
             <p className="mt-0.5">
@@ -1116,7 +1119,7 @@ export function ScoreEntryPanel({
         </table>
       </div>
 
-      {!maintenance?.underMaintenance && (canEnterCa || canEnterExam || canSubmit) && (
+      {!maintenance?.underMaintenance && (canEnterCa || canEnterExam || canSubmit) && editableStudents.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-xs text-slate-500">
             {effectiveSelectedIds.length > 0
@@ -1171,6 +1174,14 @@ export function ScoreEntryPanel({
               </button>
             )}
           </div>
+        </div>
+      )}
+      {!maintenance?.underMaintenance && (canEnterCa || canEnterExam || canSubmit) && students.length > 0 && editableStudents.length === 0 && (
+        <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+          <Lock className="w-4 h-4 text-slate-500 shrink-0" aria-hidden="true" />
+          <span>
+            All student scores for this class/subject are locked. Saving drafts, bulk updates, Excel import, and resubmission are disabled. To request a change, use <strong>Corrections</strong>.
+          </span>
         </div>
       )}
 
@@ -1509,7 +1520,7 @@ export function ClassResultsApprovalPanel({
             : 'Class Results & Verification'}
         </h2>
         <p className="text-sm text-slate-600 mt-0.5">
-          Workflow: Draft → Submitted → Verified (Exam Officer) → Report Card Generated → Published (Exam Officer).
+          Workflow: Draft → Submitted → Verified (Exam Officer) → Report Card Generated → Issued (Exam Officer).
         </p>
       </div>
 
@@ -1882,15 +1893,27 @@ export function ReportCardsAndHistoryPanel({
     ['Approved', 'Report Card Generated', 'Published'].includes(rc.status)
   );
   const readyToGenerateClasses = useMemo(() => {
+    const issuedClassIds = new Set(
+      dataset.reportCards
+        .filter(
+          (rc) =>
+            rc.sessionId === dataset.school.activeSessionId &&
+            rc.termId === dataset.school.activeTermId &&
+            rc.status === 'Published' &&
+            rc.isLatest !== false
+        )
+        .map((rc) => rc.classId)
+    );
     const readyAssessments = dataset.assessments.filter(
       (a) =>
         a.sessionId === dataset.school.activeSessionId &&
         a.termId === dataset.school.activeTermId &&
-        (a.status === 'Verified' || a.status === 'Approved')
+        (a.status === 'Verified' || a.status === 'Approved') &&
+        !issuedClassIds.has(a.classId)
     );
     const ids = new Set(readyAssessments.map((a) => a.classId));
     return dataset.classes.filter((c) => ids.has(c.id));
-  }, [dataset.assessments, dataset.classes, dataset.school.activeSessionId, dataset.school.activeTermId]);
+  }, [dataset.assessments, dataset.reportCards, dataset.classes, dataset.school.activeSessionId, dataset.school.activeTermId]);
   const generatedUnpublished = filtered.filter(
     (rc) => rc.status === 'Report Card Generated' || rc.status === 'Approved'
   );
@@ -2078,7 +2101,7 @@ export function ReportCardsAndHistoryPanel({
                       const res = await onPublishSnapshots(targetClassId);
                       if (res && !res.ok) {
                         setActionMsg({
-                          message: res.error || 'Could not publish report cards. Existing records were preserved.',
+                          message: res.error || 'Could not issue report cards. Existing records were preserved.',
                           kind: 'error',
                         });
                         return;
@@ -2088,7 +2111,7 @@ export function ReportCardsAndHistoryPanel({
                         return;
                       }
                       setActionMsg({
-                        message: `Published ${res?.count ?? targetCount} report card(s) for ${targetClassName} to permanent academic history.`,
+                        message: `Issued ${res?.count ?? targetCount} report card(s) for ${targetClassName} to permanent academic history.`,
                         kind: 'success',
                       });
                     } finally {
@@ -2098,7 +2121,7 @@ export function ReportCardsAndHistoryPanel({
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-emerald-700 text-white rounded hover:bg-emerald-800 disabled:opacity-40"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  {isLifecycleWorking ? 'Publishing...' : `Publish ${targetClassName} Cards (${targetCount})`}
+                  {isLifecycleWorking ? 'Issuing...' : `Issue ${targetClassName} Cards (${targetCount})`}
                 </button>
               );
             })()}
@@ -2275,6 +2298,7 @@ export function CorrectionsPanel({
   canHandleCorrections,
   onCreateCorrection,
   onExamOfficerReview,
+  onReturnToTeacher,
   onDecideCorrection,
 }: {
   dataset: SchoolDataset;
@@ -2283,6 +2307,7 @@ export function CorrectionsPanel({
   canAuthorize?: boolean;
   onCreateCorrection: (req: ResultCorrectionRequest) => void;
   onExamOfficerReview?: (req: ResultCorrectionRequest, note: string) => void;
+  onReturnToTeacher?: (req: ResultCorrectionRequest, note: string) => void;
   onExamOfficerCorrect?: (
     req: ResultCorrectionRequest,
     outcome: 'Under Review' | 'Correction Rejected' | 'Awaiting Principal Approval' | 'Rejected',
@@ -2421,9 +2446,20 @@ export function CorrectionsPanel({
 
   const selectedFieldCurrent = selectedRecord ? Number(selectedRecord[field] ?? 0) : 0;
 
+  const visibleCorrections = useMemo(
+    () =>
+      filterCorrectionsForActor({
+        corrections: dataset.corrections,
+        actor,
+        classes: dataset.classes,
+        subjectAssignments: dataset.subjectAssignments,
+      }),
+    [dataset.corrections, actor, dataset.classes, dataset.subjectAssignments]
+  );
+
   const filteredCorrections = useMemo(() => {
     const q = filterQuery.trim().toLowerCase();
-    return dataset.corrections.filter((c) => {
+    return visibleCorrections.filter((c) => {
       const normalized = normalizeCorrectionStatus(c.status);
       if (filterClassId !== 'all' && c.classId !== filterClassId) return false;
       if (filterSubjectId !== 'all' && c.subjectId !== filterSubjectId) return false;
@@ -2434,7 +2470,7 @@ export function CorrectionsPanel({
       }
       return true;
     });
-  }, [dataset.corrections, filterClassId, filterSubjectId, filterStatus, filterQuery]);
+  }, [visibleCorrections, filterClassId, filterSubjectId, filterStatus, filterQuery]);
 
   const handleRequest = (e: React.FormEvent) => {
     e.preventDefault();
@@ -2455,6 +2491,21 @@ export function CorrectionsPanel({
       setError('Provide a clear reason for requesting this score correction.');
       return;
     }
+    const responsibleAsg = (dataset.subjectAssignments ?? []).find(
+      (a) =>
+        a.classId === selectedRecord.classId &&
+        a.subjectId === selectedRecord.subjectId &&
+        a.isActive
+    );
+    const responsibleMember = responsibleAsg
+      ? dataset.members.find((m) => m.uid === responsibleAsg.teacherUid)
+      : dataset.members.find(
+          (m) =>
+            m.status === 'Active' &&
+            (m.assignedSubjectAssignments ?? []).some(
+              (sa) => sa.classId === selectedRecord.classId && sa.subjectId === selectedRecord.subjectId
+            )
+        );
     onCreateCorrection({
       id: makeUniqueId('cor'),
       schoolId: dataset.school.id,
@@ -2475,11 +2526,14 @@ export function CorrectionsPanel({
       requestedByUid: actor.uid,
       requestedByName: actor.displayName,
       requestedAt: new Date().toISOString(),
+      assignedClassMasterUid: selectedClass?.classMasterUid,
+      responsibleTeacherUid: responsibleMember?.uid ?? selectedRecord.teacherUid,
+      responsibleTeacherName: responsibleMember?.displayName,
       status: 'Correction Requested',
     });
     setProposedValue('');
     setReason('');
-    setFeedback('Correction request submitted to the Exam Officer for review.');
+    setFeedback('Correction request submitted via Class Master to the Exam Officer for review.');
   };
 
   const handleOfficerAction = (
@@ -2526,11 +2580,11 @@ export function CorrectionsPanel({
     );
   };
 
-  const pendingOfficerCount = dataset.corrections.filter((c) => {
+  const pendingOfficerCount = visibleCorrections.filter((c) => {
     const st = normalizeCorrectionStatus(c.status);
     return st === 'Correction Requested' || st === 'Under Review';
   }).length;
-  const appliedCount = dataset.corrections.filter(
+  const appliedCount = visibleCorrections.filter(
     (c) => normalizeCorrectionStatus(c.status) === 'Correction Applied'
   ).length;
 
@@ -2561,10 +2615,10 @@ export function CorrectionsPanel({
         </div>
         <div className="bg-white border border-emerald-200 rounded-md p-3.5">
           <p className="font-semibold text-emerald-900">
-            3. Audited &amp; Versioned ({appliedCount} applied)
+            3. Audited &amp; Updated In Place ({appliedCount} applied)
           </p>
           <p className="text-slate-600 mt-0.5">
-            Previously published report cards stay preserved as superseded revisions when a new version is generated.
+            Issued report cards are updated in place with the same permanent ID &amp; QR code while preserving full revision history.
           </p>
         </div>
       </div>
@@ -2584,7 +2638,7 @@ export function CorrectionsPanel({
 
         {approvedRecords.length === 0 ? (
           <p className="text-sm text-slate-600 py-2">
-            No verified or published assessment records exist in your assigned scope yet. Unsubmitted scores can be edited directly under <strong>CA &amp; Exam Entry</strong>.
+            No verified or issued assessment records exist in your assigned scope yet. Unsubmitted scores can be edited directly under <strong>CA &amp; Exam Entry</strong>.
           </p>
         ) : (
           <>
@@ -2761,6 +2815,19 @@ export function CorrectionsPanel({
                 className="flex-1 px-3 py-2 border border-slate-300 rounded text-sm"
               />
               <button
+                type="button"
+                onClick={() => {
+                  setProposedValue('');
+                  setReason('');
+                  setReqSearch('');
+                  setError('');
+                  setFeedback('');
+                }}
+                className="px-4 py-2 text-sm font-medium border border-slate-300 bg-white text-slate-700 rounded hover:bg-slate-50 whitespace-nowrap"
+              >
+                Cancel
+              </button>
+              <button
                 type="submit"
                 disabled={!selectedRecord}
                 className="px-4 py-2 text-sm font-medium bg-blue-900 text-white rounded hover:bg-blue-800 disabled:opacity-40 whitespace-nowrap"
@@ -2929,6 +2996,21 @@ export function CorrectionsPanel({
                                 className="px-2.5 py-1 text-xs font-medium border border-blue-300 text-blue-900 rounded hover:bg-blue-50 whitespace-nowrap"
                               >
                                 Review
+                              </button>
+                            )}
+                            {onReturnToTeacher && c.status !== 'Returned to Teacher' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const note =
+                                    (officerNotes[c.id] ?? '').trim() ||
+                                    'Returned to Subject Teacher for score edit';
+                                  onReturnToTeacher(c, note);
+                                  setFeedback(`Correction for ${c.studentName} returned to Subject Teacher.`);
+                                }}
+                                className="px-2.5 py-1 text-xs font-medium border border-amber-400 text-amber-900 rounded hover:bg-amber-50 whitespace-nowrap"
+                              >
+                                Return to Teacher
                               </button>
                             )}
                             <button
@@ -3238,7 +3320,7 @@ export function MonitoringPanel({
             <option value="Under Verification">Under Verification</option>
             <option value="Verified">Verified</option>
             <option value="Approved">Approved</option>
-            <option value="Published">Published</option>
+            <option value="Published">Issued</option>
           </select>
         </div>
       </div>

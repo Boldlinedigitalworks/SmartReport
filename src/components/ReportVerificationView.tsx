@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
-import { AlertTriangle, ArrowLeft, CheckCircle2, ShieldCheck, XCircle } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, ShieldCheck, WifiOff, XCircle } from 'lucide-react';
 import { db } from '../lib/firebase';
 import type { ReportVerificationRecord } from '../types/smartreport';
 
@@ -14,12 +14,14 @@ export function ReportVerificationView({
   const [loading, setLoading] = useState(true);
   const [record, setRecord] = useState<ReportVerificationRecord | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const [networkError, setNetworkError] = useState(false);
 
   useEffect(() => {
     let active = true;
     const run = async () => {
       setLoading(true);
       setNotFound(false);
+      setNetworkError(false);
       setRecord(null);
       if (!verificationRef || verificationRef === 'invalid' || !/^[a-zA-Z0-9_-]{8,128}$/.test(verificationRef)) {
         if (active) {
@@ -36,8 +38,15 @@ export function ReportVerificationView({
         } else {
           setRecord(snap.data() as ReportVerificationRecord);
         }
-      } catch {
-        if (active) setNotFound(true);
+      } catch (err) {
+        const code = (err as { code?: string })?.code ?? '';
+        if (active) {
+          if (code === 'unavailable' || code === 'deadline-exceeded') {
+            setNetworkError(true);
+          } else {
+            setNotFound(true);
+          }
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -55,7 +64,7 @@ export function ReportVerificationView({
           <ShieldCheck className="w-7 h-7 shrink-0 text-emerald-300" aria-hidden="true" />
           <div>
             <h1 className="text-lg font-bold tracking-tight">SmartReport Verification</h1>
-            <p className="text-xs text-slate-200">Official Published Report Card Authenticity Check</p>
+            <p className="text-xs text-slate-200">Official Report Card Authenticity Check</p>
           </div>
         </div>
 
@@ -64,19 +73,34 @@ export function ReportVerificationView({
             <div className="py-10 text-center text-sm text-slate-500">
               Verifying report reference...
             </div>
+          ) : networkError ? (
+            <div className="text-center space-y-3 py-6">
+              <WifiOff className="w-12 h-12 text-amber-600 mx-auto" aria-hidden="true" />
+              <h2 className="text-lg font-bold text-slate-900">Unable to Verify Right Now</h2>
+              <p className="text-sm text-slate-600">
+                Please check your internet connection and scan or reload this verification link again.
+              </p>
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center justify-center px-4 py-2 rounded-lg bg-[#0F2A44] text-white text-xs font-semibold hover:bg-[#163A5F]"
+              >
+                Try Again
+              </button>
+            </div>
           ) : notFound || !record ? (
             <div className="text-center space-y-3 py-6">
               <XCircle className="w-12 h-12 text-red-600 mx-auto" aria-hidden="true" />
-              <h2 className="text-lg font-bold text-slate-900">Report Not Found or Invalid</h2>
+              <h2 className="text-lg font-bold text-slate-900">Report Not Found or Unissued</h2>
               <p className="text-sm text-slate-600">
-                No published SmartReport record matches reference{' '}
-                <span className="font-mono text-slate-800">{verificationRef}</span>. Unpublished or altered cards cannot be verified.
+                No officially issued SmartReport record matches reference{' '}
+                <span className="font-mono text-slate-800 break-all">{verificationRef}</span>. Unissued, invalid, or altered report cards cannot be verified.
               </p>
             </div>
           ) : (
             <>
               <div
-                className={`p-4 rounded-xl border flex items-start gap-3 ${
+                className={`p-5 rounded-xl border text-center space-y-2 ${
                   record.status === 'Valid'
                     ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
                     : record.status === 'Superseded'
@@ -85,45 +109,46 @@ export function ReportVerificationView({
                 }`}
               >
                 {record.status === 'Valid' ? (
-                  <CheckCircle2 className="w-6 h-6 shrink-0 text-emerald-700 mt-0.5" aria-hidden="true" />
+                  <CheckCircle2 className="w-10 h-10 mx-auto text-emerald-700" aria-hidden="true" />
                 ) : record.status === 'Superseded' ? (
-                  <AlertTriangle className="w-6 h-6 shrink-0 text-amber-700 mt-0.5" aria-hidden="true" />
+                  <AlertTriangle className="w-10 h-10 mx-auto text-amber-700" aria-hidden="true" />
                 ) : (
-                  <XCircle className="w-6 h-6 shrink-0 text-red-700 mt-0.5" aria-hidden="true" />
+                  <XCircle className="w-10 h-10 mx-auto text-red-700" aria-hidden="true" />
                 )}
-                <div>
-                  <p className="font-bold text-sm">
-                    {record.status === 'Valid'
-                      ? 'Valid & Officially Published'
-                      : record.status === 'Superseded'
-                      ? 'Superseded Revision (Outdated Copy)'
-                      : 'Revoked Report Card'}
-                  </p>
-                  <p className="text-xs mt-0.5 opacity-90">
-                    {record.status === 'Valid'
-                      ? 'This report card matches the latest authentic published record issued by the school.'
-                      : record.status === 'Superseded'
-                      ? 'An updated revision has been published after an approved correction. Ask the school for the latest copy.'
-                      : 'This report card has been revoked and is no longer valid.'}
-                  </p>
-                </div>
+                <p className="text-2xl font-black tracking-wide uppercase">
+                  {record.status === 'Valid'
+                    ? 'APPROVED'
+                    : record.status === 'Superseded'
+                    ? 'SUPERSEDED'
+                    : 'WITHDRAWN'}
+                </p>
+                <p className="text-xs opacity-90 max-w-sm mx-auto">
+                  {record.status === 'Valid'
+                    ? 'This report card is authentic and officially issued by the school.'
+                    : record.status === 'Superseded'
+                    ? 'This copy has been superseded by an updated revision. Contact the school for the latest issued copy.'
+                    : 'This report card has been withdrawn and is no longer valid.'}
+                </p>
               </div>
 
               <dl className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden text-sm">
                 {[
-                  { label: 'School', value: `${record.schoolName} (${record.schoolCode})` },
+                  { label: 'School', value: `${record.schoolName}${record.schoolCode ? ` (${record.schoolCode})` : ''}` },
                   { label: 'Student Name', value: record.studentName },
-                  { label: 'Student ID (Masked)', value: record.maskedStudentId },
-                  { label: 'Class', value: record.className },
-                  { label: 'Academic Session', value: record.sessionName },
-                  { label: 'Term', value: record.termName },
-                  { label: 'Revision', value: `Rev ${record.revisionNumber}` },
+                  {
+                    label: 'Verification Status',
+                    value:
+                      record.status === 'Valid'
+                        ? 'APPROVED — Officially Issued'
+                        : record.status === 'Superseded'
+                        ? 'SUPERSEDED — Outdated Copy'
+                        : 'WITHDRAWN — Invalid',
+                  },
                   { label: 'Reference Code', value: record.ref },
-                  { label: 'Published Date', value: new Date(record.publishedAt).toLocaleDateString() },
                 ].map((row) => (
-                  <div key={row.label} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <div key={row.label} className="px-4 py-3 flex items-center justify-between gap-3">
                     <dt className="text-xs font-medium text-slate-500">{row.label}</dt>
-                    <dd className="font-semibold text-slate-900 text-right font-mono text-xs sm:text-sm break-all">
+                    <dd className="font-semibold text-slate-900 text-right text-xs sm:text-sm break-all">
                       {row.value}
                     </dd>
                   </div>
@@ -131,7 +156,7 @@ export function ReportVerificationView({
               </dl>
 
               <p className="text-[11px] text-slate-500 text-center">
-                For student privacy, individual subject scores, grades, and rankings are never exposed on the public verification page.
+                To protect student privacy, examination marks, averages, positions, and academic records are never exposed on the public verification page.
               </p>
             </>
           )}
@@ -149,3 +174,4 @@ export function ReportVerificationView({
     </div>
   );
 }
+

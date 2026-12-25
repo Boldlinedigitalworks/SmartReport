@@ -38,6 +38,7 @@ import {
   canTransitionTimetableStatus,
   canViewAllTimetables,
   filterTimetableEntriesForViewer,
+  formatPeriodSpanLabel,
   generateTimetableEntries,
   getActiveTeachersForClassSubject,
   getApplicableClassesForConfig,
@@ -46,7 +47,10 @@ import {
   getAuthorizedClassMasterIds,
   getAuthorizedTeachersForTimetableViewer,
   getDaySchedule,
+  getEntryDurationPeriods,
+  getEntryOccupiedPeriods,
   getPublishedTimetableForTerm,
+  validateDoublePeriodPlacement,
   validateTimetable,
   type TimetableViewerAccessMode,
 } from '../../utils/timetableEngine';
@@ -287,6 +291,7 @@ export function TimetableManagementPanel({
   } | null>(null);
   const [slotSubjectId, setSlotSubjectId] = useState('');
   const [slotTeacherUid, setSlotTeacherUid] = useState('');
+  const [slotDurationPeriods, setSlotDurationPeriods] = useState<1 | 2>(1);
 
   // Print preview modal
   const [showPrintPreview, setShowPrintPreview] = useState(false);
@@ -614,20 +619,46 @@ export function TimetableManagementPanel({
       setFeedback({ kind: 'err', text: 'Published and Superseded versions are read-only. Create a new version to edit.' });
       return;
     }
-    const withoutSlot = selectedRecord.entries.filter(
-      (e) =>
-        !(
-          e.classId === editingSlot.classId &&
-          e.day === editingSlot.day &&
-          e.periodNumber === editingSlot.periodNumber
-        )
-    );
-    let nextEntries = withoutSlot;
+
+    let endTime = editingSlot.endTime;
+    let endPeriodNumber: number | undefined;
+    let targetOccupied = [editingSlot.periodNumber];
+
     if (!clearSlot) {
       if (!slotSubjectId || !slotTeacherUid) {
         setFeedback({ kind: 'err', text: 'Select both an approved subject and an authorized active teacher.' });
         return;
       }
+      if (slotDurationPeriods === 2) {
+        const dblCheck = validateDoublePeriodPlacement({
+          config: selectedRecord.configSnapshot,
+          day: editingSlot.day,
+          startPeriod: editingSlot.periodNumber,
+        });
+        if (!dblCheck.ok || !dblCheck.endSlot) {
+          setFeedback({
+            kind: 'err',
+            text: dblCheck.reason ?? 'A double period cannot be placed in this slot.',
+          });
+          return;
+        }
+        endTime = dblCheck.endSlot.endTime;
+        endPeriodNumber = dblCheck.endSlot.periodNumber;
+        targetOccupied = [editingSlot.periodNumber, dblCheck.endSlot.periodNumber];
+      }
+    } else if (editingSlot.existingEntry) {
+      targetOccupied = getEntryOccupiedPeriods(editingSlot.existingEntry);
+    }
+
+    const withoutSlot = selectedRecord.entries.filter((e) => {
+      if (e.classId !== editingSlot.classId || e.day !== editingSlot.day) return true;
+      if (editingSlot.existingEntry && e.id === editingSlot.existingEntry.id) return false;
+      const eOcc = getEntryOccupiedPeriods(e);
+      return !eOcc.some((p) => targetOccupied.includes(p));
+    });
+
+    let nextEntries = withoutSlot;
+    if (!clearSlot) {
       const teacher = memberMap.get(slotTeacherUid);
       const newEntry: TimetableEntry = {
         id: editingSlot.existingEntry?.id ?? makeUniqueId('tte'),
@@ -638,7 +669,9 @@ export function TimetableManagementPanel({
         day: editingSlot.day,
         periodNumber: editingSlot.periodNumber,
         startTime: editingSlot.startTime,
-        endTime: editingSlot.endTime,
+        endTime,
+        durationPeriods: slotDurationPeriods,
+        ...(slotDurationPeriods === 2 && endPeriodNumber ? { endPeriodNumber } : {}),
         isManualAdjustment: true,
       };
       nextEntries = [...withoutSlot, newEntry];
@@ -658,17 +691,21 @@ export function TimetableManagementPanel({
       updatedAt: new Date().toISOString(),
     };
     const cls = classMap.get(editingSlot.classId);
+    const spanText =
+      slotDurationPeriods === 2 && !clearSlot
+        ? `Periods ${editingSlot.periodNumber}–${editingSlot.periodNumber + 1} (Double)`
+        : `Period ${editingSlot.periodNumber}`;
     onSaveTimetable(
       updated,
       clearSlot ? 'Cleared Timetable Slot' : 'Manual Timetable Adjustment',
-      `${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : editingSlot.classId} — ${editingSlot.day} Period ${editingSlot.periodNumber}`
+      `${cls ? formatClassFullLabel(cls.name, cls.arm, cls.departmentCode) : editingSlot.classId} — ${editingSlot.day} ${spanText}`
     );
     setEditingSlot(null);
     setFeedback({
       kind: validation.errorCount > 0 ? 'err' : 'ok',
       text: clearSlot
         ? 'Period cleared and timetable revalidated.'
-        : `Period updated (${validation.errorCount} error(s), ${validation.warningCount} warning(s)).`,
+        : `${spanText} updated (${validation.errorCount} error(s), ${validation.warningCount} warning(s)).`,
     });
   };
 
@@ -1412,13 +1449,28 @@ export function TimetableManagementPanel({
                   — {canEditSelectedRecord ? 'Click any slot to adjust manually' : 'Read-only published/archived version'}
                 </p>
                 <span className="text-[11px] text-slate-500">
-                  {selectedRecord.entries.filter((e) => e.classId === editableClassId).length} scheduled period(s)
+                  {selectedRecord.entries
+                    .filter((e) => e.classId === editableClassId)
+                    .reduce((sum, e) => sum + getEntryDurationPeriods(e), 0)}{' '}
+                  scheduled period(s)
                 </span>
               </div>
 
               {selectedRecord.configSnapshot.workingDays.map((day) => {
                 const daySched = getDaySchedule(selectedRecord.configSnapshot, day);
                 if (!daySched) return null;
+                const coveredPeriods = new Set<number>();
+                for (const ent of selectedRecord.entries) {
+                  if (ent.classId !== editableClassId || ent.day !== day) continue;
+                  if (getEntryDurationPeriods(ent) === 2) {
+                    const dbl = validateDoublePeriodPlacement({
+                      config: selectedRecord.configSnapshot,
+                      day,
+                      startPeriod: ent.periodNumber,
+                    });
+                    if (dbl.ok) coveredPeriods.add(ent.periodNumber + 1);
+                  }
+                }
                 return (
                   <div key={day} className="space-y-1">
                     <p className="text-[11px] font-bold uppercase text-slate-700">{day}</p>
@@ -1439,12 +1491,25 @@ export function TimetableManagementPanel({
                             </div>
                           );
                         }
+                        if (coveredPeriods.has(slot.periodNumber)) {
+                          return null;
+                        }
                         const entry = selectedRecord.entries.find(
                           (e) =>
                             e.classId === editableClassId &&
                             e.day === day &&
                             e.periodNumber === slot.periodNumber
                         );
+                        const isDouble = Boolean(
+                          entry &&
+                            getEntryDurationPeriods(entry) === 2 &&
+                            validateDoublePeriodPlacement({
+                              config: selectedRecord.configSnapshot,
+                              day,
+                              startPeriod: entry.periodNumber,
+                            }).ok
+                        );
+                        const occPeriods = entry ? getEntryOccupiedPeriods(entry) : [slot.periodNumber];
                         const sub = entry ? subjectMap.get(entry.subjectId) : undefined;
                         const hasConflict =
                           entry &&
@@ -1452,7 +1517,8 @@ export function TimetableManagementPanel({
                             (c) =>
                               c.severity === 'error' &&
                               c.day === day &&
-                              c.periodNumber === slot.periodNumber &&
+                              c.periodNumber !== undefined &&
+                              occPeriods.includes(c.periodNumber) &&
                               (c.classId === editableClassId || c.teacherUid === entry.teacherUid)
                           );
                         return (
@@ -1471,18 +1537,28 @@ export function TimetableManagementPanel({
                               });
                               setSlotSubjectId(entry?.subjectId ?? '');
                               setSlotTeacherUid(entry?.teacherUid ?? '');
+                              setSlotDurationPeriods(entry ? getEntryDurationPeriods(entry) : 1);
                             }}
                             className={`text-left border rounded-lg px-2 py-2 transition ${
+                              isDouble ? 'col-span-2' : ''
+                            } ${
                               hasConflict
                                 ? 'bg-rose-50 border-rose-300'
                                 : entry
-                                ? 'bg-white border-slate-300 hover:border-slate-900'
+                                ? isDouble
+                                  ? 'bg-sky-50/60 border-[#0F2A44]/40 hover:border-slate-900'
+                                  : 'bg-white border-slate-300 hover:border-slate-900'
                                 : 'bg-slate-50/70 border-dashed border-slate-300 hover:border-slate-600'
                             } disabled:opacity-80 disabled:cursor-default`}
                           >
-                            <div className="flex items-center justify-between text-[9px] text-slate-500 tabular-nums">
-                              <span className="font-bold">P{slot.periodNumber}</span>
-                              <span>{slot.startTime}</span>
+                            <div className="flex items-center justify-between text-[9px] text-slate-500 tabular-nums gap-1">
+                              <span className="font-bold">
+                                {isDouble && entry ? formatPeriodSpanLabel(entry) : `P${slot.periodNumber}`}
+                                {isDouble ? ' · Double' : ''}
+                              </span>
+                              <span>
+                                {isDouble && entry ? `${entry.startTime}–${entry.endTime}` : slot.startTime}
+                              </span>
                             </div>
                             {entry ? (
                               <>
@@ -2077,6 +2153,36 @@ export function TimetableManagementPanel({
                     No active teacher is assigned to this subject in Staff Assignment Centre.
                   </p>
                 )}
+            </label>
+
+            <label className="block text-xs font-medium text-slate-700 space-y-1">
+              <span>Period Duration</span>
+              <select
+                value={slotDurationPeriods}
+                onChange={(e) => setSlotDurationPeriods(Number(e.target.value) === 2 ? 2 : 1)}
+                className="w-full border border-slate-300 rounded-lg px-3 py-2 text-xs bg-white"
+              >
+                <option value={1}>Single Period (P{editingSlot.periodNumber})</option>
+                <option value={2}>
+                  Double Period (P{editingSlot.periodNumber}–{editingSlot.periodNumber + 1})
+                </option>
+              </select>
+              {slotDurationPeriods === 2 &&
+                selectedRecord &&
+                (() => {
+                  const dbl = validateDoublePeriodPlacement({
+                    config: selectedRecord.configSnapshot,
+                    day: editingSlot.day,
+                    startPeriod: editingSlot.periodNumber,
+                  });
+                  return dbl.ok ? (
+                    <p className="text-[11px] text-emerald-700">
+                      Spans Period {editingSlot.periodNumber}–{editingSlot.periodNumber + 1} ({dbl.startSlot?.startTime}–{dbl.endSlot?.endTime}).
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-rose-700 font-medium">{dbl.reason}</p>
+                  );
+                })()}
             </label>
 
             <div className="flex items-center justify-between pt-2 border-t border-slate-100">

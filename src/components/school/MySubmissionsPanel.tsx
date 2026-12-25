@@ -16,7 +16,7 @@ const STATUS_OPTIONS = [
   { value: 'Verified', label: 'Verified' },
   { value: 'Approved', label: 'Approved' },
   { value: 'Report Card Generated', label: 'Report Card Generated' },
-  { value: 'Published', label: 'Published' },
+  { value: 'Published', label: 'Issued' },
   { value: 'Returned for correction', label: 'Returned for correction' },
   { value: 'Draft', label: 'Drafts Only' },
 ] as const;
@@ -179,7 +179,7 @@ export function MySubmissionsPanel({
             Approved: <strong className="text-slate-900">{batch.approvedCount}</strong>
           </span>
           <span>
-            Published: <strong className="text-slate-900">{batch.publishedCount}</strong>
+            Issued: <strong className="text-slate-900">{batch.publishedCount}</strong>
           </span>
           {batch.returnedCount > 0 && (
             <span className="text-red-700 font-medium">

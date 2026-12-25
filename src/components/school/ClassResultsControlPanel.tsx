@@ -555,10 +555,13 @@ export function ClassResultsControlPanel({
                   </p>
                   <p className="text-slate-500">
                     Status: <StatusText status={req.status} className="text-[11px]" />
+                    {req.responsibleTeacherName ? ` · Teacher: ${req.responsibleTeacherName}` : ''}
+                    {req.requestedByName ? ` · Requested by: ${req.requestedByName}` : ''}
                   </p>
                 </div>
                 {onForwardCorrectionToExamOfficer &&
-                  req.status === 'Resubmitted to Class Master' && (
+                  (req.status === 'Resubmitted to Class Master' ||
+                    (req.status === 'Correction Requested' && !req.isExamOfficerInitiated)) && (
                     <button
                       type="button"
                       disabled={isWorking}

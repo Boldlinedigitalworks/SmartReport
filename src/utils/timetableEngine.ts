@@ -207,6 +207,69 @@ export function getTeachingSlotsForDay(
     .sort((a, b) => a.periodNumber - b.periodNumber);
 }
 
+export function getEntryDurationPeriods(entry: Pick<TimetableEntry, 'periodNumber' | 'durationPeriods' | 'endPeriodNumber'>): 1 | 2 {
+  if (entry.durationPeriods === 2) return 2;
+  if (typeof entry.endPeriodNumber === 'number' && entry.endPeriodNumber === entry.periodNumber + 1) {
+    return 2;
+  }
+  return 1;
+}
+
+export function getEntryOccupiedPeriods(entry: Pick<TimetableEntry, 'periodNumber' | 'durationPeriods' | 'endPeriodNumber'>): number[] {
+  return getEntryDurationPeriods(entry) === 2
+    ? [entry.periodNumber, entry.periodNumber + 1]
+    : [entry.periodNumber];
+}
+
+export function formatPeriodSpanLabel(entry: Pick<TimetableEntry, 'periodNumber' | 'durationPeriods' | 'endPeriodNumber'>): string {
+  return getEntryDurationPeriods(entry) === 2
+    ? `P${entry.periodNumber}–${entry.periodNumber + 1}`
+    : `P${entry.periodNumber}`;
+}
+
+export function validateDoublePeriodPlacement(params: {
+  config: TimetableConfig;
+  day: TimetableWeekday;
+  startPeriod: number;
+}): {
+  ok: boolean;
+  startSlot?: TimetablePeriodSlot;
+  endSlot?: TimetablePeriodSlot;
+  reason?: string;
+} {
+  const { config, day, startPeriod } = params;
+  const daySched = getDaySchedule(config, day);
+  if (!daySched) {
+    return { ok: false, reason: `${day} is not configured in the school timetable.` };
+  }
+  const startIdx = daySched.slots.findIndex((s) => !s.isBreak && s.periodNumber === startPeriod);
+  if (startIdx < 0) {
+    return { ok: false, reason: `Period ${startPeriod} does not exist on ${day}.` };
+  }
+  const endIdx = daySched.slots.findIndex((s) => !s.isBreak && s.periodNumber === startPeriod + 1);
+  if (endIdx < 0) {
+    return {
+      ok: false,
+      startSlot: daySched.slots[startIdx],
+      reason: `Cannot schedule a double period starting at Period ${startPeriod} on ${day} because Period ${startPeriod + 1} does not exist.`,
+    };
+  }
+  const hasBreakBetween = daySched.slots.slice(startIdx + 1, endIdx).some((s) => s.isBreak);
+  if (hasBreakBetween) {
+    const brk = daySched.slots.slice(startIdx + 1, endIdx).find((s) => s.isBreak);
+    return {
+      ok: false,
+      startSlot: daySched.slots[startIdx],
+      reason: `Cannot span a double period across break "${brk?.breakName || 'Break'}" between Period ${startPeriod} and Period ${startPeriod + 1} on ${day}.`,
+    };
+  }
+  return {
+    ok: true,
+    startSlot: daySched.slots[startIdx],
+    endSlot: daySched.slots[endIdx],
+  };
+}
+
 export function getApplicableClassesForConfig(
   classes: SchoolClass[],
   config: TimetableConfig
@@ -490,52 +553,82 @@ export function validateTimetable(params: {
       });
     }
 
-    // Accumulate collision buckets
-    if (entry.teacherUid) {
-      const tk = `${entry.teacherUid}__${entry.day}__${entry.periodNumber}`;
-      const bucket = teacherSlotMap.get(tk) ?? [];
-      bucket.push(entry);
-      teacherSlotMap.set(tk, bucket);
+    // Check double-period structural validity (must have consecutive period with no break between)
+    const entryDuration = getEntryDurationPeriods(entry);
+    if (entryDuration === 2) {
+      const dblCheck = validateDoublePeriodPlacement({
+        config,
+        day: entry.day,
+        startPeriod: entry.periodNumber,
+      });
+      if (!dblCheck.ok) {
+        conflicts.push({
+          id: `cf_dblslot_${entry.id}`,
+          code: dblCheck.reason?.includes('break') ? 'LESSON_IN_BREAK' : 'INVALID_PERIOD_TIME',
+          severity: 'error',
+          day: entry.day,
+          periodNumber: entry.periodNumber,
+          classId: entry.classId,
+          subjectId: entry.subjectId,
+          teacherUid: entry.teacherUid,
+          message: `${cLabel} — ${sLabel} (${formatPeriodSpanLabel(entry)}): ${dblCheck.reason}`,
+        });
+      }
     }
-    const ck = `${entry.classId}__${entry.day}__${entry.periodNumber}`;
-    const cBucket = classSlotMap.get(ck) ?? [];
-    cBucket.push(entry);
-    classSlotMap.set(ck, cBucket);
+
+    // Accumulate collision buckets across every occupied period (handles single and double periods)
+    const occupiedPeriods = getEntryOccupiedPeriods(entry);
+    for (const occPeriod of occupiedPeriods) {
+      if (entry.teacherUid) {
+        const tk = `${entry.teacherUid}__${entry.day}__${occPeriod}`;
+        const bucket = teacherSlotMap.get(tk) ?? [];
+        bucket.push(entry);
+        teacherSlotMap.set(tk, bucket);
+      }
+      const ck = `${entry.classId}__${entry.day}__${occPeriod}`;
+      const cBucket = classSlotMap.get(ck) ?? [];
+      cBucket.push(entry);
+      classSlotMap.set(ck, cBucket);
+    }
 
     const pairKey = `${entry.classId}__${entry.subjectId}`;
-    scheduledClassSubjectCounts.set(pairKey, (scheduledClassSubjectCounts.get(pairKey) ?? 0) + 1);
+    scheduledClassSubjectCounts.set(pairKey, (scheduledClassSubjectCounts.get(pairKey) ?? 0) + entryDuration);
   }
 
   // 3. Teacher double-booking
-  for (const [, bucket] of teacherSlotMap) {
+  for (const [key, bucket] of teacherSlotMap) {
     if (bucket.length > 1) {
       const first = bucket[0];
+      const [, dayStr, periodStr] = key.split('__');
+      const conflictPeriod = Number(periodStr) || first.periodNumber;
       const classesList = bucket.map((b) => labelClass(b.classId)).join(' and ');
       conflicts.push({
-        id: `cf_tdbl_${first.teacherUid}_${first.day}_${first.periodNumber}`,
+        id: `cf_tdbl_${first.teacherUid}_${dayStr}_${conflictPeriod}`,
         code: 'TEACHER_DOUBLE_BOOKED',
         severity: 'error',
-        day: first.day,
-        periodNumber: first.periodNumber,
+        day: (dayStr as TimetableWeekday) || first.day,
+        periodNumber: conflictPeriod,
         teacherUid: first.teacherUid,
-        message: `${labelTeacher(first.teacherUid, first.teacherName)} is double-booked on ${first.day} Period ${first.periodNumber} across ${classesList}.`,
+        message: `${labelTeacher(first.teacherUid, first.teacherName)} is double-booked on ${dayStr} Period ${conflictPeriod} across ${classesList}.`,
       });
     }
   }
 
   // 4. Class double-booking
-  for (const [, bucket] of classSlotMap) {
+  for (const [key, bucket] of classSlotMap) {
     if (bucket.length > 1) {
       const first = bucket[0];
+      const [, dayStr, periodStr] = key.split('__');
+      const conflictPeriod = Number(periodStr) || first.periodNumber;
       const subjectsList = bucket.map((b) => labelSubject(b.subjectId)).join(' and ');
       conflicts.push({
-        id: `cf_cdbl_${first.classId}_${first.day}_${first.periodNumber}`,
+        id: `cf_cdbl_${first.classId}_${dayStr}_${conflictPeriod}`,
         code: 'CLASS_DOUBLE_BOOKED',
         severity: 'error',
-        day: first.day,
-        periodNumber: first.periodNumber,
+        day: (dayStr as TimetableWeekday) || first.day,
+        periodNumber: conflictPeriod,
         classId: first.classId,
-        message: `${labelClass(first.classId)} has two subjects scheduled on ${first.day} Period ${first.periodNumber}: ${subjectsList}.`,
+        message: `${labelClass(first.classId)} has overlapping subjects scheduled on ${dayStr} Period ${conflictPeriod}: ${subjectsList}.`,
       });
     }
   }
@@ -605,6 +698,36 @@ export function generateTimetableEntries(params: {
   for (const entry of preservedEntries) {
     const alloc = allocByKey.get(`${entry.classId}__${entry.subjectId}`);
     if (!alloc || alloc.teacherUid !== entry.teacherUid) continue;
+    const dur = getEntryDurationPeriods(entry);
+    if (dur === 2) {
+      const dbl = validateDoublePeriodPlacement({
+        config,
+        day: entry.day,
+        startPeriod: entry.periodNumber,
+      });
+      if (!dbl.ok || !dbl.startSlot || !dbl.endSlot) continue;
+      const ck1 = `${entry.classId}__${entry.day}__${dbl.startSlot.periodNumber}`;
+      const ck2 = `${entry.classId}__${entry.day}__${dbl.endSlot.periodNumber}`;
+      const tk1 = `${entry.teacherUid}__${entry.day}__${dbl.startSlot.periodNumber}`;
+      const tk2 = `${entry.teacherUid}__${entry.day}__${dbl.endSlot.periodNumber}`;
+      if (classBusy.has(ck1) || classBusy.has(ck2) || teacherBusy.has(tk1) || teacherBusy.has(tk2)) continue;
+      classBusy.add(ck1);
+      classBusy.add(ck2);
+      teacherBusy.add(tk1);
+      teacherBusy.add(tk2);
+      const pairKey = `${entry.classId}__${entry.subjectId}`;
+      subjectWeeklyCount.set(pairKey, (subjectWeeklyCount.get(pairKey) ?? 0) + 2);
+      const sdKey = `${pairKey}__${entry.day}`;
+      subjectDayCount.set(sdKey, (subjectDayCount.get(sdKey) ?? 0) + 2);
+      placed.push({
+        ...entry,
+        startTime: dbl.startSlot.startTime,
+        endTime: dbl.endSlot.endTime,
+        durationPeriods: 2,
+        endPeriodNumber: dbl.endSlot.periodNumber,
+      });
+      continue;
+    }
     const validSlots = getTeachingSlotsForDay(config, entry.day);
     const matchingSlot = validSlots.find((s) => s.periodNumber === entry.periodNumber);
     if (!matchingSlot) continue;
@@ -621,6 +744,7 @@ export function generateTimetableEntries(params: {
       ...entry,
       startTime: matchingSlot.startTime,
       endTime: matchingSlot.endTime,
+      durationPeriods: 1,
     });
   }
 

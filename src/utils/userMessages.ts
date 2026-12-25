@@ -71,7 +71,12 @@ export function toUserFriendlyMessage(
   if (code === 'resource-exhausted') {
     return 'The daily service limit has been reached. Your school records remain safe. Please try again later.';
   }
-  if (code === 'network-request-failed') {
+  if (
+    code === 'network-request-failed' ||
+    code === 'auth/network-request-failed' ||
+    code === 'unavailable' ||
+    code === 'deadline-exceeded'
+  ) {
     return 'Unable to connect right now. Please check your internet connection and try again.';
   }
   if (code === 'permission-denied') {

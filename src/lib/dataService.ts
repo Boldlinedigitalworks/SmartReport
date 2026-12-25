@@ -17,8 +17,32 @@ import {
 import {
   db,
   handleFirestoreError,
+  isTransientConnectionError,
   OperationType,
 } from './firebase';
+
+async function retryTransientRead<T>(
+  operation: () => Promise<T>,
+  maxAttempts = 3
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (
+        !isTransientConnectionError(error) ||
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        attempt === maxAttempts - 1
+      ) {
+        throw error;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 900 * (attempt + 1)));
+    }
+  }
+  throw lastError;
+}
 import type {
   AcademicArm,
   AcademicSession,
@@ -214,7 +238,7 @@ export async function getUserSchoolLink(
 ): Promise<{ uid: string; schoolId: string; environment: PlatformEnvironment; schoolName?: string } | null> {
   const path = `user_school_links/${uid}`;
   try {
-    const snap = await getDoc(doc(db, 'user_school_links', uid));
+    const snap = await retryTransientRead(() => getDoc(doc(db, 'user_school_links', uid)));
     if (!snap.exists()) return null;
     return snap.data() as {
       uid: string;
@@ -258,7 +282,7 @@ export async function lookupStaffAuthEmailByStaffId(
   const normalized = staffId.trim().toLowerCase();
   if (!normalized) return null;
   const hash = await sha256Hex(normalized);
-  const snap = await getDoc(doc(db, 'staff_id_index', hash));
+  const snap = await retryTransientRead(() => getDoc(doc(db, 'staff_id_index', hash)));
   if (!snap.exists()) return null;
   return snap.data() as {
     authEmail: string;
@@ -633,6 +657,7 @@ export async function loadSchoolDataset(
     isPlatformOwner?: boolean;
     canViewDraftTimetables?: boolean;
     canViewUnpublishedReportCards?: boolean;
+    canViewAllCorrections?: boolean;
   }
 ): Promise<SchoolDataset | null> {
   const root = schoolRootPath(env, schoolId);
@@ -659,6 +684,24 @@ export async function loadSchoolDataset(
       options?.canViewDraftTimetables ?? readScopes.canViewAllTimetables;
     const canViewUnpublishedReportCards =
       options?.canViewUnpublishedReportCards ?? readScopes.canViewUnpublishedReportCards;
+    const canViewAllCorrections =
+      options?.canViewAllCorrections ?? readScopes.canViewAllCorrections;
+
+    // Fetch classes first when we need scoped Class Master correction queries
+    const classesPreloaded = !canViewAllCorrections
+      ? await loadSub<SchoolClass>('classes', 100)
+      : null;
+    const actorUid = options?.actorUid ?? '';
+    const classMasterClassIds = !canViewAllCorrections && actorUid
+      ? Array.from(
+          new Set([
+            ...(actorMember?.classMasterClassIds ?? []),
+            ...(classesPreloaded ?? [])
+              .filter((c) => c.classMasterUid === actorUid)
+              .map((c) => c.id),
+          ])
+        ).slice(0, 10)
+      : [];
 
     const [
       invitations,
@@ -693,7 +736,7 @@ export async function loadSchoolDataset(
       loadSub<AcademicTerm>('terms', 60),
       loadSub<Department>('departments', 50).catch(() => []),
       loadSub<AcademicArm>('arms', 60).catch(() => []),
-      loadSub<SchoolClass>('classes', 100),
+      classesPreloaded ? Promise.resolve(classesPreloaded) : loadSub<SchoolClass>('classes', 100),
       loadSub<Subject>('subjects', 100),
       loadSub<SubjectTeacherAssignment>('subject_assignments', 250).catch(() => []),
       loadSub<Student>('students', 250),
@@ -713,7 +756,36 @@ export async function loadSchoolDataset(
         const snap = await getDocs(q);
         return snap.docs.map((d) => d.data() as ReportCardSnapshot);
       })().catch(() => [] as ReportCardSnapshot[]),
-      loadSub<ResultCorrectionRequest>('corrections', 100),
+      // Scoped corrections queries mirror Firestore privacy rules (zero composite indexes).
+      (async (): Promise<ResultCorrectionRequest[]> => {
+        const subPath = `${root}/corrections`;
+        if (canViewAllCorrections) {
+          const snap = await getDocs(query(collection(db, subPath), limit(100)));
+          return snap.docs.map((d) => d.data() as ResultCorrectionRequest);
+        }
+        if (!actorUid) return [];
+        const queries = [
+          getDocs(query(collection(db, subPath), where('requestedByUid', '==', actorUid), limit(100))).catch(() => null),
+          getDocs(query(collection(db, subPath), where('responsibleTeacherUid', '==', actorUid), limit(100))).catch(() => null),
+        ];
+        if (classMasterClassIds.length > 0) {
+          queries.push(
+            getDocs(query(collection(db, subPath), where('classId', 'in', classMasterClassIds), limit(100))).catch(() => null)
+          );
+        }
+        const snaps = await Promise.all(queries);
+        const byId = new Map<string, ResultCorrectionRequest>();
+        for (const s of snaps) {
+          if (!s) continue;
+          for (const d of s.docs) {
+            const row = d.data() as ResultCorrectionRequest;
+            byId.set(row.id, row);
+          }
+        }
+        return Array.from(byId.values()).sort((a, b) =>
+          (b.requestedAt ?? '').localeCompare(a.requestedAt ?? '')
+        );
+      })().catch(() => [] as ResultCorrectionRequest[]),
       loadSub<SignatureVersion>('signatures', 20),
       readScopes.canViewAuditLogs
         ? loadSub<AuditLogEntry>('audit_logs', 100).catch(() => [])
@@ -806,6 +878,9 @@ export function subscribeToSchoolDataset(
     canViewDraftTimetables?: boolean;
     canViewInvitations?: boolean;
     canViewUnpublishedReportCards?: boolean;
+    canViewAllCorrections?: boolean;
+    actorUid?: string;
+    classMasterClassIds?: string[];
   }
 ): Unsubscribe {
   const root = schoolRootPath(env, schoolId);
@@ -883,7 +958,65 @@ export function subscribeToSchoolDataset(
     notifications: [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
   }));
   watchSub<AssessmentRecord>('assessments', 500, (assessments) => ({ assessments }));
-  watchSub<ResultCorrectionRequest>('corrections', 100, (corrections) => ({ corrections }));
+  // Scoped corrections listeners mirror Firestore privacy rules (single-field where clauses).
+  if (callbacks.canViewAllCorrections) {
+    watchSub<ResultCorrectionRequest>('corrections', 100, (corrections) => ({
+      corrections: [...corrections].sort((a, b) =>
+        (b.requestedAt ?? '').localeCompare(a.requestedAt ?? '')
+      ),
+    }));
+  } else if (callbacks.actorUid) {
+    const bucket = {
+      requested: new Map<string, ResultCorrectionRequest>(),
+      responsible: new Map<string, ResultCorrectionRequest>(),
+      classes: new Map<string, ResultCorrectionRequest>(),
+    };
+    const emitMerged = (fromCache: boolean) => {
+      const merged = new Map<string, ResultCorrectionRequest>();
+      for (const m of [bucket.requested, bucket.responsible, bucket.classes]) {
+        for (const [k, v] of m) merged.set(k, v);
+      }
+      const corrections = Array.from(merged.values()).sort((a, b) =>
+        (b.requestedAt ?? '').localeCompare(a.requestedAt ?? '')
+      );
+      callbacks.onPatch({ corrections }, { fromCache });
+    };
+    const watchCorr = (
+      q: ReturnType<typeof query>,
+      target: Map<string, ResultCorrectionRequest>
+    ) => {
+      unsubs.push(
+        onSnapshot(
+          q,
+          (snap) => {
+            if (!active) return;
+            target.clear();
+            for (const d of snap.docs) {
+              const row = d.data() as ResultCorrectionRequest;
+              target.set(row.id, row);
+            }
+            emitMerged(snap.metadata.fromCache);
+          },
+          safeError
+        )
+      );
+    };
+    watchCorr(
+      query(collection(db, `${root}/corrections`), where('requestedByUid', '==', callbacks.actorUid), limit(100)),
+      bucket.requested
+    );
+    watchCorr(
+      query(collection(db, `${root}/corrections`), where('responsibleTeacherUid', '==', callbacks.actorUid), limit(100)),
+      bucket.responsible
+    );
+    const cmIds = (callbacks.classMasterClassIds ?? []).slice(0, 10);
+    if (cmIds.length > 0) {
+      watchCorr(
+        query(collection(db, `${root}/corrections`), where('classId', 'in', cmIds), limit(100)),
+        bucket.classes
+      );
+    }
+  }
   // Scoped listener: non-Exam-Officer roles MUST filter Published report cards only.
   const canViewAllReportCards = Boolean(callbacks.canViewUnpublishedReportCards);
   const reportCardsQuery = canViewAllReportCards

@@ -199,7 +199,7 @@
     },
     "/environments/{env}/schools/{schoolId}/exam_schedules/{scheduleId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },
-      "description": "Examination schedule entries managed by the Exam Officer."
+      "description": "Examination schedule entries managed by the Exam Officer, supporting registered active staff invigilatorUid links and coordinated shared-subject examGroupId batches."
     },
     "/environments/{env}/schools/{schoolId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },
@@ -227,15 +227,15 @@
     },
     "/environments/{env}/schools/{schoolId}/assessments/{assessmentId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },
-      "description": "Teacher-entered CA 1, CA 2, Exam scores and 8-stage workflow status."
+      "description": "Teacher-entered CA 1, CA 2, Exam scores and workflow status; locked from ordinary teacher edits after verification, approval, or issuance."
     },
     "/environments/{env}/schools/{schoolId}/report_cards/{reportCardId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },
-      "description": "Report-card snapshots generated and published by the Exam Officer after Principal approval."
+      "description": "Report-card snapshots generated and issued (stored status 'Published') by the Exam Officer. Approved corrections regenerate existing issued cards in place preserving permanent id and verificationRef, incrementing revisionNumber, and appending bounded revisionHistory."
     },
     "/environments/{env}/schools/{schoolId}/corrections/{correctionId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },
-      "description": "Controlled post-approval correction request and authorization trail."
+      "description": "Private role-scoped correction request and authorization trail (Subject Teacher: own/assigned; Class Master: assigned classes; Exam Officer: review/approval/return-to-teacher; Principal: read-only audit monitoring)."
     },
     "/environments/{env}/schools/{schoolId}/signatures/{signatureId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },

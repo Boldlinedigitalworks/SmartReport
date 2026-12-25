@@ -510,9 +510,10 @@ export function ReportCardSheet({
               type="button"
               onClick={onClose}
               aria-label="Close report card preview"
-              className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md border border-slate-200 bg-white"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-50 rounded-md border border-slate-300 bg-white whitespace-nowrap shrink-0"
             >
-              <X className="w-4 h-4" aria-hidden="true" />
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+              Close
             </button>
           )}
         </div>
@@ -571,9 +572,10 @@ export function BatchReportCardsView({
             type="button"
             onClick={onClose}
             aria-label="Close batch report cards view"
-            className="p-1.5 text-slate-500 hover:text-slate-900 rounded-md border border-slate-200 bg-white"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:text-slate-900 hover:bg-slate-50 rounded-md border border-slate-300 bg-white whitespace-nowrap shrink-0"
           >
-            <X className="w-4 h-4" aria-hidden="true" />
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+            Close
           </button>
         </div>
       </div>

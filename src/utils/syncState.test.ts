@@ -45,15 +45,16 @@ test('canStartManualRefresh blocks duplicate and offline refresh calls cleanly',
 });
 
 test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
-  // Platform Owner gets all four
+  // Platform Owner gets all five
   assert.deepEqual(resolveSchoolReadScopes({ isPlatformOwner: true, member: null }), {
     canViewInvitations: true,
     canViewAllTimetables: true,
     canViewAuditLogs: true,
     canViewUnpublishedReportCards: true,
+    canViewAllCorrections: true,
   });
 
-  // Principal (cannot read unpublished report cards)
+  // Principal (read-only audit monitoring, cannot read unpublished report cards)
   assert.deepEqual(
     resolveSchoolReadScopes({
       isPlatformOwner: false,
@@ -67,10 +68,11 @@ test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
       canViewAllTimetables: true,
       canViewAuditLogs: true,
       canViewUnpublishedReportCards: false,
+      canViewAllCorrections: true,
     }
   );
 
-  // Exam Officer (cannot list invitations or draft timetables, can read audit logs & unpublished cards)
+  // Exam Officer (cannot list invitations or draft timetables, can read audit logs, unpublished cards & all corrections)
   assert.deepEqual(
     resolveSchoolReadScopes({
       isPlatformOwner: false,
@@ -84,10 +86,11 @@ test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
       canViewAllTimetables: false,
       canViewAuditLogs: true,
       canViewUnpublishedReportCards: true,
+      canViewAllCorrections: true,
     }
   );
 
-  // Class Master / Subject Teacher (none of the restricted collections)
+  // Class Master / Subject Teacher (none of the school-wide restricted collections)
   assert.deepEqual(
     resolveSchoolReadScopes({
       isPlatformOwner: false,
@@ -101,6 +104,7 @@ test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
       canViewAllTimetables: false,
       canViewAuditLogs: false,
       canViewUnpublishedReportCards: false,
+      canViewAllCorrections: false,
     }
   );
 
@@ -110,7 +114,7 @@ test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
       isPlatformOwner: false,
       member: {
         status: 'Suspended',
-        permissions: ['manage_school_profile', 'manage_teachers', 'manage_timetable', 'generate_report_cards', 'view_audit_logs'],
+        permissions: ['manage_school_profile', 'manage_teachers', 'manage_timetable', 'generate_report_cards', 'view_audit_logs', 'handle_corrections'],
       },
     }),
     {
@@ -118,6 +122,7 @@ test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
       canViewAllTimetables: false,
       canViewAuditLogs: false,
       canViewUnpublishedReportCards: false,
+      canViewAllCorrections: false,
     }
   );
 });

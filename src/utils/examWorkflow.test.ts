@@ -17,10 +17,12 @@ import {
   evaluateClassSubmissionReadiness,
   evaluateClassVerificationGate,
   evaluateTeacherFieldEditability,
+  filterCorrectionsForActor,
   findActiveClassMasterSignature,
   findActivePrincipalSignature,
   formatApprovedByLine,
   formatReportCardStatusLabel,
+  formatWorkflowStatusLabel,
   makeClassWorkflowId,
   resolveClassMasterSignatureForClass,
   resolveReportCardApprover,
@@ -223,7 +225,7 @@ test('Part B: Automatic permissions enforce strict role boundaries', () => {
   assert.equal(stWithMonitoring.includes('view_teacher_activity'), true);
 });
 
-test('Test 1 & 2: Subject Teacher edits before class submission, locked after class submission', () => {
+test('Test 1 & 2: Subject Teacher edits before verification (including awaiting verification), locked once Under Verification / Verified / Issued', () => {
   const assessment = makeAssessment({ status: 'Submitted' });
 
   // Before class submission: editable!
@@ -240,8 +242,8 @@ test('Test 1 & 2: Subject Teacher edits before class submission, locked after cl
   });
   assert.equal(before.editable, true);
 
-  // After class submission: locked!
-  const cw: ClassWorkflowRecord = {
+  // While awaiting verification (EO has not started verification yet): editable exception!
+  const awaitingCw: ClassWorkflowRecord = {
     id: makeClassWorkflowId('ses_2026', 'trm_1', 'cls_1'),
     schoolId: 'sch_1',
     sessionId: 'ses_2026',
@@ -257,9 +259,9 @@ test('Test 1 & 2: Subject Teacher edits before class submission, locked after cl
     updatedAt: '2026-01-03T00:00:00Z',
   };
 
-  const after = evaluateTeacherFieldEditability({
+  const whileAwaiting = evaluateTeacherFieldEditability({
     assessment,
-    classWorkflow: cw,
+    classWorkflow: awaitingCw,
     sessionId: 'ses_2026',
     termId: 'trm_1',
     classId: 'cls_1',
@@ -269,11 +271,31 @@ test('Test 1 & 2: Subject Teacher edits before class submission, locked after cl
     canEnterCa: true,
     canEnterExam: true,
   });
-  assert.equal(after.editable, false);
+  assert.equal(whileAwaiting.editable, true);
+  assert.equal(whileAwaiting.isPreVerificationEdit, true);
+
+  // Once Exam Officer begins verification / verifies / issues: strictly locked!
+  const verifyingCw: ClassWorkflowRecord = {
+    ...awaitingCw,
+    status: 'Under Verification',
+  };
+  const duringVerification = evaluateTeacherFieldEditability({
+    assessment,
+    classWorkflow: verifyingCw,
+    sessionId: 'ses_2026',
+    termId: 'trm_1',
+    classId: 'cls_1',
+    subjectId: 'sub_eng',
+    studentId: 'stu_1',
+    field: 'exam',
+    canEnterCa: true,
+    canEnterExam: true,
+  });
+  assert.equal(duringVerification.editable, false);
 
   // Outstanding subject remains editable for supplementary submission
   const outstanding = evaluateTeacherFieldEditability({
-    classWorkflow: cw,
+    classWorkflow: awaitingCw,
     sessionId: 'ses_2026',
     termId: 'trm_1',
     classId: 'cls_1',
@@ -286,14 +308,14 @@ test('Test 1 & 2: Subject Teacher edits before class submission, locked after cl
   assert.equal(outstanding.editable, true);
 });
 
-test('Test 7 & 8: Correction request reopens ONLY the targeted score component', () => {
+test('Test 7 & 8: Correction request reopens ONLY the targeted score component once under verification', () => {
   const cw: ClassWorkflowRecord = {
     id: makeClassWorkflowId('ses_2026', 'trm_1', 'cls_1'),
     schoolId: 'sch_1',
     sessionId: 'ses_2026',
     termId: 'trm_1',
     classId: 'cls_1',
-    status: 'Submitted to Exam Officer',
+    status: 'Under Verification',
     isPartial: false,
     submittedByUid: 'u_cm',
     submittedByName: 'Amina ClassMaster',
@@ -470,11 +492,13 @@ test('Test 4, 5, 6, 9, 10, 11: Partial submission, supplementary, verification g
   assert.equal(postApprovalEdit.editable, false);
 });
 
-test('Test 12 & 13: Report card keeps Approved distinct from Published & shows actual School Exam Officer', () => {
+test('Test 12 & 13: Report card keeps Approved distinct from Issued & shows actual School Exam Officer', () => {
   assert.equal(formatReportCardStatusLabel('Verified'), 'Verified');
   assert.equal(formatReportCardStatusLabel('Approved'), 'Approved');
   assert.equal(formatReportCardStatusLabel('Report Card Generated'), 'Approved');
-  assert.equal(formatReportCardStatusLabel('Published'), 'Published');
+  assert.equal(formatReportCardStatusLabel('Published'), 'Issued');
+  assert.equal(formatWorkflowStatusLabel('Published'), 'Issued');
+  assert.equal(formatWorkflowStatusLabel('PUBLISHED'), 'ISSUED');
 
   const approver = resolveReportCardApprover({
     approvedByName: 'Sani ExamOfficer',
@@ -484,6 +508,67 @@ test('Test 12 & 13: Report card keeps Approved distinct from Published & shows a
   assert.equal(approver.approverName, 'Sani ExamOfficer');
   assert.equal(approver.designation, 'School Exam Officer');
   assert.ok(approver.approvedDate);
+});
+
+test('filterCorrectionsForActor enforces strict role-based privacy scoping', () => {
+  const ds = makeBaseDataset();
+  const c1: ResultCorrectionRequest = {
+    id: 'cor_1',
+    schoolId: 'sch_1',
+    sessionId: 'ses_2026',
+    termId: 'trm_1',
+    classId: 'cls_1',
+    subjectId: 'sub_eng',
+    studentId: 'stu_1',
+    studentName: 'Ada Student',
+    subjectName: 'ENG | English Language',
+    field: 'ca1',
+    originalValue: 15,
+    proposedValue: 17,
+    reason: 'Typo',
+    requestedByUid: 'u_st',
+    requestedByName: 'Musa Teacher',
+    responsibleTeacherUid: 'u_st',
+    requestedAt: '2026-01-04T00:00:00Z',
+    status: 'Correction Requested',
+  };
+  const c2: ResultCorrectionRequest = {
+    ...c1,
+    id: 'cor_2',
+    classId: 'cls_2',
+    subjectId: 'sub_math',
+    requestedByUid: 'u_other',
+    requestedByName: 'Other Teacher',
+    responsibleTeacherUid: 'u_other',
+  };
+
+  const stMember = ds.members.find((m) => m.uid === 'u_st')!;
+  const cmMember = ds.members.find((m) => m.uid === 'u_cm')!;
+  const eoMember = ds.members.find((m) => m.uid === 'u_eo')!;
+
+  const stVisible = filterCorrectionsForActor({
+    corrections: [c1, c2],
+    actor: stMember,
+    classes: ds.classes,
+    subjectAssignments: ds.subjectAssignments,
+  });
+  assert.deepEqual(stVisible.map((x) => x.id), ['cor_1']);
+
+  const cmVisible = filterCorrectionsForActor({
+    corrections: [c1, c2],
+    actor: cmMember,
+    classes: ds.classes,
+    subjectAssignments: ds.subjectAssignments,
+  });
+  assert.deepEqual(cmVisible.map((x) => x.id), ['cor_1']);
+
+  const eoVisible = filterCorrectionsForActor({
+    corrections: [c1, c2],
+    actor: eoMember,
+    classes: ds.classes,
+    subjectAssignments: ds.subjectAssignments,
+  });
+  assert.deepEqual(eoVisible.map((x) => x.id), ['cor_1', 'cor_2']);
 });
 
 test('Test 14: Combined-role Subject Teacher dashboard is strictly scoped to own assignments and active term', () => {

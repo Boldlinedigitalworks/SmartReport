@@ -44,14 +44,71 @@ export function maskStudentIdForVerification(studentNumber: string | undefined |
   return `${raw.slice(0, 2)}••••${raw.slice(-2)}`;
 }
 
+export const DEFAULT_PUBLIC_VERIFY_ORIGIN = 'https://portal.smartreport.workers.dev';
+
+/**
+ * Returns true if the origin is local dev or an AI Studio / Cloud Run preview URL
+ * that requires Google authentication (causing 403 errors when scanned by parents/verifiers).
+ */
+export function isPrivateOrPreviewOrigin(origin: string): boolean {
+  const lower = (origin || '').trim().toLowerCase();
+  if (!lower) return true;
+  try {
+    const parsed = new URL(lower);
+    const host = parsed.hostname;
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '0.0.0.0' ||
+      host.startsWith('ais-dev-') ||
+      host.startsWith('ais-pre-') ||
+      host.endsWith('.run.app') ||
+      host.endsWith('.googleusercontent.com')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Resolves the public, unauthenticated SmartReport verification origin for QR codes.
+ * Priority:
+ * 1. Explicit origin argument
+ * 2. VITE_PUBLIC_VERIFY_ORIGIN environment variable (recommended for custom domains)
+ * 3. Current window.location.origin when served on a public production domain
+ * 4. Configured zero-cost production hosting origin (portal.smartreport.workers.dev)
+ */
+export function resolvePublicVerificationOrigin(explicitOrigin?: string): string {
+  const trimmedExplicit = (explicitOrigin ?? '').trim();
+  if (trimmedExplicit && !isPrivateOrPreviewOrigin(trimmedExplicit)) {
+    return trimmedExplicit.replace(/\/+$/, '');
+  }
+
+  const envOrigin = (
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_PUBLIC_VERIFY_ORIGIN) ||
+    ''
+  ).trim();
+  if (envOrigin && !isPrivateOrPreviewOrigin(envOrigin)) {
+    return envOrigin.replace(/\/+$/, '');
+  }
+
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    if (!isPrivateOrPreviewOrigin(window.location.origin)) {
+      return window.location.origin.replace(/\/+$/, '');
+    }
+  }
+
+  return DEFAULT_PUBLIC_VERIFY_ORIGIN;
+}
+
 export function buildReportVerificationUrl(ref: string, origin?: string): string {
   const safeRef = encodeURIComponent(ref.trim());
-  const base =
-    origin ||
-    (typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://smartreport.app');
-  return `${base.replace(/\/+$/, '')}/verify/${safeRef}`;
+  const base = resolvePublicVerificationOrigin(origin);
+  return `${base}/verify/${safeRef}`;
 }
 
 /**
@@ -85,3 +142,4 @@ export function buildReportVerificationRecord(params: {
     updatedAt: now,
   };
 }
+

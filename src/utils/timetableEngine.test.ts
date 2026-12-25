@@ -6,11 +6,15 @@ import {
   canTransitionTimetableStatus,
   canViewAllTimetables,
   filterTimetableEntriesForViewer,
+  formatPeriodSpanLabel,
   generateTimetableEntries,
   getAuthorizedClassesForTimetableViewer,
   getAuthorizedTeachersForTimetableViewer,
+  getEntryDurationPeriods,
+  getEntryOccupiedPeriods,
   revalidateTimetablesAfterAcademicChange,
   splitStandardAndFridaySchedules,
+  validateDoublePeriodPlacement,
   validateTimetable,
 } from './timetableEngine';
 import type {
@@ -465,4 +469,77 @@ test('revalidateTimetablesAfterAcademicChange flags published timetable when ass
   assert.equal(reval.changedTimetables[0].isActivePublished, true);
   assert.equal(reval.changedTimetables[0].needsRevalidation, true);
   assert.equal(reval.changedTimetables[0].errorCount > 0, true);
+});
+
+test('double-period helpers reject break crossing & missing next slot and detect second-period collisions', () => {
+  const ds = makeBaseDataset();
+  const cfg = buildDefaultTimetableConfig({
+    id: 'ttc_dbl',
+    schoolId: 'sch_test',
+    sessionId: 'ses_1',
+    termId: 'trm_1',
+    actorUid: 'prn_1',
+    actorName: 'Principal One',
+    nowIso: now,
+  });
+
+  // Break is after period 4 -> P4-5 crosses break; P8-9 lacks P9; P1-2 is valid
+  assert.equal(validateDoublePeriodPlacement({ config: cfg, day: 'Monday', startPeriod: 1 }).ok, true);
+  assert.equal(validateDoublePeriodPlacement({ config: cfg, day: 'Monday', startPeriod: 4 }).ok, false);
+  assert.equal(validateDoublePeriodPlacement({ config: cfg, day: 'Monday', startPeriod: 8 }).ok, false);
+
+  const dblEntry = {
+    id: 'ed1',
+    classId: 'cls_1',
+    subjectId: 'sub_mth',
+    teacherUid: 'tch_1',
+    teacherName: 'Teacher Math',
+    day: 'Monday' as const,
+    periodNumber: 1,
+    startTime: '08:00',
+    endTime: '09:20',
+    durationPeriods: 2 as const,
+    endPeriodNumber: 2,
+  };
+  assert.equal(getEntryDurationPeriods(dblEntry), 2);
+  assert.deepEqual(getEntryOccupiedPeriods(dblEntry), [1, 2]);
+  assert.equal(formatPeriodSpanLabel(dblEntry), 'P1–2');
+
+  // Another class booked with same teacher at Period 2 collides with the double period!
+  const clash = validateTimetable({
+    dataset: ds,
+    config: cfg,
+    entries: [
+      dblEntry,
+      {
+        id: 'ed2',
+        classId: 'cls_2',
+        subjectId: 'sub_mth',
+        teacherUid: 'tch_1',
+        teacherName: 'Teacher Math',
+        day: 'Monday',
+        periodNumber: 2,
+        startTime: '08:40',
+        endTime: '09:20',
+      },
+    ],
+  });
+  assert.equal(clash.conflicts.some((c) => c.code === 'TEACHER_DOUBLE_BOOKED' && c.periodNumber === 2), true);
+
+  // Double period spanning across break flags LESSON_IN_BREAK
+  const breakClash = validateTimetable({
+    dataset: ds,
+    config: cfg,
+    entries: [
+      {
+        ...dblEntry,
+        id: 'ed3',
+        periodNumber: 4,
+        startTime: '10:00',
+        endTime: '11:40',
+        endPeriodNumber: 5,
+      },
+    ],
+  });
+  assert.equal(breakClash.conflicts.some((c) => c.code === 'LESSON_IN_BREAK'), true);
 });

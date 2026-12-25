@@ -2,6 +2,7 @@ import React from 'react';
 
 const STATUS_COLOR_MAP: Record<string, string> = {
   Published: 'text-emerald-800',
+  Issued: 'text-emerald-800',
   Approved: 'text-emerald-700',
   Active: 'text-emerald-700',
   Live: 'text-emerald-700',
@@ -13,6 +14,9 @@ const STATUS_COLOR_MAP: Record<string, string> = {
   'Correction Applied': 'text-emerald-800',
   'Correction Approved': 'text-emerald-700',
   'Correction Requested': 'text-amber-800',
+  'Returned to Teacher': 'text-amber-800',
+  'Resubmitted to Class Master': 'text-blue-800',
+  'Forwarded to Exam Officer': 'text-indigo-800',
   'Under Review': 'text-blue-800',
   'Correction Rejected': 'text-red-700',
   Present: 'text-emerald-700',
@@ -38,11 +42,18 @@ const STATUS_COLOR_MAP: Record<string, string> = {
   Inactive: 'text-slate-500',
 };
 
+export function formatStatusDisplayText(status: string): string {
+  if (status === 'Published') return 'Issued';
+  if (status === 'PUBLISHED') return 'ISSUED';
+  return status;
+}
+
 export function StatusText({ status, className = '' }: { status: string; className?: string }) {
-  const color = STATUS_COLOR_MAP[status] ?? 'text-slate-700';
+  const display = formatStatusDisplayText(status);
+  const color = STATUS_COLOR_MAP[display] ?? STATUS_COLOR_MAP[status] ?? 'text-slate-700';
   return (
     <span className={`font-medium whitespace-nowrap ${color} ${className}`}>
-      {status}
+      {display}
     </span>
   );
 }

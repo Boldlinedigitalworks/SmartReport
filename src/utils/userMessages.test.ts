@@ -56,3 +56,17 @@ test('validateNewPassword enforces minimum length, letter+number, and confirmati
   assert.equal(validateNewPassword('Secure12', 'Different1').valid, false);
   assert.equal(validateNewPassword('Secure12', 'Secure12').valid, true);
 });
+
+test('maps unavailable, deadline-exceeded, and auth/network-request-failed to connection guidance', () => {
+  for (const err of [
+    { code: 'unavailable' },
+    { code: 'deadline-exceeded' },
+    { code: 'auth/network-request-failed' },
+    { code: 'network-request-failed' },
+  ]) {
+    assert.equal(
+      toUserFriendlyMessage(err, 'sign_in'),
+      'Unable to connect right now. Please check your internet connection and try again.'
+    );
+  }
+});
