@@ -1,10 +1,32 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, Save, Trash2, Upload, X } from 'lucide-react';
+import {
+  Eye,
+  Mail,
+  MapPin,
+  Minus,
+  Phone,
+  Plus,
+  Save,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type { SystemOwnerProfile } from '../../types/smartreport';
 import { isSafeDataImageUrl } from '../../utils/security';
+import {
+  buildWhatsAppSupportUrl,
+  DEFAULT_OWNER_PHOTO_SIZE_PX,
+  getOwnerPhotoPreset,
+  MAX_OWNER_PHOTO_SIZE_PX,
+  MIN_OWNER_PHOTO_SIZE_PX,
+  OWNER_PHOTO_SIZE_PRESETS,
+  snapOwnerPhotoSize,
+  stepOwnerPhotoSize,
+} from '../../utils/ownerContact';
 import { ActionNotice } from '../ActionNotice';
 
 export const DEFAULT_OWNER_PROFILE: SystemOwnerProfile = {
+  photoSizePx: DEFAULT_OWNER_PHOTO_SIZE_PX,
   fullName: 'SmartReport Founder',
   title: 'Founder & System Administrator',
   bio: '',
@@ -45,7 +67,7 @@ async function compressOwnerPhoto(file: File): Promise<string> {
     el.onerror = () => reject(new Error('Invalid image file.'));
     el.src = dataUrl;
   });
-  const maxDim = 480;
+  const maxDim = 640;
   const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
   const w = Math.max(1, Math.round(img.width * scale));
   const h = Math.max(1, Math.round(img.height * scale));
@@ -66,6 +88,21 @@ export function OwnerProfilePublicCard({ profile }: { profile: SystemOwnerProfil
   const hasVM = profile.showVisionMission && Boolean(profile.vision.trim() || profile.mission.trim());
   const hasContact =
     profile.showContact && Boolean(profile.email?.trim() || profile.phone?.trim() || profile.location?.trim());
+  const photoPreset = getOwnerPhotoPreset(profile.photoSizePx);
+  const phoneWaUrl = buildWhatsAppSupportUrl(
+    profile.phone,
+    'Hello, I am reaching out from the SmartReport home page.'
+  );
+  const contactCardCount =
+    (profile.email?.trim() ? 1 : 0) +
+    (profile.phone?.trim() ? 1 : 0) +
+    (profile.location?.trim() ? 1 : 0);
+  const contactGridClass =
+    contactCardCount === 1
+      ? 'grid-cols-1'
+      : contactCardCount === 2
+        ? 'grid-cols-1 sm:grid-cols-2'
+        : 'grid-cols-1 sm:grid-cols-3';
 
   return (
     <section className="max-w-5xl mx-auto px-4 sm:px-6 py-10">
@@ -75,7 +112,7 @@ export function OwnerProfilePublicCard({ profile }: { profile: SystemOwnerProfil
             <img
               src={profile.photoDataUrl}
               alt={profile.fullName}
-              className="w-28 h-28 sm:w-32 sm:h-32 rounded-2xl object-cover shrink-0 border border-slate-200"
+              className={`${photoPreset.publicClass} rounded-2xl object-cover object-top shrink-0 border-2 border-slate-200 shadow-sm transition-all duration-200`}
             />
           )}
           <div className="text-center sm:text-left space-y-2 flex-1 min-w-0">
@@ -124,10 +161,65 @@ export function OwnerProfilePublicCard({ profile }: { profile: SystemOwnerProfil
         )}
 
         {hasContact && (
-          <div className="pt-4 border-t border-slate-100 flex flex-wrap gap-x-6 gap-y-2 text-xs text-slate-600">
-            {profile.email?.trim() && <span>Email: <strong className="text-slate-900">{profile.email}</strong></span>}
-            {profile.phone?.trim() && <span>Phone: <strong className="text-slate-900">{profile.phone}</strong></span>}
-            {profile.location?.trim() && <span>Location: <strong className="text-slate-900">{profile.location}</strong></span>}
+          <div className={`pt-5 border-t border-slate-100 grid ${contactGridClass} gap-3`}>
+            {profile.email?.trim() && (
+              <a
+                href={`mailto:${profile.email.trim()}`}
+                className="group flex items-start gap-3 p-4 rounded-xl border border-blue-100 bg-gradient-to-br from-blue-50/80 to-slate-50 hover:border-blue-300 hover:shadow-sm transition-all"
+              >
+                <span className="w-10 h-10 rounded-lg bg-[#0F2A44] text-white flex items-center justify-center shrink-0 group-hover:bg-[#163A5F] transition-colors">
+                  <Mail className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-blue-900">
+                    Email
+                  </p>
+                  <p className="text-sm font-semibold text-slate-900 break-all mt-0.5">
+                    {profile.email.trim()}
+                  </p>
+                </div>
+              </a>
+            )}
+            {profile.phone?.trim() && (
+              <a
+                href={phoneWaUrl ?? `tel:${profile.phone.trim().replace(/\s+/g, '')}`}
+                target={phoneWaUrl ? '_blank' : undefined}
+                rel={phoneWaUrl ? 'noopener noreferrer' : undefined}
+                className="group flex items-start gap-3 p-4 rounded-xl border border-emerald-100 bg-gradient-to-br from-emerald-50/80 to-slate-50 hover:border-emerald-300 hover:shadow-sm transition-all"
+              >
+                <span className="w-10 h-10 rounded-lg bg-emerald-700 text-white flex items-center justify-center shrink-0 group-hover:bg-emerald-800 transition-colors">
+                  <Phone className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-900">
+                    Phone Number
+                  </p>
+                  <p className="text-sm font-semibold text-slate-900 break-words mt-0.5">
+                    {profile.phone.trim()}
+                  </p>
+                  {phoneWaUrl && (
+                    <p className="text-[11px] font-medium text-emerald-700 mt-0.5">
+                      Tap to chat on WhatsApp
+                    </p>
+                  )}
+                </div>
+              </a>
+            )}
+            {profile.location?.trim() && (
+              <div className="flex items-start gap-3 p-4 rounded-xl border border-amber-100 bg-gradient-to-br from-amber-50/70 to-slate-50">
+                <span className="w-10 h-10 rounded-lg bg-amber-700 text-white flex items-center justify-center shrink-0">
+                  <MapPin className="w-4 h-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-amber-900">
+                    Location
+                  </p>
+                  <p className="text-sm font-semibold text-slate-900 break-words mt-0.5">
+                    {profile.location.trim()}
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -215,6 +307,7 @@ export function OwnerProfilePanel({
     try {
       const payload: SystemOwnerProfile = {
         ...draft,
+        photoSizePx: snapOwnerPhotoSize(draft.photoSizePx),
         fullName: trimmedName,
         title: trimmedTitle,
         bio: trimmedBio,
@@ -276,44 +369,111 @@ export function OwnerProfilePanel({
 
       <form onSubmit={handleSave} className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
         {/* Photo Section */}
-        <div className="flex flex-wrap items-center gap-4 pb-5 border-b border-slate-100">
-          {isSafeDataImageUrl(draft.photoDataUrl) ? (
-            <img
-              src={draft.photoDataUrl}
-              alt="System Owner preview"
-              className="w-20 h-20 rounded-xl object-cover border border-slate-200"
-            />
-          ) : (
-            <div className="w-20 h-20 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-xs text-slate-500">
-              No Photo
-            </div>
-          )}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[#0F2A44] text-white hover:bg-[#163A5F] cursor-pointer">
-                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                {draft.photoDataUrl ? 'Replace Photo' : 'Upload Photo'}
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(e) => void handlePhotoUpload(e)}
-                  className="hidden"
+        {(() => {
+          const currentSize = snapOwnerPhotoSize(draft.photoSizePx);
+          const currentPreset = getOwnerPhotoPreset(currentSize);
+          return (
+            <div className="flex flex-col sm:flex-row sm:items-center gap-5 pb-5 border-b border-slate-100">
+              {isSafeDataImageUrl(draft.photoDataUrl) ? (
+                <img
+                  src={draft.photoDataUrl}
+                  alt="System Owner preview"
+                  className={`${currentPreset.previewClass} rounded-xl object-cover object-top border border-slate-200 shrink-0 transition-all duration-200`}
                 />
-              </label>
-              {draft.photoDataUrl && (
-                <button
-                  type="button"
-                  onClick={() => setDraft((prev) => ({ ...prev, photoDataUrl: '' }))}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md border border-red-300 text-red-700 hover:bg-red-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  Remove
-                </button>
+              ) : (
+                <div className={`${currentPreset.previewClass} rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-xs text-slate-500 shrink-0 transition-all duration-200`}>
+                  No Photo
+                </div>
               )}
+              <div className="space-y-3 flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[#0F2A44] text-white hover:bg-[#163A5F] cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    {draft.photoDataUrl ? 'Replace Photo' : 'Upload Photo'}
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={(e) => void handlePhotoUpload(e)}
+                      className="hidden"
+                    />
+                  </label>
+                  {draft.photoDataUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setDraft((prev) => ({ ...prev, photoDataUrl: '' }))}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md border border-red-300 text-red-700 hover:bg-red-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Remove
+                    </button>
+                  )}
+                </div>
+
+                {/* Passport Size Adjuster */}
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-slate-800">
+                      Passport Display Size:
+                    </span>
+                    <span className="text-xs font-mono font-semibold text-[#0F2A44]">
+                      {currentPreset.label} ({currentSize}px)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={currentSize <= MIN_OWNER_PHOTO_SIZE_PX}
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          photoSizePx: stepOwnerPhotoSize(prev.photoSizePx, -1),
+                        }))
+                      }
+                      aria-label="Decrease passport photo size"
+                      className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                    {OWNER_PHOTO_SIZE_PRESETS.map((preset) => {
+                      const active = currentSize === preset.px;
+                      return (
+                        <button
+                          key={preset.px}
+                          type="button"
+                          onClick={() => setDraft((prev) => ({ ...prev, photoSizePx: preset.px }))}
+                          className={`px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors ${
+                            active
+                              ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      disabled={currentSize >= MAX_OWNER_PHOTO_SIZE_PX}
+                      onClick={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          photoSizePx: stepOwnerPhotoSize(prev.photoSizePx, 1),
+                        }))
+                      }
+                      aria-label="Increase passport photo size"
+                      className="inline-flex items-center justify-center w-8 h-8 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                    >
+                      <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  PNG, JPG, or WebP (max 2 MB, automatically compressed). The selected size is applied on the public Home Page.
+                </p>
+              </div>
             </div>
-            <p className="text-[11px] text-slate-500">PNG, JPG, or WebP (max 2 MB, automatically compressed).</p>
-          </div>
-        </div>
+          );
+        })()}
 
         {/* Core Info */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

@@ -11,6 +11,7 @@ import {
   History,
   ImagePlus,
   LogOut,
+  MessageSquare,
   School,
   Shield,
   Sliders,
@@ -22,6 +23,8 @@ import {
 import type {
   AuditLogEntry,
   MaintenanceModuleKey,
+  OwnerDirectMessage,
+  OwnerDirectMessageStatus,
   PlatformSettings,
   School as SchoolType,
   SchoolRegistrationRequest,
@@ -29,12 +32,14 @@ import type {
   SystemOwnerProfile,
 } from '../types/smartreport';
 import { MAINTENANCE_MODULES } from '../utils/permissions';
+import { countUnreadOwnerMessages } from '../utils/ownerContact';
 import { StatusText } from './StatusText';
 import { ActionNotice } from './ActionNotice';
 import { MyProfilePanel } from './school/OperationsAndProfilePanels';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppHeader } from './AppHeader';
 import { DataManagementPanel } from './owner/DataManagementPanel';
+import { OwnerMessagesPanel } from './owner/OwnerMessagesPanel';
 import { DEFAULT_OWNER_PROFILE, OwnerProfilePanel } from './owner/OwnerProfilePanel';
 import {
   compressImageFileToDataUrl,
@@ -88,6 +93,10 @@ export function PlatformOwnerView({
   onSaveOwnerProfile,
   ownerProfile,
   onSaveOwnerPublicProfile,
+  ownerMessages = [],
+  onMarkMessageStatus,
+  onDeleteMessage,
+  onRefreshMessages,
   onRefreshSummary,
   onBackupCompleted,
   onResetCompleted,
@@ -108,6 +117,10 @@ export function PlatformOwnerView({
   auditLogs: AuditLogEntry[];
   dataSummary: PlatformDataSummary | null;
   dataSummaryLoading: boolean;
+  ownerMessages?: OwnerDirectMessage[];
+  onMarkMessageStatus?: (id: string, status: OwnerDirectMessageStatus) => Promise<void>;
+  onDeleteMessage?: (id: string) => Promise<void>;
+  onRefreshMessages?: () => Promise<void>;
   activeSection?: OwnerNavSectionId;
   onNavigateSection?: (sec: OwnerNavSectionId) => void;
   onToggleRegistration: (open: boolean, reason: string) => Promise<void> | void;
@@ -233,6 +246,7 @@ export function PlatformOwnerView({
   const pendingRegCount = registrationRequests.filter(
     (r) => r.status === 'Pending'
   ).length;
+  const unreadMessagesCount = countUnreadOwnerMessages(ownerMessages);
   const activeSchoolsCount = liveSchools.filter((s) => s.status === 'Active').length;
   const suspendedSchoolsCount = liveSchools.filter((s) => s.status === 'Suspended').length;
 
@@ -257,6 +271,12 @@ export function PlatformOwnerView({
       label: 'School Registrations',
       icon: <ClipboardList className="w-4 h-4" />,
       badge: pendingRegCount,
+    },
+    {
+      key: 'messages',
+      label: 'Messages',
+      icon: <MessageSquare className="w-4 h-4" />,
+      badge: unreadMessagesCount > 0 ? unreadMessagesCount : undefined,
     },
     {
       key: 'data_management',
@@ -1653,6 +1673,16 @@ export function PlatformOwnerView({
                 </form>
               </section>
             </div>
+          )}
+
+          {/* === MESSAGES === */}
+          {section === 'messages' && (
+            <OwnerMessagesPanel
+              messages={ownerMessages}
+              onMarkStatus={onMarkMessageStatus}
+              onDeleteMessage={onDeleteMessage}
+              onRefreshMessages={onRefreshMessages}
+            />
           )}
 
           {/* === MY PROFILE === */}

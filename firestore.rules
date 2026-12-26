@@ -137,6 +137,7 @@ service cloud.firestore {
         && (!('phone' in d) || (d.phone is string && d.phone.size() <= 40))
         && (!('location' in d) || (d.location is string && d.location.size() <= 160))
         && (!('photoDataUrl' in d) || (d.photoDataUrl is string && d.photoDataUrl.size() <= 700000))
+        && (!('photoSizePx' in d) || (d.photoSizePx is number && d.photoSizePx >= 96 && d.photoSizePx <= 320))
         && (!('showSection' in d) || d.showSection is bool)
         && (!('showPhoto' in d) || d.showPhoto is bool)
         && (!('showBio' in d) || d.showBio is bool)
@@ -145,6 +146,16 @@ service cloud.firestore {
         && (!('showContact' in d) || d.showContact is bool)
         && (!('updatedAt' in d) || (d.updatedAt is string && d.updatedAt.size() <= 64))
         && (!('updatedBy' in d) || (d.updatedBy is string && d.updatedBy.size() <= 160));
+    }
+
+    function isValidOwnerDirectMessageCreate(d, messageId) {
+      return d.id == messageId
+        && d.keys().hasOnly(['id', 'senderName', 'senderContact', 'message', 'status', 'createdAt'])
+        && d.senderName is string && d.senderName.size() >= 2 && d.senderName.size() <= 100
+        && (!('senderContact' in d) || (d.senderContact is string && d.senderContact.size() <= 160))
+        && d.message is string && d.message.size() >= 2 && d.message.size() <= 500
+        && d.status == 'Unread'
+        && d.createdAt is string && d.createdAt.size() >= 1 && d.createdAt.size() <= 64;
     }
 
     function isValidReportVerificationDoc(d, ref) {
@@ -414,6 +425,19 @@ service cloud.firestore {
       allow list: if isPlatformOwner();
       allow create: if isPlatformOwner() && isValidId(logId) && isValidAuditLog(incoming(), 'platform');
       allow update, delete: if false;
+    }
+
+    // Short direct support messages from the public Home Page to the System Owner inbox
+    match /platform_messages/{messageId} {
+      allow get, list: if isPlatformOwner();
+      allow create: if isValidId(messageId)
+        && isValidOwnerDirectMessageCreate(incoming(), messageId);
+      allow update: if isPlatformOwner()
+        && isValidId(messageId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'readAt'])
+        && incoming().status in ['Unread', 'Read']
+        && (!('readAt' in incoming()) || (incoming().readAt is string && incoming().readAt.size() <= 64));
+      allow delete: if isPlatformOwner() && isValidId(messageId);
     }
 
     // Connection check document (no sensitive data)

@@ -57,6 +57,8 @@ import type {
   Department,
   ExamScheduleItem,
   GradingConfig,
+  OwnerDirectMessage,
+  OwnerDirectMessageStatus,
   PlatformEnvironment,
   PlatformSettings,
   RemarkConfig,
@@ -156,6 +158,59 @@ export async function saveSystemOwnerProfile(profile: SystemOwnerProfile): Promi
     await setDoc(doc(db, 'platform', 'owner_profile'), stripUndefined(profile));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function submitOwnerDirectMessage(message: OwnerDirectMessage): Promise<void> {
+  const path = `platform_messages/${message.id}`;
+  try {
+    const cleanPayload: OwnerDirectMessage = {
+      id: message.id,
+      senderName: message.senderName.trim(),
+      message: message.message.trim(),
+      status: 'Unread',
+      createdAt: message.createdAt,
+      ...(message.senderContact?.trim() ? { senderContact: message.senderContact.trim() } : {}),
+    };
+    await setDoc(doc(db, 'platform_messages', message.id), stripUndefined(cleanPayload));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchOwnerDirectMessages(): Promise<OwnerDirectMessage[]> {
+  const path = 'platform_messages';
+  try {
+    const snap = await getDocs(
+      query(collection(db, path), orderBy('createdAt', 'desc'), limit(100))
+    );
+    return snap.docs.map((d) => d.data() as OwnerDirectMessage);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function updateOwnerDirectMessageStatus(
+  id: string,
+  status: OwnerDirectMessageStatus
+): Promise<void> {
+  const path = `platform_messages/${id}`;
+  try {
+    await updateDoc(doc(db, 'platform_messages', id), {
+      status,
+      readAt: status === 'Read' ? new Date().toISOString() : '',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteOwnerDirectMessage(id: string): Promise<void> {
+  const path = `platform_messages/${id}`;
+  try {
+    await deleteDoc(doc(db, 'platform_messages', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

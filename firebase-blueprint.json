@@ -146,6 +146,21 @@
         "timestamp": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "scope", "actorUid", "actorName", "action", "targetType", "targetId", "timestamp"]
+    },
+    "OwnerDirectMessage": {
+      "title": "System Owner Direct Message",
+      "description": "Short support text messages submitted from the public Home Page directly to the System Owner inbox.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 100 },
+        "senderContact": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Unread", "Read"] },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "readAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "senderName", "message", "status", "createdAt"]
     }
   },
   "firestore": {
@@ -160,6 +175,10 @@
     "/platform_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable platform-level audit history."
+    },
+    "/platform_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/OwnerDirectMessage" },
+      "description": "Publicly creatable, owner-only readable short direct messages from Home Page visitors."
     },
     "/environments/{env}/schools/{schoolId}": {
       "schema": { "$ref": "#/entities/School" },

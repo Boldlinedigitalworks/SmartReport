@@ -8,8 +8,10 @@ import {
   KeyRound,
   Lock,
   Mail,
+  MessageCircle,
   QrCode,
   Search,
+  Send,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -20,6 +22,14 @@ import type {
 } from '../types/smartreport';
 import { OFFICIAL_FIVE_ROLES } from '../utils/permissions';
 import { isSafeDataImageUrl } from '../utils/security';
+import {
+  buildWhatsAppSupportUrl,
+  DIRECT_MESSAGE_MAX_BODY,
+  DIRECT_MESSAGE_MAX_CONTACT,
+  DIRECT_MESSAGE_MAX_NAME,
+  validateDirectMessageInput,
+} from '../utils/ownerContact';
+import { ActionNotice } from './ActionNotice';
 import { MaintenanceNotice } from './StatusText';
 import { PasswordInput } from './PasswordInput';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -42,6 +52,7 @@ export function AuthLandingView({
   onLookupInvitation,
   onActivateInvite,
   onActivateInviteWithGoogle,
+  onSendDirectMessage,
 }: {
   platformSettings: PlatformSettings;
   ownerProfile?: SystemOwnerProfile;
@@ -81,6 +92,11 @@ export function AuthLandingView({
     phone: string;
     optionalEmail: string;
   }) => Promise<string | null>;
+  onSendDirectMessage?: (payload: {
+    senderName: string;
+    senderContact: string;
+    message: string;
+  }) => Promise<void>;
 }) {
   const [portal, setPortal] = useState<LoginPortal>(
     inviteTokenFromUrl ? 'activate' : 'login'
@@ -106,6 +122,14 @@ export function AuthLandingView({
   const [regError, setRegError] = useState('');
   const [regSuccess, setRegSuccess] = useState('');
   const [regSubmitting, setRegSubmitting] = useState(false);
+
+  // Direct Message to System Owner state
+  const [dmName, setDmName] = useState('');
+  const [dmContact, setDmContact] = useState('');
+  const [dmBody, setDmBody] = useState('');
+  const [dmSending, setDmSending] = useState(false);
+  const [dmError, setDmError] = useState('');
+  const [dmSuccess, setDmSuccess] = useState('');
 
   // Staff Activation fields (QR Token or short Activation Code)
   const [lookupMode, setLookupMode] = useState<'token' | 'code'>(
@@ -1218,36 +1242,191 @@ export function AuthLandingView({
           id="support"
           className="scroll-mt-16 border-t border-slate-200 bg-white"
         >
-          <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-10 py-12 flex flex-col md:flex-row md:items-center justify-between gap-6">
-            <div className="space-y-1.5 max-w-2xl">
-              <p className="text-xs font-semibold uppercase tracking-wider text-blue-900">
-                Support &amp; Onboarding Help
-              </p>
-              <h2 className="text-xl font-bold text-slate-950">
-                Need help activating a staff account or registering your school?
-              </h2>
-              <p className="text-sm text-slate-600">
-                Staff members should contact their school Principal for a fresh QR link or Activation Code. Schools awaiting onboarding approval can follow up with the SmartReport System Owner.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 shrink-0">
-              <button
-                type="button"
-                onClick={() => jumpToPortal('activate')}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold border border-slate-300 text-slate-900 rounded-md hover:bg-slate-50"
-              >
-                <QrCode className="w-4 h-4" aria-hidden="true" />
-                Activate Staff Account
-              </button>
-              <a
-                href="mailto:support@smartreport.ng"
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900"
-              >
-                <Mail className="w-4 h-4" aria-hidden="true" />
-                Contact Support
-              </a>
-            </div>
-          </div>
+          {(() => {
+            const whatsappSupportUrl = buildWhatsAppSupportUrl(
+              ownerProfile?.phone,
+              'Hello SmartReport Support, I need assistance.'
+            );
+            const fallbackEmail = ownerProfile?.email?.trim();
+
+            const handleSendDirectMessage = async (e: React.FormEvent) => {
+              e.preventDefault();
+              setDmError('');
+              setDmSuccess('');
+              const check = validateDirectMessageInput({
+                senderName: dmName,
+                senderContact: dmContact,
+                message: dmBody,
+              });
+              if (!check.valid) {
+                setDmError(check.error ?? 'Please check your message details.');
+                return;
+              }
+              if (!onSendDirectMessage) {
+                setDmError('Direct messaging is currently unavailable. Please use WhatsApp.');
+                return;
+              }
+              setDmSending(true);
+              try {
+                await onSendDirectMessage(check.cleaned);
+                setDmName('');
+                setDmContact('');
+                setDmBody('');
+                setDmSuccess('Message delivered directly to the System Owner inbox.');
+              } catch {
+                setDmError('Could not send your message right now. Please try again or use WhatsApp.');
+              } finally {
+                setDmSending(false);
+              }
+            };
+
+            return (
+              <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-10 py-12 grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                <div className="lg:col-span-6 space-y-5">
+                  <div className="space-y-2 max-w-xl">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-blue-900">
+                      Support &amp; Onboarding Help
+                    </p>
+                    <h2 className="text-xl sm:text-2xl font-bold text-slate-950">
+                      Need help activating a staff account or registering your school?
+                    </h2>
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      Staff members should contact their school Principal for a fresh QR link or Activation Code. Schools awaiting onboarding approval can chat directly with the System Owner on WhatsApp or send a short message using the box beside this notice.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => jumpToPortal('activate')}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold border border-slate-300 text-slate-900 rounded-md hover:bg-slate-50"
+                    >
+                      <QrCode className="w-4 h-4" aria-hidden="true" />
+                      Activate Staff Account
+                    </button>
+                    {whatsappSupportUrl ? (
+                      <a
+                        href={whatsappSupportUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold bg-emerald-700 text-white rounded-md hover:bg-emerald-800 transition-colors"
+                      >
+                        <MessageCircle className="w-4 h-4" aria-hidden="true" />
+                        Contact Support
+                      </a>
+                    ) : fallbackEmail ? (
+                      <a
+                        href={`mailto:${fallbackEmail}`}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900 transition-colors"
+                      >
+                        <Mail className="w-4 h-4" aria-hidden="true" />
+                        Contact Support
+                      </a>
+                    ) : (
+                      <a
+                        href="#direct-message-box"
+                        className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900 transition-colors"
+                      >
+                        <MessageCircle className="w-4 h-4" aria-hidden="true" />
+                        Contact Support
+                      </a>
+                    )}
+                  </div>
+
+                  {whatsappSupportUrl && ownerProfile?.phone?.trim() && (
+                    <p className="text-xs text-slate-500">
+                      Opens WhatsApp directly to{' '}
+                      <span className="font-semibold text-slate-700">
+                        {ownerProfile.phone.trim()}
+                      </span>
+                      .
+                    </p>
+                  )}
+                </div>
+
+                {/* Direct Short Message Box -> Owner Dashboard Messages */}
+                <form
+                  id="direct-message-box"
+                  onSubmit={(e) => void handleSendDirectMessage(e)}
+                  className="lg:col-span-6 bg-slate-50 border border-slate-200 rounded-xl p-5 sm:p-6 space-y-4 shadow-sm"
+                >
+                  <div>
+                    <h3 className="text-sm font-bold text-[#0F2A44]">
+                      Send a Direct Message
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Write a short note and it goes straight to the System Owner&apos;s Messages dashboard.
+                    </p>
+                  </div>
+
+                  <ActionNotice message={dmError} kind="error" duration="6s" onDismiss={() => setDmError('')} />
+                  <ActionNotice message={dmSuccess} kind="success" duration="4s" onDismiss={() => setDmSuccess('')} />
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="dm-name" className="block text-xs font-medium text-slate-700 mb-1">
+                        Your Name
+                      </label>
+                      <input
+                        id="dm-name"
+                        required
+                        maxLength={DIRECT_MESSAGE_MAX_NAME}
+                        value={dmName}
+                        onChange={(e) => setDmName(e.target.value)}
+                        placeholder="e.g. Principal Musa"
+                        className="w-full px-3 py-2 border border-slate-300 bg-white rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="dm-contact" className="block text-xs font-medium text-slate-700 mb-1">
+                        Phone or Email (optional)
+                      </label>
+                      <input
+                        id="dm-contact"
+                        maxLength={DIRECT_MESSAGE_MAX_CONTACT}
+                        value={dmContact}
+                        onChange={(e) => setDmContact(e.target.value)}
+                        placeholder="For a reply"
+                        className="w-full px-3 py-2 border border-slate-300 bg-white rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="dm-body" className="text-xs font-medium text-slate-700">
+                        Short Message
+                      </label>
+                      <span className="text-[11px] font-mono text-slate-500">
+                        {dmBody.length}/{DIRECT_MESSAGE_MAX_BODY}
+                      </span>
+                    </div>
+                    <textarea
+                      id="dm-body"
+                      required
+                      rows={3}
+                      maxLength={DIRECT_MESSAGE_MAX_BODY}
+                      value={dmBody}
+                      onChange={(e) => setDmBody(e.target.value)}
+                      placeholder="Type your question or request..."
+                      className="w-full px-3 py-2 border border-slate-300 bg-white rounded-md text-sm resize-none focus:outline-none focus:ring-2 focus:ring-blue-900/20 focus:border-blue-900"
+                    />
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={dmSending}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold bg-[#0F2A44] text-white rounded-md hover:bg-[#163A5F] disabled:opacity-50 transition-colors"
+                    >
+                      <Send className="w-4 h-4" aria-hidden="true" />
+                      {dmSending ? 'Sending...' : 'Send Message'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            );
+          })()}
         </section>
       </main>
 

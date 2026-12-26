@@ -27,7 +27,9 @@ import {
 } from './lib/firebase';
 import {
   appendPlatformAuditLog,
+  deleteOwnerDirectMessage,
   deleteSchoolDoc,
+  fetchOwnerDirectMessages,
   fetchPlatformAuditLogs,
   fetchPlatformReleases,
   fetchPlatformSettings,
@@ -46,8 +48,10 @@ import {
   savePlatformRelease,
   savePlatformSettings,
   saveSystemOwnerProfile,
+  submitOwnerDirectMessage,
   submitSchoolRegistrationRequest,
   subscribeToSchoolDataset,
+  updateOwnerDirectMessageStatus,
   updateRegistrationRequest,
   updateSchoolRoot,
 } from './lib/dataService';
@@ -81,6 +85,8 @@ import {
 import type {
   AuditLogEntry,
   MaintenanceModuleKey,
+  OwnerDirectMessage,
+  OwnerDirectMessageStatus,
   PlatformSettings,
   School,
   SchoolDataset,
@@ -145,6 +151,7 @@ function SmartReportApp() {
   const [registrationRequests, setRegistrationRequests] = useState<
     SchoolRegistrationRequest[]
   >([]);
+  const [ownerMessages, setOwnerMessages] = useState<OwnerDirectMessage[]>([]);
   const [linkedSchool, setLinkedSchool] = useState<School | null>(null);
   const [openingSchoolId, setOpeningSchoolId] = useState<string | null>(null);
   const [activeDataset, setActiveDataset] = useState<SchoolDataset | null>(
@@ -240,13 +247,54 @@ function SmartReportApp() {
     }
   }, []);
 
+  const handleRefreshOwnerMessages = useCallback(async () => {
+    const msgs = await fetchOwnerDirectMessages();
+    setOwnerMessages(msgs);
+  }, []);
+
+  const handleMarkOwnerMessageStatus = useCallback(
+    async (id: string, status: OwnerDirectMessageStatus) => {
+      await updateOwnerDirectMessageStatus(id, status);
+      const readAt = status === 'Read' ? new Date().toISOString() : '';
+      setOwnerMessages((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, status, readAt } : m))
+      );
+    },
+    []
+  );
+
+  const handleDeleteOwnerMessage = useCallback(async (id: string) => {
+    await deleteOwnerDirectMessage(id);
+    setOwnerMessages((prev) => prev.filter((m) => m.id !== id));
+  }, []);
+
+  const handleSendDirectMessage = useCallback(
+    async (payload: {
+      senderName: string;
+      senderContact: string;
+      message: string;
+    }) => {
+      const msg: OwnerDirectMessage = {
+        id: makeUniqueId('msg'),
+        senderName: payload.senderName,
+        senderContact: payload.senderContact || undefined,
+        message: payload.message,
+        status: 'Unread',
+        createdAt: new Date().toISOString(),
+      };
+      await submitOwnerDirectMessage(msg);
+    },
+    []
+  );
+
   const loadOwnerConsoleData = useCallback(async (user: User) => {
-    const [settings, rels, logs, lSchools, reqs, summary] = await Promise.all([
+    const [settings, rels, logs, lSchools, reqs, msgs, summary] = await Promise.all([
       fetchPlatformSettings(),
       fetchPlatformReleases(),
       fetchPlatformAuditLogs().catch(() => []),
       listSchoolsInEnv('live').catch(() => []),
       listRegistrationRequests().catch(() => []),
+      fetchOwnerDirectMessages().catch(() => []),
       fetchPlatformDataSummary().catch(() => null),
     ]);
     setPlatformSettings(settings);
@@ -254,6 +302,7 @@ function SmartReportApp() {
     setPlatformAuditLogs(logs);
     setLiveSchools(lSchools);
     setRegistrationRequests(reqs);
+    setOwnerMessages(msgs);
     if (summary) setDataSummary(summary);
 
     let userLink: {
@@ -293,6 +342,7 @@ function SmartReportApp() {
         if (!user) {
           setLinkedSchool(null);
           setActiveDataset(null);
+          setOwnerMessages([]);
           setAccessDeniedMessage('');
           setViewMode('auth');
           setAuthReady(true);
@@ -949,6 +999,7 @@ function SmartReportApp() {
   const handleSignOut = async () => {
     setActiveDataset(null);
     setLinkedSchool(null);
+    setOwnerMessages([]);
     setAccessDeniedMessage('');
     setSchoolSection('overview');
     setOwnerSection('overview');
@@ -1436,6 +1487,10 @@ function SmartReportApp() {
         settings={platformSettings}
         ownerProfile={ownerProfile}
         onSaveOwnerPublicProfile={handleSaveOwnerPublicProfile}
+        ownerMessages={ownerMessages}
+        onMarkMessageStatus={handleMarkOwnerMessageStatus}
+        onDeleteMessage={handleDeleteOwnerMessage}
+        onRefreshMessages={handleRefreshOwnerMessages}
         releases={releases}
         activeSection={ownerSection}
         onNavigateSection={(sec) => {
@@ -1853,6 +1908,7 @@ function SmartReportApp() {
       onLookupInvitation={handleLookupInvitation}
       onActivateInvite={handleActivateInvite}
       onActivateInviteWithGoogle={handleActivateInviteWithGoogle}
+      onSendDirectMessage={handleSendDirectMessage}
     />
   );
 }

@@ -988,6 +988,7 @@ export interface AttendanceRecord {
 
 export interface SystemOwnerProfile {
   photoDataUrl?: string;
+  photoSizePx?: number;
   fullName: string;
   title: string;
   bio: string;
@@ -1005,6 +1006,18 @@ export interface SystemOwnerProfile {
   showContact: boolean;
   updatedAt: string;
   updatedBy: string;
+}
+
+export type OwnerDirectMessageStatus = 'Unread' | 'Read';
+
+export interface OwnerDirectMessage {
+  id: string;
+  senderName: string;
+  senderContact?: string;
+  message: string;
+  status: OwnerDirectMessageStatus;
+  createdAt: string;
+  readAt?: string;
 }
 
 export interface SchoolDataset {

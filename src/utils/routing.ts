@@ -17,6 +17,7 @@ export type OwnerNavSectionId =
   | 'overview'
   | 'schools'
   | 'approvals'
+  | 'messages'
   | 'data_management'
   | 'audit'
   | 'maintenance'
@@ -26,6 +27,7 @@ export const VALID_OWNER_SECTIONS: ReadonlySet<OwnerNavSectionId> = new Set([
   'overview',
   'schools',
   'approvals',
+  'messages',
   'data_management',
   'audit',
   'maintenance',
