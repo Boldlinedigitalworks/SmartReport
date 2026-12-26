@@ -3,6 +3,7 @@ import { doc, getDoc } from 'firebase/firestore';
 import { AlertTriangle, ArrowLeft, CheckCircle2, ShieldCheck, WifiOff, XCircle } from 'lucide-react';
 import { db } from '../lib/firebase';
 import type { ReportVerificationRecord } from '../types/smartreport';
+import { formatReportCardClassLabel } from '../utils/academicEngine';
 
 export function ReportVerificationView({
   verificationRef,
@@ -135,6 +136,9 @@ export function ReportVerificationView({
                 {[
                   { label: 'School', value: `${record.schoolName}${record.schoolCode ? ` (${record.schoolCode})` : ''}` },
                   { label: 'Student Name', value: record.studentName },
+                  ...(record.className
+                    ? [{ label: 'Class', value: formatReportCardClassLabel(record.className) }]
+                    : []),
                   {
                     label: 'Verification Status',
                     value:
@@ -156,7 +160,7 @@ export function ReportVerificationView({
               </dl>
 
               <p className="text-[11px] text-slate-500 text-center">
-                To protect student privacy, examination marks, averages, positions, and academic records are never exposed on the public verification page.
+                To protect student privacy, examination marks, averages, positions, and subject grades are never exposed on the public verification page.
               </p>
             </>
           )}

@@ -140,6 +140,7 @@ import {
   publishPublicInvitation,
   revokePublicInvitation,
   upsertReportVerification,
+  upsertReportVerificationsBatch,
 } from '../lib/dataService';
 
 const SECTION_ICONS: Record<SchoolNavSectionId, React.ReactNode> = {
@@ -1458,7 +1459,6 @@ export function SchoolWorkspace({
         schoolName: dataset.school.name,
         schoolAddress: dataset.school.address,
         schoolContact: `${dataset.school.contactEmail} · ${dataset.school.contactPhone}`,
-        schoolLogoDataUrl: dataset.school.logoDataUrl,
         subjects: row.lines,
         aggregate: row.aggregate,
         average: row.average,
@@ -1471,10 +1471,8 @@ export function SchoolWorkspace({
         gradingConfigSnapshot: gradeBands,
         remarkConfigSnapshot: remarkBands,
         signatureVersionId: activeSig?.id,
-        signatureDataUrl: activeSig?.dataUrl,
         signaturePrincipalName: principalDisplayName,
         classMasterSignatureVersionId: cmSigInfo.signatureVersionId,
-        classMasterSignatureDataUrl: cmSigInfo.signatureDataUrl,
         classMasterName: cmSigInfo.name,
         status: 'Approved',
         verifiedByName: sampleRec?.verifiedByName ?? findClassWorkflow(dataset.classWorkflows, dataset.school.activeSessionId, dataset.school.activeTermId, classId)?.verifiedByName,
@@ -1707,22 +1705,25 @@ export function SchoolWorkspace({
         error: errorMsg || 'Report cards could not be published to the database. Existing records were preserved.',
       };
     }
-    // Persist minimal public QR verification records (zero scores/grades/averages)
+    // Persist minimal public QR verification records (zero scores/grades/averages) in a single batch
+    const verRecords = updatedCards
+      .filter((pub) => Boolean(pub.verificationRef))
+      .map((pub) =>
+        buildReportVerificationRecord({
+          snapshot: pub,
+          schoolCode: dataset.school.code,
+          verificationRef: pub.verificationRef as string,
+          status: 'Valid',
+          nowIso: now,
+        })
+      );
     let qrErrors = 0;
-    for (const pub of updatedCards) {
-      if (!pub.verificationRef) continue;
-      const verRec = buildReportVerificationRecord({
-        snapshot: pub,
-        schoolCode: dataset.school.code,
-        verificationRef: pub.verificationRef,
-        status: 'Valid',
-        nowIso: now,
-      });
+    if (verRecords.length > 0) {
       try {
-        await upsertReportVerification(verRec);
+        await upsertReportVerificationsBatch(verRecords);
       } catch (err) {
-        qrErrors += 1;
-        console.warn('Could not persist public verification record:', err);
+        qrErrors = verRecords.length;
+        console.warn('Could not persist public verification records:', err);
       }
     }
     if (qrErrors > 0) {
@@ -1865,7 +1866,6 @@ export function SchoolWorkspace({
               schoolName: dataset.school.name,
               schoolAddress: dataset.school.address,
               schoolContact: `${dataset.school.contactEmail} · ${dataset.school.contactPhone}`,
-              schoolLogoDataUrl: dataset.school.logoDataUrl,
               subjects: summary.lines,
               aggregate: summary.aggregate,
               average: summary.average,
@@ -1878,13 +1878,11 @@ export function SchoolWorkspace({
               gradingConfigSnapshot: gradeBands,
               remarkConfigSnapshot: remarkBands,
               signatureVersionId: activeSig?.id,
-              signatureDataUrl: activeSig?.dataUrl,
               signaturePrincipalName: principalDisplayName,
               ...(() => {
                 const cmInfo = resolveClassMasterSignatureForClass(dataset, cid);
                 return {
                   classMasterSignatureVersionId: cmInfo.signatureVersionId,
-                  classMasterSignatureDataUrl: cmInfo.signatureDataUrl,
                   classMasterName: cmInfo.name,
                 };
               })(),
@@ -2094,21 +2092,24 @@ export function SchoolWorkspace({
         workingNotifications = nextNotificationsForClass;
         workingAuditLogs = nextAuditLogsForClass;
 
+        const verRecords = publishedCards
+          .filter((pub) => Boolean(pub.verificationRef))
+          .map((pub) =>
+            buildReportVerificationRecord({
+              snapshot: pub,
+              schoolCode: dataset.school.code,
+              verificationRef: pub.verificationRef as string,
+              status: 'Valid',
+              nowIso: now,
+            })
+          );
         let qrErrors = 0;
-        for (const pub of publishedCards) {
-          if (!pub.verificationRef) continue;
-          const verRec = buildReportVerificationRecord({
-            snapshot: pub,
-            schoolCode: dataset.school.code,
-            verificationRef: pub.verificationRef,
-            status: 'Valid',
-            nowIso: now,
-          });
+        if (verRecords.length > 0) {
           try {
-            await upsertReportVerification(verRec);
+            await upsertReportVerificationsBatch(verRecords);
           } catch (err) {
-            qrErrors += 1;
-            console.warn('Could not persist public verification record:', err);
+            qrErrors = verRecords.length;
+            console.warn('Could not persist public verification records:', err);
           }
         }
 
@@ -2346,12 +2347,19 @@ export function SchoolWorkspace({
             teacherRemark: studentRow.teacherRemark,
             principalRemark: studentRow.principalRemark,
             signatureVersionId: activeSig?.id ?? existingIssued.signatureVersionId,
-            signatureDataUrl: activeSig?.dataUrl ?? existingIssued.signatureDataUrl,
+            signatureDataUrl:
+              (activeSig?.id ?? existingIssued.signatureVersionId) ===
+              existingIssued.signatureVersionId
+                ? existingIssued.signatureDataUrl
+                : undefined,
             signaturePrincipalName: principalDisplayName,
             classMasterSignatureVersionId:
               cmInfo.signatureVersionId ?? existingIssued.classMasterSignatureVersionId,
             classMasterSignatureDataUrl:
-              cmInfo.signatureDataUrl ?? existingIssued.classMasterSignatureDataUrl,
+              (cmInfo.signatureVersionId ?? existingIssued.classMasterSignatureVersionId) ===
+              existingIssued.classMasterSignatureVersionId
+                ? existingIssued.classMasterSignatureDataUrl
+                : undefined,
             classMasterName: cmInfo.name ?? existingIssued.classMasterName,
             status: 'Published',
             isLatest: true,

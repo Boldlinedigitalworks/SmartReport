@@ -20,6 +20,13 @@ import {
   isTransientConnectionError,
   OperationType,
 } from './firebase';
+import {
+  invalidatePublicCache,
+  PUBLIC_CACHE_KEYS,
+  PUBLIC_CACHE_TTL_MS,
+  readPublicCache,
+  writePublicCache,
+} from '../utils/safeCache';
 
 async function retryTransientRead<T>(
   operation: () => Promise<T>,
@@ -94,7 +101,12 @@ import {
 import { ROLE_TEMPLATE_PERMISSIONS } from '../utils/permissions';
 import { buildTargetedNotification } from '../utils/notifications';
 import { resolveActivationRecoveryAction } from '../utils/activationRecovery';
-import { resolveSchoolReadScopes, shouldTreatMissingDocAsDeleted } from '../utils/syncState';
+import {
+  mergeScopedCollectionPatch,
+  resolveSchoolReadScopes,
+  shouldApplySnapshotPatch,
+  shouldTreatMissingDocAsDeleted,
+} from '../utils/syncState';
 import { makeUniqueId, sha256Hex } from '../utils/security';
 
 const SCHOOL_PAGE_LIMIT = 150;
@@ -119,11 +131,25 @@ export function schoolRootPath(env: PlatformEnvironment, schoolId: string): stri
   return `environments/${env}/schools/${schoolId}`;
 }
 
-export async function fetchPlatformSettings(): Promise<PlatformSettings> {
+export async function fetchPlatformSettings(options?: {
+  forceRefresh?: boolean;
+}): Promise<PlatformSettings> {
+  if (!options?.forceRefresh) {
+    const cached = readPublicCache<PlatformSettings>(PUBLIC_CACHE_KEYS.platformSettings);
+    if (cached) {
+      return mergePlatformSettingsDefaults(cached);
+    }
+  }
   try {
     const snap = await getDoc(doc(db, 'platform', 'settings'));
     if (snap.exists()) {
-      return mergePlatformSettingsDefaults(snap.data() as Partial<PlatformSettings>);
+      const merged = mergePlatformSettingsDefaults(snap.data() as Partial<PlatformSettings>);
+      writePublicCache(
+        PUBLIC_CACHE_KEYS.platformSettings,
+        merged,
+        PUBLIC_CACHE_TTL_MS.platformSettings
+      );
+      return merged;
     }
     return buildDefaultPlatformSettings('System Default');
   } catch (error) {
@@ -136,16 +162,32 @@ export async function savePlatformSettings(settings: PlatformSettings): Promise<
   const path = 'platform/settings';
   try {
     await setDoc(doc(db, 'platform', 'settings'), stripUndefined(settings));
+    writePublicCache(
+      PUBLIC_CACHE_KEYS.platformSettings,
+      settings,
+      PUBLIC_CACHE_TTL_MS.platformSettings
+    );
   } catch (error) {
+    invalidatePublicCache(PUBLIC_CACHE_KEYS.platformSettings);
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
 
-export async function fetchSystemOwnerProfile(): Promise<SystemOwnerProfile | null> {
+export async function fetchSystemOwnerProfile(options?: {
+  forceRefresh?: boolean;
+}): Promise<SystemOwnerProfile | null> {
+  if (!options?.forceRefresh) {
+    const cached = readPublicCache<SystemOwnerProfile>(PUBLIC_CACHE_KEYS.ownerProfile);
+    if (cached) {
+      return cached;
+    }
+  }
   try {
     const snap = await getDoc(doc(db, 'platform', 'owner_profile'));
     if (!snap.exists()) return null;
-    return snap.data() as SystemOwnerProfile;
+    const profile = snap.data() as SystemOwnerProfile;
+    writePublicCache(PUBLIC_CACHE_KEYS.ownerProfile, profile, PUBLIC_CACHE_TTL_MS.ownerProfile);
+    return profile;
   } catch (error) {
     console.warn('Unable to load platform/owner_profile; falling back to defaults.', error);
     return null;
@@ -156,7 +198,9 @@ export async function saveSystemOwnerProfile(profile: SystemOwnerProfile): Promi
   const path = 'platform/owner_profile';
   try {
     await setDoc(doc(db, 'platform', 'owner_profile'), stripUndefined(profile));
+    writePublicCache(PUBLIC_CACHE_KEYS.ownerProfile, profile, PUBLIC_CACHE_TTL_MS.ownerProfile);
   } catch (error) {
+    invalidatePublicCache(PUBLIC_CACHE_KEYS.ownerProfile);
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
@@ -220,6 +264,30 @@ export async function upsertReportVerification(record: ReportVerificationRecord)
     await setDoc(doc(db, 'report_verifications', record.ref), stripUndefined(record));
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function upsertReportVerificationsBatch(
+  records: ReportVerificationRecord[]
+): Promise<void> {
+  if (records.length === 0) return;
+  const CHUNK_SIZE = 400;
+  let activePath = 'report_verifications';
+  try {
+    for (let i = 0; i < records.length; i += CHUNK_SIZE) {
+      const chunk = records.slice(i, i + CHUNK_SIZE);
+      activePath =
+        chunk.length === 1
+          ? `report_verifications/${chunk[0].ref}`
+          : `report_verifications[batch:${chunk.length}]`;
+      const batch = writeBatch(db);
+      for (const rec of chunk) {
+        batch.set(doc(db, 'report_verifications', rec.ref), stripUndefined(rec));
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, activePath);
   }
 }
 
@@ -928,8 +996,13 @@ export function subscribeToSchoolDataset(
   schoolId: string,
   callbacks: {
     onPatch: (patch: Partial<SchoolDataset>, meta: { fromCache: boolean }) => void;
+    onDatasetUpdate?: (
+      updater: (prev: SchoolDataset) => SchoolDataset,
+      meta: { fromCache: boolean }
+    ) => void;
     onSchoolDeleted?: () => void;
     onError?: (err: Error) => void;
+    activeTermId?: string;
     canViewDraftTimetables?: boolean;
     canViewInvitations?: boolean;
     canViewUnpublishedReportCards?: boolean;
@@ -993,6 +1066,17 @@ export function subscribeToSchoolDataset(
     );
   };
 
+  // Critical real-time coordination listeners (7–9 targeted listeners per active tab):
+  // 1) school root (suspension, active session/term, delegation toggle, branding)
+  // 2) members (live role/permission/suspension enforcement)
+  // 3) notifications (limit 100 — immediate alerts)
+  // 4) class_workflows (limit 150 — verification/approval/publication state)
+  // 5) role-scoped corrections (limit 100 per query)
+  // 6) active-term assessments (single-field termId filter, limit 500; merges without wiping older terms)
+  // 7) role/term-scoped report_cards (Exam Officer: activeTermId; others: Published only — limit 250)
+  // Low-frequency/static collections (departments, arms, classes, subjects, sessions, terms,
+  // configurations, students, attendance, schedules, timetables, invitations, audit_logs)
+  // load on open, update optimistically on local saves, and sync via the Refresh button.
   watchSub<SchoolMember>('members', 100, (rows) => ({
     members: [...rows].sort((a, b) =>
       (a.displayName ?? '')
@@ -1000,19 +1084,115 @@ export function subscribeToSchoolDataset(
         .localeCompare((b.displayName ?? '').trim(), undefined, { sensitivity: 'base' })
     ),
   }));
-  watchSub<Department>('departments', 50, (departments) => ({ departments }));
-  watchSub<AcademicArm>('arms', 60, (arms) => (arms.length > 0 ? { arms } : {}));
-  watchSub<SchoolClass>('classes', 100, (classes) => ({ classes }));
-  watchSub<Subject>('subjects', 100, (subjects) => ({ subjects }));
-  watchSub<SubjectTeacherAssignment>('subject_assignments', 250, (subjectAssignments) => ({
-    subjectAssignments,
-  }));
-  watchSub<AcademicSession>('sessions', 30, (sessions) => ({ sessions }));
-  watchSub<AcademicTerm>('terms', 60, (terms) => ({ terms }));
-  watchSub<AppNotification>('notifications', 150, (rows) => ({
+  watchSub<AppNotification>('notifications', 100, (rows) => ({
     notifications: [...rows].sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
   }));
-  watchSub<AssessmentRecord>('assessments', 500, (assessments) => ({ assessments }));
+  watchSub<ClassWorkflowRecord>('class_workflows', 150, (classWorkflows) => ({
+    classWorkflows,
+  }));
+
+  // Critical live academic workflow: active-term score entry, submission, return, verification & approval.
+  const activeTermId = callbacks.activeTermId?.trim() || '';
+  if (activeTermId && callbacks.onDatasetUpdate) {
+    const assessmentsQuery = query(
+      collection(db, `${root}/assessments`),
+      where('termId', '==', activeTermId),
+      limit(500)
+    );
+    unsubs.push(
+      onSnapshot(
+        assessmentsQuery,
+        (snap) => {
+          if (!active) return;
+          const rows = snap.docs.map((d) => d.data() as AssessmentRecord);
+          callbacks.onDatasetUpdate?.(
+            (prev) => {
+              const existingInTerm = prev.assessments.filter((r) => r.termId === activeTermId).length;
+              if (
+                !shouldApplySnapshotPatch({
+                  fromCache: snap.metadata.fromCache,
+                  incomingCount: rows.length,
+                  existingCount: existingInTerm,
+                })
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                assessments: mergeScopedCollectionPatch({
+                  existing: prev.assessments,
+                  incoming: rows,
+                  matchScope: (r) => r.termId === activeTermId,
+                }),
+              };
+            },
+            { fromCache: snap.metadata.fromCache }
+          );
+        },
+        safeError
+      )
+    );
+  } else {
+    watchSub<AssessmentRecord>('assessments', 500, (assessments) => ({ assessments }));
+  }
+
+  // Critical live issuance workflow: role-scoped report cards (zero composite indexes).
+  const canViewAllReportCards = Boolean(callbacks.canViewUnpublishedReportCards);
+  if (canViewAllReportCards && activeTermId && callbacks.onDatasetUpdate) {
+    const reportCardsQuery = query(
+      collection(db, `${root}/report_cards`),
+      where('termId', '==', activeTermId),
+      limit(250)
+    );
+    unsubs.push(
+      onSnapshot(
+        reportCardsQuery,
+        (snap) => {
+          if (!active) return;
+          const rows = snap.docs.map((d) => d.data() as ReportCardSnapshot);
+          callbacks.onDatasetUpdate?.(
+            (prev) => {
+              const existingInTerm = prev.reportCards.filter((r) => r.termId === activeTermId).length;
+              if (
+                !shouldApplySnapshotPatch({
+                  fromCache: snap.metadata.fromCache,
+                  incomingCount: rows.length,
+                  existingCount: existingInTerm,
+                })
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                reportCards: mergeScopedCollectionPatch({
+                  existing: prev.reportCards,
+                  incoming: rows,
+                  matchScope: (r) => r.termId === activeTermId,
+                }),
+              };
+            },
+            { fromCache: snap.metadata.fromCache }
+          );
+        },
+        safeError
+      )
+    );
+  } else {
+    const reportCardsQuery = canViewAllReportCards
+      ? query(collection(db, `${root}/report_cards`), limit(250))
+      : query(collection(db, `${root}/report_cards`), where('status', '==', 'Published'), limit(250));
+    unsubs.push(
+      onSnapshot(
+        reportCardsQuery,
+        (snap) => {
+          if (!active) return;
+          const reportCards = snap.docs.map((d) => d.data() as ReportCardSnapshot);
+          callbacks.onPatch({ reportCards }, { fromCache: snap.metadata.fromCache });
+        },
+        safeError
+      )
+    );
+  }
   // Scoped corrections listeners mirror Firestore privacy rules (single-field where clauses).
   if (callbacks.canViewAllCorrections) {
     watchSub<ResultCorrectionRequest>('corrections', 100, (corrections) => ({
@@ -1072,63 +1252,6 @@ export function subscribeToSchoolDataset(
       );
     }
   }
-  // Scoped listener: non-Exam-Officer roles MUST filter Published report cards only.
-  const canViewAllReportCards = Boolean(callbacks.canViewUnpublishedReportCards);
-  const reportCardsQuery = canViewAllReportCards
-    ? query(collection(db, `${root}/report_cards`), limit(250))
-    : query(collection(db, `${root}/report_cards`), where('status', '==', 'Published'), limit(250));
-  unsubs.push(
-    onSnapshot(
-      reportCardsQuery,
-      (snap) => {
-        if (!active) return;
-        const reportCards = snap.docs.map((d) => d.data() as ReportCardSnapshot);
-        callbacks.onPatch({ reportCards }, { fromCache: snap.metadata.fromCache });
-      },
-      safeError
-    )
-  );
-  watchSub<Student>('students', 250, (rows) => ({
-    students: [...rows].sort((a, b) =>
-      (a.fullName ?? '')
-        .trim()
-        .localeCompare((b.fullName ?? '').trim(), undefined, { sensitivity: 'base' })
-    ),
-  }));
-  // Only Principal / staff managers / Platform Owner may list invitations per Firestore rules.
-  if (callbacks.canViewInvitations) {
-    watchSub<TeacherInvitation>('invitations', 100, (invitations) => ({ invitations }));
-  }
-  watchSub<ExamScheduleItem>('exam_schedules', 150, (examSchedules) => ({ examSchedules }));
-  watchSub<TimetableConfig>('timetable_configs', 30, (timetableConfigs) => ({ timetableConfigs }));
-  watchSub<AttendanceRegister>('attendance_registers', 30, (attendanceRegisters) => ({
-    attendanceRegisters,
-  }));
-  watchSub<AttendanceRecord>('attendance_records', 500, (attendanceRecords) => ({
-    attendanceRecords,
-  }));
-  watchSub<ClassWorkflowRecord>('class_workflows', 150, (classWorkflows) => ({
-    classWorkflows,
-  }));
-
-  // Scoped listener: non-Principal roles MUST filter Published timetables only.
-  const canViewAllTimetables = Boolean(callbacks.canViewDraftTimetables);
-  const timetablesQuery = canViewAllTimetables
-    ? query(collection(db, `${root}/timetables`), limit(50))
-    : query(collection(db, `${root}/timetables`), where('status', '==', 'Published'), limit(50));
-  unsubs.push(
-    onSnapshot(
-      timetablesQuery,
-      (snap) => {
-        if (!active) return;
-        const rows = snap.docs
-          .map((d) => d.data() as TimetableRecord)
-          .sort((a, b) => b.versionNumber - a.versionNumber);
-        callbacks.onPatch({ timetables: rows }, { fromCache: snap.metadata.fromCache });
-      },
-      safeError
-    )
-  );
 
   return () => {
     active = false;

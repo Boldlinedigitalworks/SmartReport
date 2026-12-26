@@ -12,11 +12,14 @@ import {
   buildReportVerificationUrl,
   formatSessionHeaderLabel,
 } from './reportVerification';
+import {
+  resolveClassMasterSignatureUrl,
+  resolvePrincipalSignatureUrl,
+  resolveReportCardLogo,
+  type ReportCardRenderOptions,
+} from './reportCardAssets';
 
-export interface ReportCardRenderOptions {
-  classMasterFallbackMap?: Record<string, { name?: string; signatureDataUrl?: string }>;
-  gradingBandsFallback?: GradeBand[];
-}
+export type { ReportCardRenderOptions };
 
 const NAVY_R = 15;
 const NAVY_G = 42;
@@ -72,10 +75,12 @@ function drawLogoBox(
   card: ReportCardSnapshot,
   x: number,
   y: number,
-  size: number
+  size: number,
+  renderOptions?: ReportCardRenderOptions
 ): void {
-  if (card.schoolLogoDataUrl && card.schoolLogoDataUrl.startsWith('data:image/')) {
-    drawAspectFitImage(pdf, card.schoolLogoDataUrl, x, y, size, size, false);
+  const logoUrl = resolveReportCardLogo(card, renderOptions);
+  if (logoUrl) {
+    drawAspectFitImage(pdf, logoUrl, x, y, size, size, false);
   } else {
     pdf.setFillColor(NAVY_R, NAVY_G, NAVY_B);
     pdf.rect(x, y, size, size, 'F');
@@ -137,13 +142,14 @@ function drawReportCardPage(
   // Dual-Logo Official Header
   const logoSize = 23;
   const headerH = 29;
-  drawLogoBox(pdf, card, margin, y + (headerH - logoSize) / 2, logoSize);
+  drawLogoBox(pdf, card, margin, y + (headerH - logoSize) / 2, logoSize, renderOptions);
   drawLogoBox(
     pdf,
     card,
     margin + contentWidth - logoSize,
     y + (headerH - logoSize) / 2,
-    logoSize
+    logoSize,
+    renderOptions
   );
 
   const textAreaX = margin + logoSize + 4;
@@ -540,11 +546,10 @@ function drawReportCardPage(
   const cmFallback = renderOptions?.classMasterFallbackMap?.[card.classId];
   const classMasterDisplay =
     card.classMasterName?.trim() || cmFallback?.name?.trim() || 'Class Master';
-  const classMasterSigUrl =
-    card.classMasterSignatureDataUrl || cmFallback?.signatureDataUrl;
+  const classMasterSigUrl = resolveClassMasterSignatureUrl(card, renderOptions);
   const cmBoxX = margin;
 
-  if (classMasterSigUrl && classMasterSigUrl.startsWith('data:image/')) {
+  if (classMasterSigUrl) {
     drawAspectFitImage(pdf, classMasterSigUrl, cmBoxX + 4, sigLineY - 13.5, sigBoxW - 8, 12.2, true);
   }
   pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
@@ -585,10 +590,11 @@ function drawReportCardPage(
   // Bottom-Right: Principal's Sign Area (aspect-ratio preserved)
   const principalDisplay =
     card.signaturePrincipalName?.trim() || 'School Principal';
+  const principalSigUrl = resolvePrincipalSignatureUrl(card, renderOptions);
   const sigBoxX = margin + contentWidth - sigBoxW;
 
-  if (card.signatureDataUrl && card.signatureDataUrl.startsWith('data:image/')) {
-    drawAspectFitImage(pdf, card.signatureDataUrl, sigBoxX + 4, sigLineY - 13.5, sigBoxW - 8, 12.2, true);
+  if (principalSigUrl) {
+    drawAspectFitImage(pdf, principalSigUrl, sigBoxX + 4, sigLineY - 13.5, sigBoxW - 8, 12.2, true);
   }
   pdf.setDrawColor(NAVY_R, NAVY_G, NAVY_B);
   pdf.setLineWidth(0.45);

@@ -86,3 +86,42 @@ export function resolveSchoolReadScopes(params: {
   };
 }
 
+/**
+ * Replaces only records inside the live listener's scope (for example activeTermId
+ * or Published status) so historical/out-of-scope records loaded on open remain intact
+ * while in-scope additions, updates, and deletions sync in real time.
+ */
+export function mergeScopedCollectionPatch<T>(params: {
+  existing: T[];
+  incoming: T[];
+  matchScope: (item: T) => boolean;
+}): T[] {
+  const outsideScope = params.existing.filter((item) => !params.matchScope(item));
+  return [...outsideScope, ...params.incoming];
+}
+
+/**
+ * Determines whether in-memory user/school/owner state must be purged due to
+ * sign-out or switching Firebase Auth accounts on the same browser.
+ */
+export function shouldResetSessionState(params: {
+  previousUid: string | null;
+  nextUid: string | null;
+}): boolean {
+  if (!params.nextUid) return true;
+  if (params.previousUid && params.previousUid !== params.nextUid) return true;
+  return false;
+}
+
+/**
+ * Determines whether active school state must be cleared before loading or switching
+ * to another school workspace.
+ */
+export function shouldResetSchoolWorkspace(params: {
+  previousSchoolId: string | null;
+  nextSchoolId: string | null;
+}): boolean {
+  if (!params.nextSchoolId) return true;
+  if (params.previousSchoolId && params.previousSchoolId !== params.nextSchoolId) return true;
+  return false;
+}

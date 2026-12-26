@@ -42,6 +42,7 @@ import {
   type ResultImportReport,
 } from '../../utils/excelResultIO';
 import { downloadBatchReportCardsPdf } from '../../utils/pdfReportCard';
+import { buildReportCardRenderOptions } from '../../utils/reportCardAssets';
 import { makeUniqueId } from '../../utils/security';
 import {
   evaluateTeacherFieldEditability,
@@ -1463,7 +1464,6 @@ export function ClassResultsApprovalPanel({
       schoolName: dataset.school.name,
       schoolAddress: dataset.school.address,
       schoolContact: `${dataset.school.contactEmail} · ${dataset.school.contactPhone}`,
-      schoolLogoDataUrl: dataset.school.logoDataUrl,
       subjects: row.lines,
       aggregate: row.aggregate,
       average: row.average,
@@ -1478,10 +1478,8 @@ export function ClassResultsApprovalPanel({
       gradingConfigSnapshot: gradeBands,
       remarkConfigSnapshot: remarkBands,
       signatureVersionId: activeSig?.id,
-      signatureDataUrl: activeSig?.dataUrl,
       signaturePrincipalName: activeSig?.principalName || principalDisplayName,
       classMasterSignatureVersionId: cmInfo.signatureVersionId,
-      classMasterSignatureDataUrl: cmInfo.signatureDataUrl,
       classMasterName: cmInfo.name,
       status: row.overallStatus,
       revisionNumber: 1,
@@ -1490,21 +1488,17 @@ export function ClassResultsApprovalPanel({
   };
 
   if (previewCard) {
-    const cmFallbackMap: Record<string, { name?: string; signatureDataUrl?: string }> = {};
-    for (const c of dataset.classes) {
-      const info = resolveClassMasterSignatureForClass(dataset, c.id);
-      if (info.name || info.signatureDataUrl) {
-        cmFallbackMap[c.id] = { name: info.name, signatureDataUrl: info.signatureDataUrl };
-      }
-    }
+    const renderOptions = {
+      ...buildReportCardRenderOptions(dataset),
+      gradingBandsFallback: gradeBands,
+    };
     return (
       <ReportCardSheet
         card={previewCard}
         subjectsCatalog={dataset.subjects}
         canPrintDownload={canPrintDownload}
         onClose={() => setPreviewCard(null)}
-        classMasterFallbackMap={cmFallbackMap}
-        gradingBandsFallback={gradeBands}
+        renderOptions={renderOptions}
       />
     );
   }
@@ -1935,42 +1929,31 @@ export function ReportCardsAndHistoryPanel({
     }
   };
 
+  const reportRenderOptions = useMemo(
+    () => buildReportCardRenderOptions(dataset),
+    [dataset]
+  );
+
   if (batchCards && canPrintDownload) {
-    const cmFallbackMap: Record<string, { name?: string; signatureDataUrl?: string }> = {};
-    for (const c of dataset.classes) {
-      const info = resolveClassMasterSignatureForClass(dataset, c.id);
-      if (info.name || info.signatureDataUrl) {
-        cmFallbackMap[c.id] = { name: info.name, signatureDataUrl: info.signatureDataUrl };
-      }
-    }
     return (
       <BatchReportCardsView
         cards={batchCards.cards}
         subjectsCatalog={dataset.subjects}
         batchLabel={batchCards.label}
         onClose={() => setBatchCards(null)}
-        classMasterFallbackMap={cmFallbackMap}
-        gradingBandsFallback={dataset.gradingConfigs[0]?.bands ?? []}
+        renderOptions={reportRenderOptions}
       />
     );
   }
 
   if (selectedCard) {
-    const cmFallbackMap: Record<string, { name?: string; signatureDataUrl?: string }> = {};
-    for (const c of dataset.classes) {
-      const info = resolveClassMasterSignatureForClass(dataset, c.id);
-      if (info.name || info.signatureDataUrl) {
-        cmFallbackMap[c.id] = { name: info.name, signatureDataUrl: info.signatureDataUrl };
-      }
-    }
     return (
       <ReportCardSheet
         card={selectedCard}
         subjectsCatalog={dataset.subjects}
         canPrintDownload={canPrintDownload}
         onClose={() => setSelectedCard(null)}
-        classMasterFallbackMap={cmFallbackMap}
-        gradingBandsFallback={dataset.gradingConfigs[0]?.bands ?? []}
+        renderOptions={reportRenderOptions}
       />
     );
   }
@@ -2178,7 +2161,12 @@ export function ReportCardsAndHistoryPanel({
                         : pickedClasses.length === 1
                         ? `${pickedClasses[0]}_Selected_${picked.length}`
                         : `Selected_${picked.length}_Students`;
-                    downloadBatchReportCardsPdf(picked, label, dataset.subjects);
+                    downloadBatchReportCardsPdf(
+                      picked,
+                      label,
+                      dataset.subjects,
+                      reportRenderOptions
+                    );
                   }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded hover:bg-slate-800"
                 >
@@ -2202,7 +2190,14 @@ export function ReportCardsAndHistoryPanel({
             </button>
             <button
               type="button"
-              onClick={() => downloadBatchReportCardsPdf(approvedFiltered, batchLabel, dataset.subjects)}
+              onClick={() =>
+                downloadBatchReportCardsPdf(
+                  approvedFiltered,
+                  batchLabel,
+                  dataset.subjects,
+                  reportRenderOptions
+                )
+              }
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
             >
               <Download className="w-3.5 h-3.5" aria-hidden="true" />

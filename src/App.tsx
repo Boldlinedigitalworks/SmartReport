@@ -23,7 +23,6 @@ import {
   googleProvider,
   isTransientConnectionError,
   PLATFORM_OWNER_EMAIL,
-  testConnection,
 } from './lib/firebase';
 import {
   appendPlatformAuditLog,
@@ -76,6 +75,8 @@ import {
   canStartManualRefresh,
   resolveSchoolReadScopes,
   shouldApplySnapshotPatch,
+  shouldResetSchoolWorkspace,
+  shouldResetSessionState,
 } from './utils/syncState';
 import {
   getInvitationStatusMessage,
@@ -174,6 +175,7 @@ function SmartReportApp() {
 
   // Prevents onAuthStateChanged from hijacking state during staff activation
   const activatingInviteRef = useRef(false);
+  const lastAuthUidRef = useRef<string | null>(null);
   const refreshingRef = useRef(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [workspaceNotice, setWorkspaceNotice] = useState<{
@@ -210,8 +212,9 @@ function SmartReportApp() {
     platformSettings.systemLogoBgColor,
   ]);
 
-  // Load public System Owner profile (safe public read, falls back to defaults)
+  // Load public System Owner profile (cached 60m; skipped on standalone QR verification views)
   useEffect(() => {
+    if (verifyRef) return;
     let cancelled = false;
     void fetchSystemOwnerProfile().then((prof) => {
       if (!cancelled && prof) {
@@ -221,7 +224,7 @@ function SmartReportApp() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [verifyRef]);
 
   const handleSaveOwnerPublicProfile = useCallback(
     async (next: SystemOwnerProfile) => {
@@ -288,14 +291,13 @@ function SmartReportApp() {
   );
 
   const loadOwnerConsoleData = useCallback(async (user: User) => {
-    const [settings, rels, logs, lSchools, reqs, msgs, summary] = await Promise.all([
-      fetchPlatformSettings(),
+    const [settings, rels, logs, lSchools, reqs, msgs] = await Promise.all([
+      fetchPlatformSettings({ forceRefresh: true }),
       fetchPlatformReleases(),
       fetchPlatformAuditLogs().catch(() => []),
       listSchoolsInEnv('live').catch(() => []),
       listRegistrationRequests().catch(() => []),
       fetchOwnerDirectMessages().catch(() => []),
-      fetchPlatformDataSummary().catch(() => null),
     ]);
     setPlatformSettings(settings);
     setReleases(rels);
@@ -303,6 +305,13 @@ function SmartReportApp() {
     setLiveSchools(lSchools);
     setRegistrationRequests(reqs);
     setOwnerMessages(msgs);
+
+    // Reuse already-loaded collections and aggregate heavy counts server-side.
+    const summary = await fetchPlatformDataSummary({
+      liveSchools: lSchools,
+      registrationRequests: reqs,
+      platformAuditLogs: logs,
+    }).catch(() => null);
     if (summary) setDataSummary(summary);
 
     let userLink: {
@@ -326,7 +335,6 @@ function SmartReportApp() {
     let cancelled = false;
     let unsubAuth: (() => void) | null = null;
 
-    testConnection().catch(() => undefined);
     fetchPlatformSettings()
       .then((s) => {
         if (!cancelled) setPlatformSettings(s);
@@ -337,13 +345,26 @@ function SmartReportApp() {
       if (cancelled) return;
       unsubAuth = onAuthStateChanged(auth, async (user) => {
         if (cancelled) return;
+        const nextUid = user?.uid ?? null;
+        if (
+          shouldResetSessionState({
+            previousUid: lastAuthUidRef.current,
+            nextUid,
+          })
+        ) {
+          setLinkedSchool(null);
+          setActiveDataset(null);
+          setLiveSchools([]);
+          setRegistrationRequests([]);
+          setPlatformAuditLogs([]);
+          setOwnerMessages([]);
+          setDataSummary(null);
+          setAccessDeniedMessage('');
+        }
+        lastAuthUidRef.current = nextUid;
         setFirebaseUser(user);
 
         if (!user) {
-          setLinkedSchool(null);
-          setActiveDataset(null);
-          setOwnerMessages([]);
-          setAccessDeniedMessage('');
           setViewMode('auth');
           setAuthReady(true);
           return;
@@ -551,6 +572,7 @@ function SmartReportApp() {
   )
     .sort()
     .join(',');
+  const activeTermId = activeDataset?.school.activeTermId ?? '';
   useEffect(() => {
     if (viewMode !== 'school' || !activeEnv || !activeSchoolId || !authUid) {
       return;
@@ -559,12 +581,19 @@ function SmartReportApp() {
     const classMasterClassIds = classMasterIdsKey ? classMasterIdsKey.split(',') : [];
 
     const unsub = subscribeToSchoolDataset(activeEnv, activeSchoolId, {
+      activeTermId,
       canViewDraftTimetables,
       canViewInvitations,
       canViewUnpublishedReportCards,
       canViewAllCorrections,
       actorUid: authUid,
       classMasterClassIds,
+      onDatasetUpdate: (updater) => {
+        setActiveDataset((prev) => {
+          if (!prev || prev.school.id !== activeSchoolId) return prev;
+          return updater(prev);
+        });
+      },
       onPatch: (patch, meta) => {
         setActiveDataset((prev) => {
           if (!prev || prev.school.id !== activeSchoolId) return prev;
@@ -658,10 +687,9 @@ function SmartReportApp() {
     viewMode,
     activeEnv,
     activeSchoolId,
+    activeTermId,
     authUid,
     isVerifiedOwnerEmail,
-    canViewDraftTimetables,
-    canViewInvitations,
     canViewUnpublishedReportCards,
     canViewAllCorrections,
     classMasterIdsKey,
@@ -997,9 +1025,14 @@ function SmartReportApp() {
   };
 
   const handleSignOut = async () => {
+    lastAuthUidRef.current = null;
     setActiveDataset(null);
     setLinkedSchool(null);
+    setLiveSchools([]);
+    setRegistrationRequests([]);
+    setPlatformAuditLogs([]);
     setOwnerMessages([]);
+    setDataSummary(null);
     setAccessDeniedMessage('');
     setSchoolSection('overview');
     setOwnerSection('overview');
@@ -1189,6 +1222,14 @@ function SmartReportApp() {
   const handleOpenSchool = async (school: School) => {
     setOpeningSchoolId(school.id);
     setAuthError('');
+    if (
+      shouldResetSchoolWorkspace({
+        previousSchoolId: activeDataset?.school.id ?? null,
+        nextSchoolId: school.id,
+      })
+    ) {
+      setActiveDataset(null);
+    }
     try {
       const ds = await loadSchoolDataset('live', school.id, {
         isPlatformOwner: true,

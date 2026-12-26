@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canStartManualRefresh,
+  mergeScopedCollectionPatch,
   resolveSchoolReadScopes,
   shouldApplySnapshotPatch,
+  shouldResetSchoolWorkspace,
+  shouldResetSessionState,
   shouldTreatMissingDocAsDeleted,
 } from './syncState';
 
@@ -127,3 +130,49 @@ test('resolveSchoolReadScopes mirrors Firestore rules for every role', () => {
   );
 });
 
+test('mergeScopedCollectionPatch updates active term live without wiping historical terms', () => {
+  const existing = [
+    { id: 'a1', termId: 't1', score: 70 },
+    { id: 'a2', termId: 't2', score: 50 },
+    { id: 'a3', termId: 't2', score: 40 },
+  ];
+  // Active term t2 now has updated a2, deleted a3, and newly entered a4
+  const incoming = [
+    { id: 'a2', termId: 't2', score: 85 },
+    { id: 'a4', termId: 't2', score: 92 },
+  ];
+  const merged = mergeScopedCollectionPatch({
+    existing,
+    incoming,
+    matchScope: (row) => row.termId === 't2',
+  });
+  assert.deepEqual(merged, [
+    { id: 'a1', termId: 't1', score: 70 },
+    { id: 'a2', termId: 't2', score: 85 },
+    { id: 'a4', termId: 't2', score: 92 },
+  ]);
+});
+
+test('shouldResetSessionState clears state on sign-out and account switching', () => {
+  assert.equal(shouldResetSessionState({ previousUid: 'uid_a', nextUid: null }), true);
+  assert.equal(shouldResetSessionState({ previousUid: null, nextUid: null }), true);
+  assert.equal(shouldResetSessionState({ previousUid: 'uid_a', nextUid: 'uid_b' }), true);
+  assert.equal(shouldResetSessionState({ previousUid: 'uid_a', nextUid: 'uid_a' }), false);
+  assert.equal(shouldResetSessionState({ previousUid: null, nextUid: 'uid_a' }), false);
+});
+
+test('shouldResetSchoolWorkspace enforces isolation when leaving or switching schools', () => {
+  assert.equal(shouldResetSchoolWorkspace({ previousSchoolId: 'sch_a', nextSchoolId: null }), true);
+  assert.equal(
+    shouldResetSchoolWorkspace({ previousSchoolId: 'sch_a', nextSchoolId: 'sch_b' }),
+    true
+  );
+  assert.equal(
+    shouldResetSchoolWorkspace({ previousSchoolId: 'sch_a', nextSchoolId: 'sch_a' }),
+    false
+  );
+  assert.equal(
+    shouldResetSchoolWorkspace({ previousSchoolId: null, nextSchoolId: 'sch_a' }),
+    false
+  );
+});

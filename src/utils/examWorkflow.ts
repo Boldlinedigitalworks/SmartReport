@@ -1167,11 +1167,13 @@ export function formatWorkflowStatusLabel(status: string): string {
 }
 
 /**
- * Part H: Report Card Status Display — STRICTLY keeps Approved distinct from Issued!
+ * Part H: Report Card Status Display — issued/published report cards display
+ * `'Approved'` (`APPROVED` on the card) to match the QR verification badge.
  */
 export function formatReportCardStatusLabel(status: AssessmentStatus): string {
-  if (status === 'Published') return 'Issued';
-  if (status === 'Approved' || status === 'Report Card Generated') return 'Approved';
+  if (status === 'Published' || status === 'Approved' || status === 'Report Card Generated') {
+    return 'Approved';
+  }
   if (status === 'Verified') return 'Verified';
   return status;
 }

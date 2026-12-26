@@ -5,17 +5,42 @@ import {
   GoogleAuthProvider,
   setPersistence,
 } from 'firebase/auth';
-import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  memoryLocalCache,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
-export const db = initializeFirestore(
-  app,
-  {
-    experimentalForceLongPolling: true,
-  },
-  firebaseConfig.firestoreDatabaseId
-);
+
+function createFirestoreInstance() {
+  try {
+    // Use memory-only Firestore caching so private student, staff, assessment,
+    // and school records are never persisted to IndexedDB across sign-outs,
+    // account switches, or shared school browsers/devices.
+    // Force long-polling to avoid 10-second WebChannel timeouts in preview
+    // iframes, proxies, and restrictive mobile/school networks.
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        localCache: memoryLocalCache(),
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch (err) {
+    console.warn(
+      'Unable to initialize Firestore with explicit memoryLocalCache; falling back to default instance.',
+      err
+    );
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 

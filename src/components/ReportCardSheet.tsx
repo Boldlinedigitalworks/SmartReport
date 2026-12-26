@@ -19,6 +19,11 @@ import {
   buildReportVerificationUrl,
   formatSessionHeaderLabel,
 } from '../utils/reportVerification';
+import {
+  resolveClassMasterSignatureUrl,
+  resolvePrincipalSignatureUrl,
+  resolveReportCardLogo,
+} from '../utils/reportCardAssets';
 
 function SchoolLogoBox({
   logoDataUrl,
@@ -94,11 +99,12 @@ function SingleCardArticle({
 }) {
   const principalDisplay =
     card.signaturePrincipalName?.trim() || 'School Principal';
+  const principalSigUrl = resolvePrincipalSignatureUrl(card, renderOptions);
+  const logoUrl = resolveReportCardLogo(card, renderOptions);
   const cmFallback = renderOptions?.classMasterFallbackMap?.[card.classId];
   const classMasterDisplay =
     card.classMasterName?.trim() || cmFallback?.name?.trim() || 'Class Master';
-  const classMasterSigUrl =
-    card.classMasterSignatureDataUrl || cmFallback?.signatureDataUrl;
+  const classMasterSigUrl = resolveClassMasterSignatureUrl(card, renderOptions);
   const approvedByLine = formatApprovedByLine(card);
   const statusDisplayLabel = formatReportCardStatusLabel(card.status);
   const orderedSubjects = sortReportCardLines(card.subjects, subjectsCatalog);
@@ -129,7 +135,7 @@ function SingleCardArticle({
           {/* Official Dual-Logo Header (borderless natural artwork) */}
           <header className="flex items-center justify-between gap-3 pb-2.5 border-b-2 border-[#0F2A44]">
             <SchoolLogoBox
-              logoDataUrl={card.schoolLogoDataUrl}
+              logoDataUrl={logoUrl}
               schoolName={card.schoolName}
               initials={schoolInitials}
             />
@@ -152,7 +158,7 @@ function SingleCardArticle({
             </div>
 
             <SchoolLogoBox
-              logoDataUrl={card.schoolLogoDataUrl}
+              logoDataUrl={logoUrl}
               schoolName={card.schoolName}
               initials={schoolInitials}
             />
@@ -419,9 +425,9 @@ function SingleCardArticle({
             {/* Right: Principal's Sign */}
             <div className="text-center w-full max-w-[200px] justify-self-end">
               <div className="h-14 flex items-end justify-center mb-1">
-                {isSafeDataImageUrl(card.signatureDataUrl) ? (
+                {isSafeDataImageUrl(principalSigUrl) ? (
                   <img
-                    src={card.signatureDataUrl}
+                    src={principalSigUrl}
                     alt="Principal official signature"
                     referrerPolicy="no-referrer"
                     className="max-h-14 max-w-full w-auto h-auto object-contain"
@@ -459,6 +465,7 @@ export function ReportCardSheet({
   onClose,
   classMasterFallbackMap,
   gradingBandsFallback,
+  renderOptions: providedRenderOptions,
 }: {
   card: ReportCardSnapshot;
   subjectsCatalog?: Subject[];
@@ -466,10 +473,14 @@ export function ReportCardSheet({
   onClose?: () => void;
   classMasterFallbackMap?: ReportCardRenderOptions['classMasterFallbackMap'];
   gradingBandsFallback?: GradeBand[];
+  renderOptions?: ReportCardRenderOptions;
 }) {
   const renderOptions: ReportCardRenderOptions = {
-    classMasterFallbackMap,
-    gradingBandsFallback,
+    ...providedRenderOptions,
+    classMasterFallbackMap:
+      providedRenderOptions?.classMasterFallbackMap ?? classMasterFallbackMap,
+    gradingBandsFallback:
+      providedRenderOptions?.gradingBandsFallback ?? gradingBandsFallback,
   };
   return (
     <div className="print-container">
@@ -531,6 +542,7 @@ export function BatchReportCardsView({
   onClose,
   classMasterFallbackMap,
   gradingBandsFallback,
+  renderOptions: providedRenderOptions,
 }: {
   cards: ReportCardSnapshot[];
   subjectsCatalog?: Subject[];
@@ -538,10 +550,14 @@ export function BatchReportCardsView({
   onClose: () => void;
   classMasterFallbackMap?: ReportCardRenderOptions['classMasterFallbackMap'];
   gradingBandsFallback?: GradeBand[];
+  renderOptions?: ReportCardRenderOptions;
 }) {
   const renderOptions: ReportCardRenderOptions = {
-    classMasterFallbackMap,
-    gradingBandsFallback,
+    ...providedRenderOptions,
+    classMasterFallbackMap:
+      providedRenderOptions?.classMasterFallbackMap ?? classMasterFallbackMap,
+    gradingBandsFallback:
+      providedRenderOptions?.gradingBandsFallback ?? gradingBandsFallback,
   };
   return (
     <div className="print-container">

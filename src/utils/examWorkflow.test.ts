@@ -492,11 +492,11 @@ test('Test 4, 5, 6, 9, 10, 11: Partial submission, supplementary, verification g
   assert.equal(postApprovalEdit.editable, false);
 });
 
-test('Test 12 & 13: Report card keeps Approved distinct from Issued & shows actual School Exam Officer', () => {
+test('Test 12 & 13: Report card shows Approved for issued cards (matching QR) & shows actual School Exam Officer', () => {
   assert.equal(formatReportCardStatusLabel('Verified'), 'Verified');
   assert.equal(formatReportCardStatusLabel('Approved'), 'Approved');
   assert.equal(formatReportCardStatusLabel('Report Card Generated'), 'Approved');
-  assert.equal(formatReportCardStatusLabel('Published'), 'Issued');
+  assert.equal(formatReportCardStatusLabel('Published'), 'Approved');
   assert.equal(formatWorkflowStatusLabel('Published'), 'Issued');
   assert.equal(formatWorkflowStatusLabel('PUBLISHED'), 'ISSUED');
 

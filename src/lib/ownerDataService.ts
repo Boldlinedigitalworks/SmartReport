@@ -2,10 +2,12 @@ import {
   collection,
   deleteDoc,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
   query,
+  where,
   writeBatch,
   type DocumentReference,
 } from 'firebase/firestore';
@@ -158,59 +160,89 @@ async function deleteCollectionInChunks(
   return totalDeleted;
 }
 
-export async function fetchPlatformDataSummary(): Promise<PlatformDataSummary> {
+export interface PrefetchedOwnerSummaryData {
+  liveSchools?: Array<{ id: string; status?: string }>;
+  registrationRequests?: Array<{ status?: string }>;
+  platformAuditLogs?: Array<unknown>;
+}
+
+export async function fetchPlatformDataSummary(
+  prefetched?: PrefetchedOwnerSummaryData
+): Promise<PlatformDataSummary> {
   const now = new Date().toISOString();
   const conn = await testConnection();
   const dbConnected = Boolean(conn.ok);
 
-  const [liveSchoolsSnap, testingSchoolsSnap, regSnap, platformAuditSnap] = await Promise.all([
-    getDocs(collection(db, 'environments/live/schools')).catch(() => null),
-    getDocs(collection(db, 'environments/testing/schools')).catch(() => null),
-    getDocs(collection(db, 'school_registrations')).catch(() => null),
-    getDocs(collection(db, 'platform_audit_logs')).catch(() => null),
-  ]);
+  const [liveSchoolsList, legacyTestingCount, regList, platformActivitiesCount] =
+    await Promise.all([
+      prefetched?.liveSchools
+        ? Promise.resolve(prefetched.liveSchools)
+        : getDocs(collection(db, 'environments/live/schools'))
+            .then((snap) =>
+              snap.docs.map((d) => ({
+                id: d.id,
+                status: (d.data() as { status?: string }).status,
+              }))
+            )
+            .catch(() => []),
+      getCountFromServer(collection(db, 'environments/testing/schools'))
+        .then((snap) => snap.data().count)
+        .catch(() => 0),
+      prefetched?.registrationRequests
+        ? Promise.resolve(prefetched.registrationRequests)
+        : getDocs(collection(db, 'school_registrations'))
+            .then((snap) =>
+              snap.docs.map((d) => ({
+                status: (d.data() as { status?: string }).status,
+              }))
+            )
+            .catch(() => []),
+      prefetched?.platformAuditLogs
+        ? Promise.resolve(prefetched.platformAuditLogs.length)
+        : getCountFromServer(collection(db, 'platform_audit_logs'))
+            .then((snap) => snap.data().count)
+            .catch(() => 0),
+    ]);
 
-  const liveSchools = liveSchoolsSnap?.docs ?? [];
-  const activeSchools = liveSchools.filter((d) => (d.data() as { status?: string }).status === 'Active').length;
-  const suspendedSchools = liveSchools.filter((d) => (d.data() as { status?: string }).status === 'Suspended').length;
-  const pendingRegistrations = regSnap
-    ? regSnap.docs.filter((d) => (d.data() as { status?: string }).status === 'Pending').length
-    : 0;
+  const activeSchools = liveSchoolsList.filter((s) => s.status === 'Active').length;
+  const suspendedSchools = liveSchoolsList.filter((s) => s.status === 'Suspended').length;
+  const pendingRegistrations = regList.filter((r) => r.status === 'Pending').length;
 
   let totalActiveStaff = 0;
   let totalStudents = 0;
   let totalSchoolActivities = 0;
   const perSchoolCounts: PlatformDataSummary['perSchoolCounts'] = {};
 
-  for (const schDoc of liveSchools) {
-    const root = `environments/live/schools/${schDoc.id}`;
-    const [membersSnap, studentsSnap, logsSnap] = await Promise.all([
-      getDocs(collection(db, `${root}/members`)).catch(() => null),
-      getDocs(collection(db, `${root}/students`)).catch(() => null),
-      getDocs(collection(db, `${root}/audit_logs`)).catch(() => null),
+  for (const sch of liveSchoolsList) {
+    const root = `environments/live/schools/${sch.id}`;
+    const [activeStaff, students, activities] = await Promise.all([
+      getCountFromServer(query(collection(db, `${root}/members`), where('status', '==', 'Active')))
+        .then((snap) => snap.data().count)
+        .catch(() => 0),
+      getCountFromServer(collection(db, `${root}/students`))
+        .then((snap) => snap.data().count)
+        .catch(() => 0),
+      getCountFromServer(collection(db, `${root}/audit_logs`))
+        .then((snap) => snap.data().count)
+        .catch(() => 0),
     ]);
-    const activeStaff = membersSnap
-      ? membersSnap.docs.filter((m) => (m.data() as { status?: string }).status === 'Active').length
-      : 0;
-    const students = studentsSnap?.size ?? 0;
-    const activities = logsSnap?.size ?? 0;
     totalActiveStaff += activeStaff;
     totalStudents += students;
     totalSchoolActivities += activities;
-    perSchoolCounts[schDoc.id] = { activeStaff, students, activities };
+    perSchoolCounts[sch.id] = { activeStaff, students, activities };
   }
 
   return {
-    totalSchools: liveSchools.length,
+    totalSchools: liveSchoolsList.length,
     activeSchools,
     suspendedSchools,
     pendingRegistrations,
-    totalRegistrations: regSnap?.size ?? 0,
+    totalRegistrations: regList.length,
     totalActiveStaff,
     totalStudents,
     totalSchoolActivities,
-    totalPlatformActivities: platformAuditSnap?.size ?? 0,
-    legacyTestingSchools: testingSchoolsSnap?.size ?? 0,
+    totalPlatformActivities: platformActivitiesCount,
+    legacyTestingSchools: legacyTestingCount,
     dbConnected,
     dbCheckedAt: now,
     perSchoolCounts,
