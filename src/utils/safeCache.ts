@@ -43,7 +43,8 @@ function getDefaultStorage(): KeyValueStorage | null {
 export function readPublicCache<T>(
   key: string,
   nowMs: number = Date.now(),
-  storage: KeyValueStorage | null = getDefaultStorage()
+  storage: KeyValueStorage | null = getDefaultStorage(),
+  options?: { preserveExpired?: boolean }
 ): T | null {
   if (!storage) return null;
   try {
@@ -60,6 +61,42 @@ export function readPublicCache<T>(
       return null;
     }
     if (nowMs >= parsed.expiresAt) {
+      if (!options?.preserveExpired) {
+        storage.removeItem(key);
+      }
+      return null;
+    }
+    return parsed.data as T;
+  } catch {
+    try {
+      storage.removeItem(key);
+    } catch {
+      // Ignore cleanup errors
+    }
+    return null;
+  }
+}
+
+/**
+ * Returns the last valid cached public branding entry even after its refresh TTL
+ * has expired. Intended strictly as a fallback when Firestore is unreachable or
+ * daily quota limits are exceeded.
+ */
+export function readStalePublicCache<T>(
+  key: string,
+  storage: KeyValueStorage | null = getDefaultStorage()
+): T | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CacheEnvelope<T>>;
+    if (
+      parsed.v !== 1 ||
+      typeof parsed.expiresAt !== 'number' ||
+      typeof parsed.savedAt !== 'number' ||
+      !('data' in parsed)
+    ) {
       storage.removeItem(key);
       return null;
     }

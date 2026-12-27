@@ -87,6 +87,39 @@ export function resolveSchoolReadScopes(params: {
 }
 
 /**
+ * Resolves up to 10 Class Master class IDs eligible for scoped `corrections` list
+ * queries. Mirrors `isClassMasterForClass()` in `firestore.rules`, which requires
+ * `assign_subject_teachers` permission in addition to active membership.
+ */
+export function resolveEffectiveClassMasterIds(params: {
+  actorUid?: string | null;
+  member?: {
+    status?: string;
+    permissions?: string[];
+    classMasterClassIds?: string[];
+  } | null;
+  classes?: Array<{ id: string; classMasterUid?: string | null }>;
+  maxCount?: number;
+}): string[] {
+  const uid = params.actorUid?.trim() || '';
+  if (!uid || params.member?.status !== 'Active') return [];
+  const perms = params.member.permissions ?? [];
+  if (!perms.includes('assign_subject_teachers')) return [];
+  const cap = Math.max(1, Math.min(10, params.maxCount ?? 10));
+  return Array.from(
+    new Set([
+      ...(params.member.classMasterClassIds ?? []),
+      ...(params.classes ?? [])
+        .filter((c) => Boolean(c.classMasterUid && c.classMasterUid === uid))
+        .map((c) => c.id),
+    ])
+  )
+    .filter(Boolean)
+    .sort()
+    .slice(0, cap);
+}
+
+/**
  * Replaces only records inside the live listener's scope (for example activeTermId
  * or Published status) so historical/out-of-scope records loaded on open remain intact
  * while in-scope additions, updates, and deletions sync in real time.

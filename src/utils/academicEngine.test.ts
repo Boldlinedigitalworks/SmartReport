@@ -511,5 +511,9 @@ test('findDuplicateStudentsInClass normalizes names and scopes checks to target 
   assert.equal(findDuplicateStudentsInClass(students, 'cls-b', 'Amina Bello Kano').length, 0);
   // Different name in same class is NOT flagged
   assert.equal(findDuplicateStudentsInClass(students, 'cls-a', 'Musa Ibrahim').length, 0);
+  // Editing a student's own name (e.g. fixing capitalization/spacing) excludes self
+  assert.equal(findDuplicateStudentsInClass(students, 'cls-a', 'Amina Bello Kano', '1').length, 0);
+  // Editing a different student to the same name in the same class IS still flagged
+  assert.equal(findDuplicateStudentsInClass(students, 'cls-a', 'Amina Bello Kano', '2').length, 1);
 });
 

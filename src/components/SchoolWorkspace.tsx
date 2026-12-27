@@ -183,6 +183,8 @@ export function SchoolWorkspace({
   onBackToOwner,
   onRefresh,
   isRefreshing,
+  historicalRecordsLoaded,
+  onLoadHistoricalRecords,
   onSignOut,
 }: {
   dataset: SchoolDataset;
@@ -205,6 +207,8 @@ export function SchoolWorkspace({
   onBackToOwner?: () => void;
   onRefresh?: () => void;
   isRefreshing?: boolean;
+  historicalRecordsLoaded?: boolean;
+  onLoadHistoricalRecords?: () => Promise<void>;
   onSignOut: () => void;
 }) {
   const [localSection, setLocalSection] = useState<SchoolNavSectionId>('overview');
@@ -3150,16 +3154,25 @@ export function SchoolWorkspace({
       ? undefined
       : currentMember.classMasterClassIds;
 
+  const assignedClassMasterIds = Array.from(
+    new Set([
+      ...(currentMember.classMasterClassIds ?? []),
+      ...dataset.classes
+        .filter((c) => c.classMasterUid === currentMember.uid)
+        .map((c) => c.id),
+    ])
+  );
+
   const studentScopedClassIds =
     currentMember.roleTemplates.includes('principal') ||
     currentMember.roleTemplates.includes('exam_officer')
       ? undefined
       : currentMember.roleTemplates.includes('class_master')
-      ? currentMember.classMasterClassIds
+      ? assignedClassMasterIds
       : Array.from(new Set(activeTeacherAssignments.map((a) => a.classId)));
 
-  // Principal (manage_school_profile) registers students school-wide (undefined = all classes).
-  // Class Masters register students strictly within their assigned class(es).
+  // Principal (manage_school_profile) manages students school-wide (undefined = all classes).
+  // Class Masters register and edit student names strictly within their assigned class(es).
   const studentManageableClassIds =
     hasPermission(perms, 'manage_school_profile') ||
     currentMember.roleTemplates.includes('principal') ||
@@ -3167,15 +3180,15 @@ export function SchoolWorkspace({
       ? undefined
       : currentMember.roleTemplates.includes('class_master') ||
         hasPermission(perms, 'manage_students')
-      ? Array.from(
-          new Set([
-            ...(currentMember.classMasterClassIds ?? []),
-            ...dataset.classes
-              .filter((c) => c.classMasterUid === currentMember.uid)
-              .map((c) => c.id),
-          ])
-        )
+      ? assignedClassMasterIds
       : [];
+
+  // Mirrors firestore.rules /students/{studentId} create/update requirement:
+  // school-wide manage_school_profile OR (manage_students AND assign_subject_teachers for assigned class).
+  const canManageStudents =
+    hasPermission(perms, 'manage_students') &&
+    (hasPermission(perms, 'manage_school_profile') ||
+      hasPermission(perms, 'assign_subject_teachers'));
 
   return (
     <div className="print-shell min-h-screen bg-slate-50 flex">
@@ -4136,13 +4149,29 @@ export function SchoolWorkspace({
           {section === 'students' && (
             <StudentsPanel
               dataset={dataset}
-              canManage={hasPermission(perms, 'manage_students')}
+              canManage={canManageStudents}
               scopedClassIds={studentScopedClassIds}
               manageableClassIds={studentManageableClassIds}
               maintenance={platformSettings.maintenanceModules.student_management}
               onSaveStudent={(stu: Student) => {
-                if (!hasPermission(perms, 'manage_students')) return;
-                const aud = makeAudit('Saved Student Record', 'student', stu.studentNumber, stu.fullName);
+                if (!canManageStudents) return;
+                const existing = dataset.students.find((s) => s.id === stu.id);
+                if (studentManageableClassIds !== undefined) {
+                  const allowed = new Set(studentManageableClassIds);
+                  if (!allowed.has(stu.classId)) return;
+                  if (existing && !allowed.has(existing.classId)) return;
+                }
+                const renamed = Boolean(existing && existing.fullName !== stu.fullName);
+                const aud = renamed && existing
+                  ? makeAudit(
+                      'Updated Student Name',
+                      'student',
+                      stu.studentNumber,
+                      `Renamed ${stu.studentNumber} from "${existing.fullName}" to "${stu.fullName}"`,
+                      existing.fullName,
+                      stu.fullName
+                    )
+                  : makeAudit('Saved Student Record', 'student', stu.studentNumber, stu.fullName);
                 onMutateDataset(
                   { ...dataset, students: upsertById(dataset.students, stu), auditLogs: [aud, ...dataset.auditLogs] },
                   [{ sub: 'students', doc: stu }, { sub: 'audit_logs', doc: aud }]
@@ -4633,6 +4662,8 @@ export function SchoolWorkspace({
               dataset={dataset}
               scopedClassIds={studentScopedClassIds}
               initialStudentId={historyStudentId}
+              historicalRecordsLoaded={historicalRecordsLoaded}
+              onLoadHistoricalRecords={onLoadHistoricalRecords}
             />
           )}
 

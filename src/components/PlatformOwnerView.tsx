@@ -656,7 +656,7 @@ export function PlatformOwnerView({
             </div>
           </div>
           <p className="text-xs text-slate-500 leading-relaxed">
-            New installs and browsers receive the updated icon automatically via versioned runtime assets. For static cold-boot serving on Cloudflare, download the ZIP above and replace the matching PNG files in <span className="font-mono text-slate-700">public/</span> before deploying. Note: already-installed Android, Desktop, or iOS apps may retain their previously cached icon until the OS refreshes installation metadata or the app is reinstalled.
+            Browser tabs, bookmarks, favicon, login, header, and desktop installs update immediately when you replace this logo. For mobile home-screen installed apps (Android &amp; iOS), download the ZIP pack above, replace the matching files in <span className="font-mono text-slate-700">public/</span>, and redeploy so the OS can refresh its static app icon.
           </p>
         </div>
       )}
@@ -803,7 +803,7 @@ export function PlatformOwnerView({
                   System Owner Dashboard
                 </h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Live Schools oversight, registration control, database health, system branding, and protected audit logs.
+                  Live Schools oversight, registration control, database health, and protected audit logs.
                 </p>
               </div>
 
@@ -987,8 +987,6 @@ export function PlatformOwnerView({
                   </div>
                 </section>
               )}
-
-              {renderLogoCard()}
             </>
           )}
 

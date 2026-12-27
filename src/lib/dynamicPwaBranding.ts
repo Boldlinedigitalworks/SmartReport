@@ -233,8 +233,22 @@ export async function applyDynamicPwaBranding(params: {
       svgLink.setAttribute(DYNAMIC_LINK_ATTR, 'true');
     });
 
+  const fav16 =
+    pack.favicon16DataUrl && isSafeDataImageUrl(pack.favicon16DataUrl)
+      ? pack.favicon16DataUrl
+      : pack.favicon64DataUrl;
+  const fav32 =
+    pack.favicon32DataUrl && isSafeDataImageUrl(pack.favicon32DataUrl)
+      ? pack.favicon32DataUrl
+      : pack.favicon64DataUrl;
+
+  setIconLink('icon', fav16, { sizes: '16x16', type: 'image/png' });
+  setIconLink('icon', fav32, { sizes: '32x32', type: 'image/png' });
   setIconLink('icon', pack.favicon64DataUrl, { sizes: '64x64', type: 'image/png' });
   setIconLink('icon', pack.icon192DataUrl, { sizes: '192x192', type: 'image/png' });
+  setIconLink('icon', pack.icon512DataUrl, { sizes: '512x512', type: 'image/png' });
+  setIconLink('icon', pack.favicon64DataUrl, { type: 'image/png' });
+  setIconLink('shortcut icon', fav32, { type: 'image/png' });
   setIconLink('alternate icon', pack.favicon64DataUrl, { type: 'image/png' });
   setIconLink('apple-touch-icon', pack.appleTouch180DataUrl, {
     sizes: '180x180',

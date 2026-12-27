@@ -7,6 +7,7 @@ import {
   getDocs,
   limit,
   query,
+  setDoc,
   where,
   writeBatch,
   type DocumentReference,
@@ -898,7 +899,6 @@ export async function executeIndividualLiveSchoolReset(params: {
 
   // 3. Permanently record operation in platform_audit_logs (stays within isValidAuditLog length constraints)
   try {
-    const { setDoc } = await import('firebase/firestore');
     await setDoc(doc(db, 'platform_audit_logs', operationId), {
       id: operationId,
       scope: 'platform',

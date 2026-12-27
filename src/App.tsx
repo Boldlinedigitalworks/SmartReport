@@ -36,6 +36,7 @@ import {
   getUserSchoolLink,
   listRegistrationRequests,
   listSchoolsInEnv,
+  loadHistoricalTermRecords,
   loadSchoolDataset,
   lookupInvitationByCode,
   lookupInvitationByToken,
@@ -73,6 +74,7 @@ import { ActionNotice } from './components/ActionNotice';
 import { buildInviteAuthEmail, isEmailAlreadyInUseError } from './utils/activationRecovery';
 import {
   canStartManualRefresh,
+  resolveEffectiveClassMasterIds,
   resolveSchoolReadScopes,
   shouldApplySnapshotPatch,
   shouldResetSchoolWorkspace,
@@ -176,6 +178,8 @@ function SmartReportApp() {
   // Prevents onAuthStateChanged from hijacking state during staff activation
   const activatingInviteRef = useRef(false);
   const lastAuthUidRef = useRef<string | null>(null);
+  const authSeqRef = useRef(0);
+  const [historicalLoadedSchoolId, setHistoricalLoadedSchoolId] = useState<string | null>(null);
   const refreshingRef = useRef(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [workspaceNotice, setWorkspaceNotice] = useState<{
@@ -344,7 +348,9 @@ function SmartReportApp() {
     authPersistenceReady.then(() => {
       if (cancelled) return;
       unsubAuth = onAuthStateChanged(auth, async (user) => {
-        if (cancelled) return;
+        const mySeq = ++authSeqRef.current;
+        const isStale = () => cancelled || authSeqRef.current !== mySeq;
+        if (isStale()) return;
         const nextUid = user?.uid ?? null;
         if (
           shouldResetSessionState({
@@ -354,6 +360,7 @@ function SmartReportApp() {
         ) {
           setLinkedSchool(null);
           setActiveDataset(null);
+          setHistoricalLoadedSchoolId(null);
           setLiveSchools([]);
           setRegistrationRequests([]);
           setPlatformAuditLogs([]);
@@ -383,14 +390,16 @@ function SmartReportApp() {
         if (ownerCheck) {
           try {
             await loadOwnerConsoleData(user);
-            if (cancelled) return;
+            if (isStale()) return;
             if (route.kind === 'school') {
               const ds = await loadSchoolDataset(route.env, route.schoolId, {
                 actorUid: user.uid,
                 isPlatformOwner: true,
+                skipLiveCollections: true,
               }).catch(() => null);
-              if (cancelled) return;
+              if (isStale()) return;
               if (ds) {
+                setHistoricalLoadedSchoolId(null);
                 setSchoolSection(route.section);
                 setActiveDataset(ds);
                 setAccessDeniedMessage('');
@@ -405,10 +414,11 @@ function SmartReportApp() {
             setViewMode('owner');
             navigateAppPath(buildOwnerPath(nextOwnerSection), true);
           } catch (err) {
+            if (isStale()) return;
             console.error('Owner load error:', err);
             setViewMode('owner');
           } finally {
-            if (!cancelled) setAuthReady(true);
+            if (!isStale()) setAuthReady(true);
           }
           return;
         }
@@ -416,7 +426,7 @@ function SmartReportApp() {
         // Regular school staff member login
         try {
           const userLink = await getUserSchoolLink(user.uid);
-          if (cancelled) return;
+          if (isStale()) return;
           if (userLink) {
             if (userLink.environment === 'testing') {
               setAuthError(
@@ -445,9 +455,13 @@ function SmartReportApp() {
             const ds = await loadSchoolDataset(
               userLink.environment,
               userLink.schoolId,
-              { actorUid: user.uid, isPlatformOwner: false }
+              {
+                actorUid: user.uid,
+                isPlatformOwner: false,
+                skipLiveCollections: true,
+              }
             );
-            if (cancelled) return;
+            if (isStale()) return;
             if (ds) {
               const member = ds.members.find((m) => m.uid === user.uid);
               if (!member) {
@@ -483,6 +497,7 @@ function SmartReportApp() {
                   ? route.section
                   : 'overview';
               setLinkedSchool(ds.school);
+              setHistoricalLoadedSchoolId(null);
               setActiveDataset(ds);
               setSchoolSection(targetSection);
               setViewMode('school');
@@ -499,13 +514,14 @@ function SmartReportApp() {
               : 'Your account is not yet linked to a school. Submit a school registration request, activate a staff invitation, or sign out to switch accounts.'
           );
         } catch (err) {
+          if (isStale()) return;
           console.error('School link lookup failed:', err);
           setViewMode('auth');
           setAuthError(
             'Unable to load your school account right now. Please try again.'
           );
         } finally {
-          if (!cancelled) setAuthReady(true);
+          if (!isStale()) setAuthReady(true);
         }
       });
     });
@@ -562,16 +578,11 @@ function SmartReportApp() {
   const canViewInvitations = readScopes.canViewInvitations;
   const canViewUnpublishedReportCards = readScopes.canViewUnpublishedReportCards;
   const canViewAllCorrections = readScopes.canViewAllCorrections;
-  const classMasterIdsKey = Array.from(
-    new Set([
-      ...(currentActorMember?.classMasterClassIds ?? []),
-      ...(activeDataset?.classes ?? [])
-        .filter((c) => Boolean(authUid && c.classMasterUid === authUid))
-        .map((c) => c.id),
-    ])
-  )
-    .sort()
-    .join(',');
+  const classMasterIdsKey = resolveEffectiveClassMasterIds({
+    actorUid: authUid,
+    member: currentActorMember,
+    classes: activeDataset?.classes ?? [],
+  }).join(',');
   const activeTermId = activeDataset?.school.activeTermId ?? '';
   useEffect(() => {
     if (viewMode !== 'school' || !activeEnv || !activeSchoolId || !authUid) {
@@ -921,9 +932,11 @@ function SmartReportApp() {
       const ds = await loadSchoolDataset(record.environment, record.schoolId, {
         actorUid: user.uid,
         isPlatformOwner: false,
+        skipLiveCollections: true,
       });
       if (ds) {
         setLinkedSchool(ds.school);
+        setHistoricalLoadedSchoolId(null);
         setActiveDataset(ds);
         setSchoolSection('overview');
         setAccessDeniedMessage('');
@@ -992,9 +1005,11 @@ function SmartReportApp() {
       const ds = await loadSchoolDataset(record.environment, record.schoolId, {
         actorUid: cred.user.uid,
         isPlatformOwner: false,
+        skipLiveCollections: true,
       });
       if (ds) {
         setLinkedSchool(ds.school);
+        setHistoricalLoadedSchoolId(null);
         setActiveDataset(ds);
         setSchoolSection('overview');
         setAccessDeniedMessage('');
@@ -1025,8 +1040,10 @@ function SmartReportApp() {
   };
 
   const handleSignOut = async () => {
+    authSeqRef.current += 1;
     lastAuthUidRef.current = null;
     setActiveDataset(null);
+    setHistoricalLoadedSchoolId(null);
     setLinkedSchool(null);
     setLiveSchools([]);
     setRegistrationRequests([]);
@@ -1229,10 +1246,12 @@ function SmartReportApp() {
       })
     ) {
       setActiveDataset(null);
+      setHistoricalLoadedSchoolId(null);
     }
     try {
       const ds = await loadSchoolDataset('live', school.id, {
         isPlatformOwner: true,
+        skipLiveCollections: true,
       });
       if (!ds) {
         setAuthError('Could not load the selected school workspace.');
@@ -1240,6 +1259,7 @@ function SmartReportApp() {
       }
       setSchoolSection('overview');
       setAccessDeniedMessage('');
+      setHistoricalLoadedSchoolId(null);
       setActiveDataset(ds);
       setViewMode('school');
       navigateAppPath(buildSchoolPath('live', school.id, 'overview'));
@@ -1427,7 +1447,11 @@ function SmartReportApp() {
         loadSchoolDataset(
           activeDataset.school.environment,
           activeDataset.school.id,
-          { actorUid: user.uid, isPlatformOwner: ownerViewing }
+          {
+            actorUid: user.uid,
+            isPlatformOwner: ownerViewing,
+            skipLiveCollections: true,
+          }
         ),
       ]);
       setPlatformSettings(settings);
@@ -1463,7 +1487,19 @@ function SmartReportApp() {
           return;
         }
       }
-      setActiveDataset(ds);
+      // Preserve live listener-managed arrays while refreshing static collections
+      setActiveDataset((prev) =>
+        prev && prev.school.id === ds.school.id
+          ? {
+              ...ds,
+              notifications: prev.notifications,
+              classWorkflows: prev.classWorkflows,
+              assessments: prev.assessments,
+              reportCards: prev.reportCards,
+              corrections: prev.corrections,
+            }
+          : ds
+      );
       setLinkedSchool(ds.school);
       setWorkspaceNotice({
         message: 'Records refreshed.',
@@ -1928,6 +1964,36 @@ function SmartReportApp() {
         }}
         onRefresh={handleRefreshSchoolWorkspace}
         isRefreshing={isRefreshing}
+        historicalRecordsLoaded={historicalLoadedSchoolId === activeDataset.school.id}
+        onLoadHistoricalRecords={async () => {
+          const schId = activeDataset.school.id;
+          const schEnv = activeDataset.school.environment;
+          if (historicalLoadedSchoolId === schId) return;
+          try {
+            const hist = await loadHistoricalTermRecords(schEnv, schId, {
+              canViewUnpublishedReportCards,
+            });
+            setActiveDataset((prev) => {
+              if (!prev || prev.school.id !== schId) return prev;
+              const assessById = new Map(hist.assessments.map((r) => [r.id, r]));
+              for (const liveRec of prev.assessments) assessById.set(liveRec.id, liveRec);
+              const cardsById = new Map(hist.reportCards.map((r) => [r.id, r]));
+              for (const liveCard of prev.reportCards) cardsById.set(liveCard.id, liveCard);
+              return {
+                ...prev,
+                assessments: Array.from(assessById.values()),
+                reportCards: Array.from(cardsById.values()),
+              };
+            });
+            setHistoricalLoadedSchoolId(schId);
+          } catch (err) {
+            logSafeDiagnostic('historical_records_load', err);
+            setWorkspaceNotice({
+              message: 'Unable to load past-term records right now. Showing currently loaded records.',
+              kind: 'error',
+            });
+          }
+        }}
         onSignOut={handleSignOut}
       />
       </>

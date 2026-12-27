@@ -25,6 +25,7 @@ import {
   PUBLIC_CACHE_KEYS,
   PUBLIC_CACHE_TTL_MS,
   readPublicCache,
+  readStalePublicCache,
   writePublicCache,
 } from '../utils/safeCache';
 
@@ -103,6 +104,7 @@ import { buildTargetedNotification } from '../utils/notifications';
 import { resolveActivationRecoveryAction } from '../utils/activationRecovery';
 import {
   mergeScopedCollectionPatch,
+  resolveEffectiveClassMasterIds,
   resolveSchoolReadScopes,
   shouldApplySnapshotPatch,
   shouldTreatMissingDocAsDeleted,
@@ -131,31 +133,55 @@ export function schoolRootPath(env: PlatformEnvironment, schoolId: string): stri
   return `environments/${env}/schools/${schoolId}`;
 }
 
+let inFlightPlatformSettings: Promise<PlatformSettings> | null = null;
+let inFlightOwnerProfile: Promise<SystemOwnerProfile | null> | null = null;
+
 export async function fetchPlatformSettings(options?: {
   forceRefresh?: boolean;
 }): Promise<PlatformSettings> {
   if (!options?.forceRefresh) {
-    const cached = readPublicCache<PlatformSettings>(PUBLIC_CACHE_KEYS.platformSettings);
+    const cached = readPublicCache<PlatformSettings>(
+      PUBLIC_CACHE_KEYS.platformSettings,
+      Date.now(),
+      undefined,
+      { preserveExpired: true }
+    );
     if (cached) {
       return mergePlatformSettingsDefaults(cached);
     }
-  }
-  try {
-    const snap = await getDoc(doc(db, 'platform', 'settings'));
-    if (snap.exists()) {
-      const merged = mergePlatformSettingsDefaults(snap.data() as Partial<PlatformSettings>);
-      writePublicCache(
-        PUBLIC_CACHE_KEYS.platformSettings,
-        merged,
-        PUBLIC_CACHE_TTL_MS.platformSettings
-      );
-      return merged;
+    if (inFlightPlatformSettings) {
+      return inFlightPlatformSettings;
     }
-    return buildDefaultPlatformSettings('System Default');
-  } catch (error) {
-    console.warn('Unable to read platform/settings from server; using safe closed defaults.', error);
-    return buildDefaultPlatformSettings('System Default');
   }
+  const run = async (): Promise<PlatformSettings> => {
+    try {
+      const snap = await getDoc(doc(db, 'platform', 'settings'));
+      if (snap.exists()) {
+        const merged = mergePlatformSettingsDefaults(snap.data() as Partial<PlatformSettings>);
+        writePublicCache(
+          PUBLIC_CACHE_KEYS.platformSettings,
+          merged,
+          PUBLIC_CACHE_TTL_MS.platformSettings
+        );
+        return merged;
+      }
+      const stale = readStalePublicCache<PlatformSettings>(PUBLIC_CACHE_KEYS.platformSettings);
+      return stale ? mergePlatformSettingsDefaults(stale) : buildDefaultPlatformSettings('System Default');
+    } catch (error) {
+      console.warn('Unable to read platform/settings from server; falling back to cached or safe defaults.', error);
+      const stale = readStalePublicCache<PlatformSettings>(PUBLIC_CACHE_KEYS.platformSettings);
+      return stale ? mergePlatformSettingsDefaults(stale) : buildDefaultPlatformSettings('System Default');
+    }
+  };
+  const promise = run().finally(() => {
+    if (inFlightPlatformSettings === promise) {
+      inFlightPlatformSettings = null;
+    }
+  });
+  if (!options?.forceRefresh) {
+    inFlightPlatformSettings = promise;
+  }
+  return promise;
 }
 
 export async function savePlatformSettings(settings: PlatformSettings): Promise<void> {
@@ -177,21 +203,40 @@ export async function fetchSystemOwnerProfile(options?: {
   forceRefresh?: boolean;
 }): Promise<SystemOwnerProfile | null> {
   if (!options?.forceRefresh) {
-    const cached = readPublicCache<SystemOwnerProfile>(PUBLIC_CACHE_KEYS.ownerProfile);
+    const cached = readPublicCache<SystemOwnerProfile>(
+      PUBLIC_CACHE_KEYS.ownerProfile,
+      Date.now(),
+      undefined,
+      { preserveExpired: true }
+    );
     if (cached) {
       return cached;
     }
+    if (inFlightOwnerProfile) {
+      return inFlightOwnerProfile;
+    }
   }
-  try {
-    const snap = await getDoc(doc(db, 'platform', 'owner_profile'));
-    if (!snap.exists()) return null;
-    const profile = snap.data() as SystemOwnerProfile;
-    writePublicCache(PUBLIC_CACHE_KEYS.ownerProfile, profile, PUBLIC_CACHE_TTL_MS.ownerProfile);
-    return profile;
-  } catch (error) {
-    console.warn('Unable to load platform/owner_profile; falling back to defaults.', error);
-    return null;
+  const run = async (): Promise<SystemOwnerProfile | null> => {
+    try {
+      const snap = await getDoc(doc(db, 'platform', 'owner_profile'));
+      if (!snap.exists()) return null;
+      const profile = snap.data() as SystemOwnerProfile;
+      writePublicCache(PUBLIC_CACHE_KEYS.ownerProfile, profile, PUBLIC_CACHE_TTL_MS.ownerProfile);
+      return profile;
+    } catch (error) {
+      console.warn('Unable to load platform/owner_profile; keeping last cached profile if available.', error);
+      return readStalePublicCache<SystemOwnerProfile>(PUBLIC_CACHE_KEYS.ownerProfile);
+    }
+  };
+  const promise = run().finally(() => {
+    if (inFlightOwnerProfile === promise) {
+      inFlightOwnerProfile = null;
+    }
+  });
+  if (!options?.forceRefresh) {
+    inFlightOwnerProfile = promise;
   }
+  return promise;
 }
 
 export async function saveSystemOwnerProfile(profile: SystemOwnerProfile): Promise<void> {
@@ -781,6 +826,13 @@ export async function loadSchoolDataset(
     canViewDraftTimetables?: boolean;
     canViewUnpublishedReportCards?: boolean;
     canViewAllCorrections?: boolean;
+    /**
+     * When true, skips the 5 subcollections immediately streamed by
+     * `subscribeToSchoolDataset` (`notifications`, `class_workflows`,
+     * `assessments`, `report_cards`, `corrections`) so login and manual
+     * refresh never double-read live collections.
+     */
+    skipLiveCollections?: boolean;
   }
 ): Promise<SchoolDataset | null> {
   const root = schoolRootPath(env, schoolId);
@@ -809,21 +861,19 @@ export async function loadSchoolDataset(
       options?.canViewUnpublishedReportCards ?? readScopes.canViewUnpublishedReportCards;
     const canViewAllCorrections =
       options?.canViewAllCorrections ?? readScopes.canViewAllCorrections;
+    const skipLive = Boolean(options?.skipLiveCollections);
 
-    // Fetch classes first when we need scoped Class Master correction queries
-    const classesPreloaded = !canViewAllCorrections
+    // Fetch classes first only when we need scoped Class Master correction queries
+    const classesPreloaded = !skipLive && !canViewAllCorrections
       ? await loadSub<SchoolClass>('classes', 100)
       : null;
     const actorUid = options?.actorUid ?? '';
-    const classMasterClassIds = !canViewAllCorrections && actorUid
-      ? Array.from(
-          new Set([
-            ...(actorMember?.classMasterClassIds ?? []),
-            ...(classesPreloaded ?? [])
-              .filter((c) => c.classMasterUid === actorUid)
-              .map((c) => c.id),
-          ])
-        ).slice(0, 10)
+    const classMasterClassIds = !skipLive && !canViewAllCorrections && actorUid
+      ? resolveEffectiveClassMasterIds({
+          actorUid,
+          member: actorMember,
+          classes: classesPreloaded ?? [],
+        })
       : [];
 
     const [
@@ -865,50 +915,58 @@ export async function loadSchoolDataset(
       loadSub<Student>('students', 250),
       loadSub<ExamScheduleItem>('exam_schedules', 150).catch(() => []),
       loadSub<TimetableConfig>('timetable_configs', 30).catch(() => []),
-      loadSub<AppNotification>('notifications', 150).catch(() => []),
+      skipLive
+        ? Promise.resolve([] as AppNotification[])
+        : loadSub<AppNotification>('notifications', 150).catch(() => []),
       loadSub<AssessmentConfig>('assessment_configs', 50),
       loadSub<GradingConfig>('grading_configs', 20),
       loadSub<RemarkConfig>('remark_configs', 20),
-      loadSub<AssessmentRecord>('assessments', 500),
+      skipLive
+        ? Promise.resolve([] as AssessmentRecord[])
+        : loadSub<AssessmentRecord>('assessments', 500),
       // Non-Exam-Officer roles may ONLY list Published report cards per Firestore rules.
-      (async (): Promise<ReportCardSnapshot[]> => {
-        const subPath = `${root}/report_cards`;
-        const q = canViewUnpublishedReportCards
-          ? query(collection(db, subPath), limit(250))
-          : query(collection(db, subPath), where('status', '==', 'Published'), limit(250));
-        const snap = await getDocs(q);
-        return snap.docs.map((d) => d.data() as ReportCardSnapshot);
-      })().catch(() => [] as ReportCardSnapshot[]),
+      skipLive
+        ? Promise.resolve([] as ReportCardSnapshot[])
+        : (async (): Promise<ReportCardSnapshot[]> => {
+            const subPath = `${root}/report_cards`;
+            const q = canViewUnpublishedReportCards
+              ? query(collection(db, subPath), limit(250))
+              : query(collection(db, subPath), where('status', '==', 'Published'), limit(250));
+            const snap = await getDocs(q);
+            return snap.docs.map((d) => d.data() as ReportCardSnapshot);
+          })().catch(() => [] as ReportCardSnapshot[]),
       // Scoped corrections queries mirror Firestore privacy rules (zero composite indexes).
-      (async (): Promise<ResultCorrectionRequest[]> => {
-        const subPath = `${root}/corrections`;
-        if (canViewAllCorrections) {
-          const snap = await getDocs(query(collection(db, subPath), limit(100)));
-          return snap.docs.map((d) => d.data() as ResultCorrectionRequest);
-        }
-        if (!actorUid) return [];
-        const queries = [
-          getDocs(query(collection(db, subPath), where('requestedByUid', '==', actorUid), limit(100))).catch(() => null),
-          getDocs(query(collection(db, subPath), where('responsibleTeacherUid', '==', actorUid), limit(100))).catch(() => null),
-        ];
-        if (classMasterClassIds.length > 0) {
-          queries.push(
-            getDocs(query(collection(db, subPath), where('classId', 'in', classMasterClassIds), limit(100))).catch(() => null)
-          );
-        }
-        const snaps = await Promise.all(queries);
-        const byId = new Map<string, ResultCorrectionRequest>();
-        for (const s of snaps) {
-          if (!s) continue;
-          for (const d of s.docs) {
-            const row = d.data() as ResultCorrectionRequest;
-            byId.set(row.id, row);
-          }
-        }
-        return Array.from(byId.values()).sort((a, b) =>
-          (b.requestedAt ?? '').localeCompare(a.requestedAt ?? '')
-        );
-      })().catch(() => [] as ResultCorrectionRequest[]),
+      skipLive
+        ? Promise.resolve([] as ResultCorrectionRequest[])
+        : (async (): Promise<ResultCorrectionRequest[]> => {
+            const subPath = `${root}/corrections`;
+            if (canViewAllCorrections) {
+              const snap = await getDocs(query(collection(db, subPath), limit(100)));
+              return snap.docs.map((d) => d.data() as ResultCorrectionRequest);
+            }
+            if (!actorUid) return [];
+            const queries = [
+              getDocs(query(collection(db, subPath), where('requestedByUid', '==', actorUid), limit(100))).catch(() => null),
+              getDocs(query(collection(db, subPath), where('responsibleTeacherUid', '==', actorUid), limit(100))).catch(() => null),
+            ];
+            if (classMasterClassIds.length > 0) {
+              queries.push(
+                getDocs(query(collection(db, subPath), where('classId', 'in', classMasterClassIds), limit(100))).catch(() => null)
+              );
+            }
+            const snaps = await Promise.all(queries);
+            const byId = new Map<string, ResultCorrectionRequest>();
+            for (const s of snaps) {
+              if (!s) continue;
+              for (const d of s.docs) {
+                const row = d.data() as ResultCorrectionRequest;
+                byId.set(row.id, row);
+              }
+            }
+            return Array.from(byId.values()).sort((a, b) =>
+              (b.requestedAt ?? '').localeCompare(a.requestedAt ?? '')
+            );
+          })().catch(() => [] as ResultCorrectionRequest[]),
       loadSub<SignatureVersion>('signatures', 20),
       readScopes.canViewAuditLogs
         ? loadSub<AuditLogEntry>('audit_logs', 100).catch(() => [])
@@ -924,7 +982,9 @@ export async function loadSchoolDataset(
       })().catch(() => [] as TimetableRecord[]),
       loadSub<AttendanceRegister>('attendance_registers', 30).catch(() => []),
       loadSub<AttendanceRecord>('attendance_records', 500).catch(() => []),
-      loadSub<ClassWorkflowRecord>('class_workflows', 150).catch(() => []),
+      skipLive
+        ? Promise.resolve([] as ClassWorkflowRecord[])
+        : loadSub<ClassWorkflowRecord>('class_workflows', 150).catch(() => []),
     ]);
 
     timetables.sort((a, b) => b.versionNumber - a.versionNumber);
@@ -982,6 +1042,41 @@ export async function loadSchoolDataset(
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, root);
+  }
+}
+
+/**
+ * On-demand loader for multi-term historical `assessments` and `report_cards`.
+ * Only invoked when a user explicitly opens Student Academic History, keeping
+ * normal login and daily workflow reads strictly scoped to the active term.
+ */
+export async function loadHistoricalTermRecords(
+  env: PlatformEnvironment,
+  schoolId: string,
+  options?: {
+    canViewUnpublishedReportCards?: boolean;
+  }
+): Promise<{
+  assessments: AssessmentRecord[];
+  reportCards: ReportCardSnapshot[];
+}> {
+  const root = schoolRootPath(env, schoolId);
+  const canViewAllReportCards = Boolean(options?.canViewUnpublishedReportCards);
+  try {
+    const [assessSnap, cardsSnap] = await Promise.all([
+      getDocs(query(collection(db, `${root}/assessments`), limit(500))),
+      getDocs(
+        canViewAllReportCards
+          ? query(collection(db, `${root}/report_cards`), limit(250))
+          : query(collection(db, `${root}/report_cards`), where('status', '==', 'Published'), limit(250))
+      ).catch(() => null),
+    ]);
+    return {
+      assessments: assessSnap.docs.map((d) => d.data() as AssessmentRecord),
+      reportCards: cardsSnap ? cardsSnap.docs.map((d) => d.data() as ReportCardSnapshot) : [],
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, root);
   }
 }
 

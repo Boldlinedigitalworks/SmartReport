@@ -21,6 +21,8 @@ export interface DrawRect {
 export interface GeneratedPwaIconPack {
   version: string;
   bgColor: IconBgColor;
+  favicon16DataUrl?: string;
+  favicon32DataUrl?: string;
   favicon64DataUrl: string;
   appleTouch180DataUrl: string;
   icon192DataUrl: string;
@@ -221,6 +223,8 @@ export async function generatePwaIconPackFromDataUrl(
     options?.version ? Promise.resolve(options.version) : computeLogoVersionToken(logoDataUrl, bgColor),
   ]);
 
+  const favicon16DataUrl = renderPaddedPngDataUrl(img, 16, FAVICON_PADDING_RATIO, null);
+  const favicon32DataUrl = renderPaddedPngDataUrl(img, 32, FAVICON_PADDING_RATIO, null);
   const favicon64DataUrl = renderPaddedPngDataUrl(img, 64, FAVICON_PADDING_RATIO, null);
   const appleTouch180DataUrl = renderPaddedPngDataUrl(
     img,
@@ -250,6 +254,8 @@ export async function generatePwaIconPackFromDataUrl(
   return {
     version,
     bgColor,
+    favicon16DataUrl,
+    favicon32DataUrl,
     favicon64DataUrl,
     appleTouch180DataUrl,
     icon192DataUrl,
@@ -282,12 +288,14 @@ export function downloadPwaIconZip(pack: GeneratedPwaIconPack): void {
     '- pwa-512x512.png          (512x512 PNG, purpose: any, 8% padding)',
     '- pwa-maskable-512x512.png (512x512 PNG, purpose: maskable, 16% safe-zone padding)',
     '- apple-touch-icon.png     (180x180 PNG, opaque backdrop, 12% padding)',
+    '- favicon-16x16.png        (16x16 PNG browser favicon)',
+    '- favicon-32x32.png        (32x32 PNG browser favicon)',
     '- favicon-64x64.png        (64x64 PNG browser favicon)',
     '- site.webmanifest         (reference versioned manifest)',
     '',
     'To bake these into your static Cloudflare deployment (required for Android Chrome favicon/icon):',
     '1. Extract the PNG files into your repository `public/` folder (replacing the old PNGs).',
-    '2. Replace or delete the old placeholder `public/icon.svg` and `public/favicon.ico` if they still show "SR".',
+    '2. Replace or delete the old placeholder `public/icon.svg` and `public/favicon.ico` if they still show the old logo.',
     '3. Commit/push to GitHub and verify the Cloudflare build finishes with green status.',
     '',
     'Note: Already-installed Android/Desktop/iOS apps may keep their cached icon',
@@ -299,6 +307,8 @@ export function downloadPwaIconZip(pack: GeneratedPwaIconPack): void {
     'pwa-512x512.png': dataUrlToUint8Array(pack.icon512DataUrl),
     'pwa-maskable-512x512.png': dataUrlToUint8Array(pack.maskable512DataUrl),
     'apple-touch-icon.png': dataUrlToUint8Array(pack.appleTouch180DataUrl),
+    'favicon-16x16.png': dataUrlToUint8Array(pack.favicon16DataUrl || pack.favicon64DataUrl),
+    'favicon-32x32.png': dataUrlToUint8Array(pack.favicon32DataUrl || pack.favicon64DataUrl),
     'favicon-64x64.png': dataUrlToUint8Array(pack.favicon64DataUrl),
     'site.webmanifest': strToU8(JSON.stringify(staticManifest, null, 2)),
     'README.txt': strToU8(readme),

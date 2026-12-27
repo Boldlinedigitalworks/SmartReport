@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { QrCode, Upload, UserPlus } from 'lucide-react';
+import { Check, Pencil, QrCode, Upload, UserPlus, X } from 'lucide-react';
 import type {
   RoleTemplate,
   SchoolDataset,
@@ -110,6 +110,10 @@ export function StudentsPanel({
   const [page, setPage] = useState(0);
   const pageSize = 20;
 
+  // Inline student name editing state
+  const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
+  const [editingStudentName, setEditingStudentName] = useState('');
+
   // Bulk import state
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [bulkText, setBulkText] = useState('');
@@ -117,6 +121,12 @@ export function StudentsPanel({
   const [pendingDuplicateConfirm, setPendingDuplicateConfirm] = useState<
     | {
         mode: 'single';
+        student: Student;
+        className: string;
+        matches: Array<{ fullName: string; studentNumber: string }>;
+      }
+    | {
+        mode: 'edit';
         student: Student;
         className: string;
         matches: Array<{ fullName: string; studentNumber: string }>;
@@ -210,6 +220,65 @@ export function StudentsPanel({
     setFullName('');
     setPendingDuplicateConfirm(null);
     setFeedback(`Added student with auto-generated ID ${student.studentNumber}.`);
+  };
+
+  const commitStudentRename = (updated: Student) => {
+    onSaveStudent(updated);
+    setEditingStudentId(null);
+    setEditingStudentName('');
+    setPendingDuplicateConfirm(null);
+    setFeedback(`Updated student name for ${updated.studentNumber} to "${updated.fullName}".`);
+  };
+
+  const handleStartEditName = (stu: Student) => {
+    setError('');
+    setFeedback('');
+    setEditingStudentId(stu.id);
+    setEditingStudentName(stu.fullName);
+  };
+
+  const handleCancelEditName = () => {
+    setEditingStudentId(null);
+    setEditingStudentName('');
+  };
+
+  const handleSubmitEditName = (stu: Student) => {
+    setError('');
+    setFeedback('');
+    const formattedName = formatPersonName(editingStudentName);
+    if (!formattedName.trim()) {
+      setError('Enter a valid student full name before saving.');
+      return;
+    }
+    if (formattedName === stu.fullName) {
+      setEditingStudentId(null);
+      setEditingStudentName('');
+      return;
+    }
+    const updated: Student = {
+      ...stu,
+      fullName: formattedName,
+      updatedAt: new Date().toISOString(),
+    };
+    const duplicateMatches = findDuplicateStudentsInClass(
+      dataset.students,
+      stu.classId,
+      formattedName,
+      stu.id
+    );
+    if (duplicateMatches.length > 0) {
+      setPendingDuplicateConfirm({
+        mode: 'edit',
+        student: updated,
+        className: classLabelById.get(stu.classId) ?? 'Selected Class',
+        matches: duplicateMatches.map((m) => ({
+          fullName: m.fullName,
+          studentNumber: m.studentNumber,
+        })),
+      });
+      return;
+    }
+    commitStudentRename(updated);
   };
 
   const handleAdd = (e: React.FormEvent) => {
@@ -358,9 +427,9 @@ export function StudentsPanel({
           <h2 className="text-xl font-bold text-slate-950">Student Management</h2>
           <p className="text-sm text-slate-600 mt-0.5">
             {isSchoolWideManager
-              ? 'Register and manage students across all school classes. Unique student IDs are generated automatically.'
+              ? 'Register students and edit student names across all school classes. Unique student IDs are generated automatically.'
               : canManage
-              ? 'Register and manage students strictly within your assigned class(es). Unique student IDs are generated automatically.'
+              ? 'Register students and edit student names strictly within your assigned class(es). Unique student IDs are generated automatically.'
               : 'Read-only directory across all school classes. Student registration and updates are performed by the Principal or each Class Master.'}
           </p>
         </div>
@@ -609,18 +678,43 @@ export function StudentsPanel({
             ) : (
               paged.map((stu, idx) => {
                 const cls = dataset.classes.find((c) => c.id === stu.classId);
+                const canEditThisStudent =
+                  canManage &&
+                  !maintenance?.underMaintenance &&
+                  registrableClasses.some((c) => c.id === stu.classId);
+                const isEditingName = canEditThisStudent && editingStudentId === stu.id;
                 return (
                   <tr key={stu.id} className="hover:bg-slate-50">
                     <td className="py-2.5 px-4 font-mono text-xs text-slate-500">
                       {page * pageSize + idx + 1}
                     </td>
                     <td className="py-2.5 px-4 font-mono text-xs text-slate-700">{stu.studentNumber}</td>
-                    <td className="py-2.5 px-4 font-medium text-slate-900">{stu.fullName}</td>
+                    <td className="py-2.5 px-4 font-medium text-slate-900">
+                      {isEditingName ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          aria-label={`Edit full name for ${stu.studentNumber}`}
+                          value={editingStudentName}
+                          onChange={(e) => setEditingStudentName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleSubmitEditName(stu);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              handleCancelEditName();
+                            }
+                          }}
+                          className="w-full min-w-[180px] px-2.5 py-1 border border-blue-400 rounded text-sm font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                        />
+                      ) : (
+                        stu.fullName
+                      )}
+                    </td>
                     <td className="py-2.5 px-4 text-slate-700">{cls?.name ?? 'Unassigned'}</td>
                     <td className="py-2.5 px-4">
-                      {canManage &&
-                      !maintenance?.underMaintenance &&
-                      registrableClasses.some((c) => c.id === stu.classId) ? (
+                      {canEditThisStudent ? (
                         <select
                           aria-label={`Status for ${stu.fullName}`}
                           value={stu.status}
@@ -642,14 +736,47 @@ export function StudentsPanel({
                         <StatusText status={stu.status} className="text-xs" />
                       )}
                     </td>
-                    <td className="py-2.5 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => onViewStudentHistory(stu.id)}
-                        className="text-xs font-medium text-blue-900 hover:underline"
-                      >
-                        Academic History
-                      </button>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                      {isEditingName ? (
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSubmitEditName(stu)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-blue-900 text-white rounded hover:bg-blue-800"
+                          >
+                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCancelEditName}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium border border-slate-300 bg-white text-slate-700 rounded hover:bg-slate-50"
+                          >
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-3">
+                          {canEditThisStudent && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditName(stu)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 hover:text-blue-900 hover:underline"
+                            >
+                              <Pencil className="w-3 h-3" aria-hidden="true" />
+                              Edit Name
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => onViewStudentHistory(stu.id)}
+                            className="text-xs font-medium text-blue-900 hover:underline"
+                          >
+                            Academic History
+                          </button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 );
@@ -685,15 +812,19 @@ export function StudentsPanel({
               <p className="text-xs text-slate-600 mt-1">
                 {pendingDuplicateConfirm.mode === 'single'
                   ? `A student with the same name already exists in ${pendingDuplicateConfirm.className}. Identical names are allowed only if this is a different student (a new unique Student ID will be assigned).`
+                  : pendingDuplicateConfirm.mode === 'edit'
+                  ? `Another student in ${pendingDuplicateConfirm.className} already has the same name. Confirm only if this is genuinely a different student sharing the same name.`
                   : 'One or more students in this import match an existing student name in the same class or repeat inside the import list.'}
               </p>
             </div>
 
             <div className="max-h-56 overflow-y-auto border border-amber-200 bg-amber-50 rounded-lg p-3 space-y-2 text-xs text-amber-950">
-              {pendingDuplicateConfirm.mode === 'single' ? (
+              {pendingDuplicateConfirm.mode === 'single' || pendingDuplicateConfirm.mode === 'edit' ? (
                 <>
                   <p className="font-semibold">
-                    New entry: {pendingDuplicateConfirm.student.fullName} (Will receive ID{' '}
+                    {pendingDuplicateConfirm.mode === 'edit' ? 'Updated name: ' : 'New entry: '}
+                    {pendingDuplicateConfirm.student.fullName} (
+                    {pendingDuplicateConfirm.mode === 'edit' ? 'Student ID ' : 'Will receive ID '}
                     <span className="font-mono">{pendingDuplicateConfirm.student.studentNumber}</span>)
                   </p>
                   <ul className="list-disc pl-5 space-y-1">
@@ -745,13 +876,17 @@ export function StudentsPanel({
                 onClick={() => {
                   if (pendingDuplicateConfirm.mode === 'single') {
                     commitSingleStudent(pendingDuplicateConfirm.student);
+                  } else if (pendingDuplicateConfirm.mode === 'edit') {
+                    commitStudentRename(pendingDuplicateConfirm.student);
                   } else {
                     commitBulkStudents(pendingDuplicateConfirm.students);
                   }
                 }}
                 className="px-4 py-2 text-xs font-semibold bg-blue-900 text-white rounded-md hover:bg-blue-800"
               >
-                Register Anyway (Assign New Unique ID)
+                {pendingDuplicateConfirm.mode === 'edit'
+                  ? 'Save Name Anyway'
+                  : 'Register Anyway (Assign New Unique ID)'}
               </button>
             </div>
           </div>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -25,12 +25,25 @@ export function StudentAcademicHistoryPanel({
   dataset,
   scopedClassIds,
   initialStudentId,
+  historicalRecordsLoaded,
+  onLoadHistoricalRecords,
 }: {
   dataset: SchoolDataset;
   scopedClassIds?: string[];
   initialStudentId?: string;
+  historicalRecordsLoaded?: boolean;
+  onLoadHistoricalRecords?: () => Promise<void>;
 }) {
   const isUnscopedPrincipalOrExam = !scopedClassIds;
+  const triggeredHistoryLoadRef = useRef(false);
+
+  useEffect(() => {
+    if (historicalRecordsLoaded || !onLoadHistoricalRecords || triggeredHistoryLoadRef.current) {
+      return;
+    }
+    triggeredHistoryLoadRef.current = true;
+    void onLoadHistoricalRecords();
+  }, [historicalRecordsLoaded, onLoadHistoricalRecords]);
 
   const availableClasses = useMemo(() => {
     const base = scopedClassIds

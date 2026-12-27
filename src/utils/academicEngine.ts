@@ -651,13 +651,15 @@ export function normalizeStudentNameForDuplicateCheck(name: string): string {
 export function findDuplicateStudentsInClass(
   students: Pick<Student, 'id' | 'classId' | 'fullName' | 'studentNumber' | 'status'>[],
   classId: string,
-  candidateName: string
+  candidateName: string,
+  excludeStudentId?: string
 ): Pick<Student, 'id' | 'classId' | 'fullName' | 'studentNumber' | 'status'>[] {
   const normalized = normalizeStudentNameForDuplicateCheck(candidateName);
   if (!normalized || !classId) return [];
   return students.filter(
     (s) =>
       s.classId === classId &&
+      (!excludeStudentId || s.id !== excludeStudentId) &&
       normalizeStudentNameForDuplicateCheck(s.fullName) === normalized
   );
 }

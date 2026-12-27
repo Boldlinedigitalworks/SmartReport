@@ -44,18 +44,33 @@ function extractSafeErrorHint(error: unknown): string {
   return 'UnknownError';
 }
 
+const EXPECTED_USER_AUTH_CODES = new Set([
+  'auth/invalid-credential',
+  'auth/wrong-password',
+  'auth/user-not-found',
+  'auth/invalid-email',
+  'auth/too-many-requests',
+  'auth/popup-closed-by-user',
+  'auth/cancelled-popup-request',
+]);
+
 export function logSafeDiagnostic(
   context: string,
   error: unknown,
   meta?: Record<string, string | number | boolean | null | undefined>
 ): void {
+  const code = extractSafeErrorHint(error);
   const payload = {
     context,
-    code: extractSafeErrorHint(error),
+    code,
     timestamp: new Date().toISOString(),
     ...(meta ?? {}),
   };
-  console.error('[SmartReport diagnostic]', payload);
+  if (EXPECTED_USER_AUTH_CODES.has(code)) {
+    console.warn('[SmartReport diagnostic]', payload);
+  } else {
+    console.error('[SmartReport diagnostic]', payload);
+  }
 }
 
 /**

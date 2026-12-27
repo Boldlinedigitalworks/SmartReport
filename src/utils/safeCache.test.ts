@@ -4,6 +4,7 @@ import {
   invalidatePublicCache,
   PUBLIC_CACHE_KEYS,
   readPublicCache,
+  readStalePublicCache,
   writePublicCache,
   type KeyValueStorage,
 } from './safeCache';
@@ -61,4 +62,29 @@ test('writePublicCache handles storage quota errors gracefully', () => {
     removeItem: () => undefined,
   };
   assert.equal(writePublicCache('k', { big: 'payload' }, 60_000, 1_000, fullStorage), false);
+});
+
+test('preserveExpired and readStalePublicCache keep last known owner profile after TTL expiry', () => {
+  const storage = makeMemoryStorage();
+  writePublicCache(
+    PUBLIC_CACHE_KEYS.ownerProfile,
+    { fullName: 'Owner Name', showSection: true },
+    10_000,
+    1_000,
+    storage
+  );
+  // Fresh read works normally
+  assert.deepEqual(
+    readPublicCache(PUBLIC_CACHE_KEYS.ownerProfile, 5_000, storage, { preserveExpired: true }),
+    { fullName: 'Owner Name', showSection: true }
+  );
+  // Expired read returns null but preserves entry for fallback
+  assert.equal(
+    readPublicCache(PUBLIC_CACHE_KEYS.ownerProfile, 20_000, storage, { preserveExpired: true }),
+    null
+  );
+  assert.deepEqual(readStalePublicCache(PUBLIC_CACHE_KEYS.ownerProfile, storage), {
+    fullName: 'Owner Name',
+    showSection: true,
+  });
 });

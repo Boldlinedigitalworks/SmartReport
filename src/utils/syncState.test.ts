@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   canStartManualRefresh,
   mergeScopedCollectionPatch,
+  resolveEffectiveClassMasterIds,
   resolveSchoolReadScopes,
   shouldApplySnapshotPatch,
   shouldResetSchoolWorkspace,
@@ -174,5 +175,61 @@ test('shouldResetSchoolWorkspace enforces isolation when leaving or switching sc
   assert.equal(
     shouldResetSchoolWorkspace({ previousSchoolId: null, nextSchoolId: 'sch_a' }),
     false
+  );
+});
+
+test('resolveEffectiveClassMasterIds mirrors assign_subject_teachers rule requirement and 10-id cap', () => {
+  const classes = Array.from({ length: 12 }, (_, i) => ({
+    id: `cls_${String(i + 1).padStart(2, '0')}`,
+    classMasterUid: 'u1',
+  }));
+
+  // Missing assign_subject_teachers => [] (prevents permission-denied corrections query)
+  assert.deepEqual(
+    resolveEffectiveClassMasterIds({
+      actorUid: 'u1',
+      member: { status: 'Active', permissions: ['manage_students'], classMasterClassIds: ['cls_01'] },
+      classes,
+    }),
+    []
+  );
+
+  // Suspended member => []
+  assert.deepEqual(
+    resolveEffectiveClassMasterIds({
+      actorUid: 'u1',
+      member: {
+        status: 'Suspended',
+        permissions: ['assign_subject_teachers'],
+        classMasterClassIds: ['cls_01'],
+      },
+      classes,
+    }),
+    []
+  );
+
+  // Active member with assign_subject_teachers => deduplicated, sorted, capped at 10
+  assert.deepEqual(
+    resolveEffectiveClassMasterIds({
+      actorUid: 'u1',
+      member: {
+        status: 'Active',
+        permissions: ['assign_subject_teachers'],
+        classMasterClassIds: ['cls_03', 'cls_01'],
+      },
+      classes,
+    }),
+    [
+      'cls_01',
+      'cls_02',
+      'cls_03',
+      'cls_04',
+      'cls_05',
+      'cls_06',
+      'cls_07',
+      'cls_08',
+      'cls_09',
+      'cls_10',
+    ]
   );
 });
