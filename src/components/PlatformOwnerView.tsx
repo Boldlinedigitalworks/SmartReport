@@ -11,7 +11,6 @@ import {
   History,
   ImagePlus,
   LogOut,
-  MessageSquare,
   School,
   Shield,
   Sliders,
@@ -32,14 +31,12 @@ import type {
   SystemOwnerProfile,
 } from '../types/smartreport';
 import { MAINTENANCE_MODULES } from '../utils/permissions';
-import { countUnreadOwnerMessages } from '../utils/ownerContact';
 import { StatusText } from './StatusText';
 import { ActionNotice } from './ActionNotice';
 import { MyProfilePanel } from './school/OperationsAndProfilePanels';
 import { PWAInstallButton } from './PWAInstallButton';
 import { AppHeader } from './AppHeader';
 import { DataManagementPanel } from './owner/DataManagementPanel';
-import { OwnerMessagesPanel } from './owner/OwnerMessagesPanel';
 import { DEFAULT_OWNER_PROFILE, OwnerProfilePanel } from './owner/OwnerProfilePanel';
 import {
   compressImageFileToDataUrl,
@@ -93,10 +90,6 @@ export function PlatformOwnerView({
   onSaveOwnerProfile,
   ownerProfile,
   onSaveOwnerPublicProfile,
-  ownerMessages = [],
-  onMarkMessageStatus,
-  onDeleteMessage,
-  onRefreshMessages,
   onRefreshSummary,
   onBackupCompleted,
   onResetCompleted,
@@ -172,7 +165,8 @@ export function PlatformOwnerView({
   onSignOut: () => void;
 }) {
   const [localSection, setLocalSection] = useState<OwnerSection>('overview');
-  const section = activeSection ?? localSection;
+  const rawSection = activeSection ?? localSection;
+  const section: OwnerSection = rawSection === 'messages' ? 'overview' : rawSection;
   const setSection = (next: OwnerSection) => {
     setLocalSection(next);
     onNavigateSection?.(next);
@@ -246,7 +240,6 @@ export function PlatformOwnerView({
   const pendingRegCount = registrationRequests.filter(
     (r) => r.status === 'Pending'
   ).length;
-  const unreadMessagesCount = countUnreadOwnerMessages(ownerMessages);
   const activeSchoolsCount = liveSchools.filter((s) => s.status === 'Active').length;
   const suspendedSchoolsCount = liveSchools.filter((s) => s.status === 'Suspended').length;
 
@@ -271,12 +264,6 @@ export function PlatformOwnerView({
       label: 'School Registrations',
       icon: <ClipboardList className="w-4 h-4" />,
       badge: pendingRegCount,
-    },
-    {
-      key: 'messages',
-      label: 'Messages',
-      icon: <MessageSquare className="w-4 h-4" />,
-      badge: unreadMessagesCount > 0 ? unreadMessagesCount : undefined,
     },
     {
       key: 'data_management',
@@ -518,15 +505,15 @@ export function PlatformOwnerView({
           className="w-20 h-20 border border-slate-300 rounded-lg flex items-center justify-center p-2 shrink-0"
           style={{ backgroundColor: selectedIconBg }}
         >
-          {isSafeDataImageUrl(settings.systemLogoDataUrl) ? (
-            <img
-              src={settings.systemLogoDataUrl}
-              alt="Uploaded SmartReport system icon"
-              className="w-full h-full object-contain"
-            />
-          ) : (
-            <span className="text-xs font-medium text-slate-300 text-center">No icon set</span>
-          )}
+          <img
+            src={
+              isSafeDataImageUrl(settings.systemLogoDataUrl)
+                ? settings.systemLogoDataUrl
+                : '/pwa-192x192.png'
+            }
+            alt="SmartReport system icon"
+            className="w-full h-full object-contain"
+          />
         </div>
 
         <div className="space-y-3 flex-1 min-w-[240px]">
@@ -1671,16 +1658,6 @@ export function PlatformOwnerView({
                 </form>
               </section>
             </div>
-          )}
-
-          {/* === MESSAGES === */}
-          {section === 'messages' && (
-            <OwnerMessagesPanel
-              messages={ownerMessages}
-              onMarkStatus={onMarkMessageStatus}
-              onDeleteMessage={onDeleteMessage}
-              onRefreshMessages={onRefreshMessages}
-            />
           )}
 
           {/* === MY PROFILE === */}

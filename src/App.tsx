@@ -1522,6 +1522,7 @@ function SmartReportApp() {
     return (
       <ReportVerificationView
         verificationRef={verifyRef}
+        systemLogoDataUrl={platformSettings.systemLogoDataUrl}
         onBackHome={() => {
           setVerifyRef('');
           navigateAppPath('/', true);
@@ -1533,13 +1534,15 @@ function SmartReportApp() {
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 text-sm text-slate-600">
-        {isSafeDataImageUrl(platformSettings.systemLogoDataUrl) && (
-          <img
-            src={platformSettings.systemLogoDataUrl}
-            alt="SmartReport logo"
-            className="w-12 h-12 object-contain"
-          />
-        )}
+        <img
+          src={
+            isSafeDataImageUrl(platformSettings.systemLogoDataUrl)
+              ? platformSettings.systemLogoDataUrl
+              : '/pwa-192x192.png'
+          }
+          alt="SmartReport logo"
+          className="w-16 h-16 object-contain"
+        />
         <span>Loading SmartReport...</span>
       </div>
     );

@@ -107,25 +107,31 @@ export function OwnerProfilePublicCard({ profile }: { profile: SystemOwnerProfil
   return (
     <section className="max-w-5xl mx-auto px-4 sm:px-6 py-10">
       <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6">
-        <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6">
-          {hasPhoto && (
-            <img
-              src={profile.photoDataUrl}
-              alt={profile.fullName}
-              className={`${photoPreset.publicClass} rounded-2xl object-cover object-top shrink-0 border-2 border-slate-200 shadow-sm transition-all duration-200`}
-            />
-          )}
-          <div className="text-center sm:text-left space-y-2 flex-1 min-w-0">
-            <h2 className="text-2xl font-bold text-[#0F2A44]">{profile.fullName}</h2>
-            {profile.title && (
-              <p className="text-sm font-semibold text-blue-900">{profile.title}</p>
+        <div className="space-y-4">
+          <div className="flex flex-row items-center gap-4 sm:gap-6">
+            {hasPhoto && (
+              <img
+                src={profile.photoDataUrl}
+                alt={profile.fullName}
+                className={`${photoPreset.publicClass} max-w-[112px] max-h-[112px] sm:max-w-none sm:max-h-none rounded-2xl object-cover object-top shrink-0 border-2 border-slate-200 shadow-sm transition-all duration-200`}
+              />
             )}
-            {hasBio && (
-              <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line">
-                {profile.bio}
-              </p>
-            )}
+            <div className="text-left space-y-1.5 flex-1 min-w-0">
+              <h2 className="text-lg sm:text-2xl font-bold text-[#0F2A44] leading-snug break-words">
+                {profile.fullName}
+              </h2>
+              {profile.title && (
+                <p className="text-xs sm:text-sm font-semibold text-blue-900 leading-snug break-words">
+                  {profile.title}
+                </p>
+              )}
+            </div>
           </div>
+          {hasBio && (
+            <p className="text-sm text-slate-600 leading-relaxed whitespace-pre-line text-justify">
+              {profile.bio}
+            </p>
+          )}
         </div>
 
         {hasMsg && (
@@ -192,14 +198,14 @@ export function OwnerProfilePublicCard({ profile }: { profile: SystemOwnerProfil
                 </span>
                 <div className="min-w-0">
                   <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-900">
-                    Phone Number
+                    {phoneWaUrl ? 'WhatsApp' : 'Phone Number'}
                   </p>
                   <p className="text-sm font-semibold text-slate-900 break-words mt-0.5">
-                    {profile.phone.trim()}
+                    {phoneWaUrl ? 'Chat on WhatsApp' : profile.phone.trim()}
                   </p>
                   {phoneWaUrl && (
                     <p className="text-[11px] font-medium text-emerald-700 mt-0.5">
-                      Tap to chat on WhatsApp
+                      Tap to open WhatsApp directly
                     </p>
                   )}
                 </div>

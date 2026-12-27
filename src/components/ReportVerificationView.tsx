@@ -1,17 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
-import { AlertTriangle, ArrowLeft, CheckCircle2, ShieldCheck, WifiOff, XCircle } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, CheckCircle2, WifiOff, XCircle } from 'lucide-react';
 import { db } from '../lib/firebase';
+import { getActiveSystemLogoDataUrl } from '../lib/dynamicPwaBranding';
+import { isSafeDataImageUrl } from '../utils/security';
 import type { ReportVerificationRecord } from '../types/smartreport';
 import { formatReportCardClassLabel } from '../utils/academicEngine';
 
 export function ReportVerificationView({
   verificationRef,
+  systemLogoDataUrl,
   onBackHome,
 }: {
   verificationRef: string;
+  systemLogoDataUrl?: string;
   onBackHome: () => void;
 }) {
+  const activeLogo = systemLogoDataUrl ?? getActiveSystemLogoDataUrl();
+  const logoSrc = isSafeDataImageUrl(activeLogo) ? activeLogo : '/pwa-192x192.png';
   const [loading, setLoading] = useState(true);
   const [record, setRecord] = useState<ReportVerificationRecord | null>(null);
   const [notFound, setNotFound] = useState(false);
@@ -62,7 +68,11 @@ export function ReportVerificationView({
     <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-lg bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
         <div className="bg-[#0F2A44] text-white px-6 py-5 flex items-center gap-3">
-          <ShieldCheck className="w-7 h-7 shrink-0 text-emerald-300" aria-hidden="true" />
+          <img
+            src={logoSrc}
+            alt="SmartReport logo"
+            className="w-9 h-9 object-contain rounded-full bg-white p-0.5 shrink-0"
+          />
           <div>
             <h1 className="text-lg font-bold tracking-tight">SmartReport Verification</h1>
             <p className="text-xs text-slate-200">Official Report Card Authenticity Check</p>
