@@ -33,6 +33,7 @@ export type LoginPortal = 'login' | 'register' | 'activate';
 
 export function AuthLandingView({
   platformSettings,
+  platformSettingsLoaded = true,
   ownerProfile,
   inviteTokenFromUrl,
   authError,
@@ -47,6 +48,7 @@ export function AuthLandingView({
   onActivateInviteWithGoogle,
 }: {
   platformSettings: PlatformSettings;
+  platformSettingsLoaded?: boolean;
   ownerProfile?: SystemOwnerProfile;
   inviteTokenFromUrl: string;
   authError: string;
@@ -301,15 +303,24 @@ export function AuthLandingView({
             href="#home"
             className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
           >
-            <img
-              src={
-                isSafeDataImageUrl(platformSettings.systemLogoDataUrl)
-                  ? platformSettings.systemLogoDataUrl
-                  : '/pwa-192x192.png'
-              }
-              alt="SmartReport logo"
-              className="w-9 h-9 object-contain rounded shrink-0"
-            />
+            {isSafeDataImageUrl(platformSettings.systemLogoDataUrl) ? (
+              <img
+                src={platformSettings.systemLogoDataUrl}
+                alt="SmartReport logo"
+                className="w-9 h-9 object-contain rounded shrink-0"
+              />
+            ) : platformSettingsLoaded ? (
+              <img
+                src="/pwa-192x192.png"
+                alt="SmartReport logo"
+                className="w-9 h-9 object-contain rounded shrink-0"
+              />
+            ) : (
+              <span
+                className="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 animate-pulse shrink-0"
+                aria-hidden="true"
+              />
+            )}
             <span>SmartReport</span>
           </a>
 

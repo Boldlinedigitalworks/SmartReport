@@ -102,7 +102,12 @@ import type {
 import {
   buildDefaultPlatformSettings,
   buildDefaultReleases,
+  mergePlatformSettingsDefaults,
 } from './utils/defaults';
+import {
+  PUBLIC_CACHE_KEYS,
+  readStalePublicCache,
+} from './utils/safeCache';
 import {
   mergeRoleTemplatesPermissions,
   ROLE_TEMPLATE_PERMISSIONS,
@@ -132,12 +137,25 @@ function SmartReportApp() {
   const [authLoading, setAuthLoading] = useState(false);
 
   const [viewMode, setViewMode] = useState<'auth' | 'owner' | 'school'>('auth');
-  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(
-    () => buildDefaultPlatformSettings('System Default')
+  const [platformSettings, setPlatformSettings] = useState<PlatformSettings>(() => {
+    const cached = readStalePublicCache<PlatformSettings>(
+      PUBLIC_CACHE_KEYS.platformSettings
+    );
+    return cached
+      ? mergePlatformSettingsDefaults(cached)
+      : buildDefaultPlatformSettings('System Default');
+  });
+  const [platformSettingsLoaded, setPlatformSettingsLoaded] = useState<boolean>(() =>
+    Boolean(
+      readStalePublicCache<PlatformSettings>(PUBLIC_CACHE_KEYS.platformSettings)
+    )
   );
-  const [ownerProfile, setOwnerProfile] = useState<SystemOwnerProfile>(
-    () => DEFAULT_OWNER_PROFILE
-  );
+  const [ownerProfile, setOwnerProfile] = useState<SystemOwnerProfile>(() => {
+    const cached = readStalePublicCache<SystemOwnerProfile>(
+      PUBLIC_CACHE_KEYS.ownerProfile
+    );
+    return cached ? { ...DEFAULT_OWNER_PROFILE, ...cached } : DEFAULT_OWNER_PROFILE;
+  });
   const [verifyRef, setVerifyRef] = useState<string>(() => {
     const parsed = parseAppRoute(window.location.pathname, window.location.search);
     return parsed.kind === 'verify' ? parsed.verificationRef : '';
@@ -197,6 +215,12 @@ function SmartReportApp() {
   // Apply System Owner's official logo to favicon, apple-touch-icon, and dynamic PWA manifest.
   // Never uses school-specific logos.
   useEffect(() => {
+    if (
+      !platformSettingsLoaded &&
+      !isSafeDataImageUrl(platformSettings.systemLogoDataUrl)
+    ) {
+      return;
+    }
     let cancelled = false;
     void applyDynamicPwaBranding({
       systemLogoDataUrl: platformSettings.systemLogoDataUrl,
@@ -211,6 +235,7 @@ function SmartReportApp() {
       cancelled = true;
     };
   }, [
+    platformSettingsLoaded,
     platformSettings.systemLogoDataUrl,
     platformSettings.systemLogoVersion,
     platformSettings.systemLogoBgColor,
@@ -304,6 +329,7 @@ function SmartReportApp() {
       fetchOwnerDirectMessages().catch(() => []),
     ]);
     setPlatformSettings(settings);
+    setPlatformSettingsLoaded(true);
     setReleases(rels);
     setPlatformAuditLogs(logs);
     setLiveSchools(lSchools);
@@ -341,9 +367,14 @@ function SmartReportApp() {
 
     fetchPlatformSettings()
       .then((s) => {
-        if (!cancelled) setPlatformSettings(s);
+        if (!cancelled) {
+          setPlatformSettings(s);
+          setPlatformSettingsLoaded(true);
+        }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setPlatformSettingsLoaded(true);
+      });
 
     authPersistenceReady.then(() => {
       if (cancelled) return;
@@ -1532,17 +1563,27 @@ function SmartReportApp() {
   }
 
   if (!authReady) {
+    const hasUploadedLogo = isSafeDataImageUrl(platformSettings.systemLogoDataUrl);
     return (
       <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 text-sm text-slate-600">
-        <img
-          src={
-            isSafeDataImageUrl(platformSettings.systemLogoDataUrl)
-              ? platformSettings.systemLogoDataUrl
-              : '/pwa-192x192.png'
-          }
-          alt="SmartReport logo"
-          className="w-16 h-16 object-contain"
-        />
+        {hasUploadedLogo ? (
+          <img
+            src={platformSettings.systemLogoDataUrl}
+            alt="SmartReport logo"
+            className="w-16 h-16 object-contain"
+          />
+        ) : platformSettingsLoaded ? (
+          <img
+            src="/pwa-192x192.png"
+            alt="SmartReport logo"
+            className="w-16 h-16 object-contain"
+          />
+        ) : (
+          <div
+            className="w-12 h-12 rounded-full border-2 border-slate-200 border-t-[#0F2A44] animate-spin"
+            aria-hidden="true"
+          />
+        )}
         <span>Loading SmartReport...</span>
       </div>
     );
@@ -2006,6 +2047,7 @@ function SmartReportApp() {
   return (
     <AuthLandingView
       platformSettings={platformSettings}
+      platformSettingsLoaded={platformSettingsLoaded}
       ownerProfile={ownerProfile}
       inviteTokenFromUrl={inviteTokenFromUrl}
       authError={authError}

@@ -139,7 +139,7 @@ export function OwnerProfilePublicCard({ profile }: { profile: SystemOwnerProfil
             <p className="text-xs font-bold uppercase tracking-wider text-[#0F2A44] mb-1">
               Founder&apos;s Message
             </p>
-            <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line italic">
+            <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line italic text-justify">
               &ldquo;{profile.founderMessage}&rdquo;
             </p>
           </blockquote>
@@ -150,7 +150,7 @@ export function OwnerProfilePublicCard({ profile }: { profile: SystemOwnerProfil
             {profile.vision.trim() && (
               <div className="border border-slate-200 rounded-xl p-4">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[#0F2A44]">Vision</h3>
-                <p className="text-sm text-slate-600 mt-1.5 leading-relaxed whitespace-pre-line">
+                <p className="text-sm text-slate-600 mt-1.5 leading-relaxed whitespace-pre-line text-justify">
                   {profile.vision}
                 </p>
               </div>
@@ -158,7 +158,7 @@ export function OwnerProfilePublicCard({ profile }: { profile: SystemOwnerProfil
             {profile.mission.trim() && (
               <div className="border border-slate-200 rounded-xl p-4">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[#0F2A44]">Mission</h3>
-                <p className="text-sm text-slate-600 mt-1.5 leading-relaxed whitespace-pre-line">
+                <p className="text-sm text-slate-600 mt-1.5 leading-relaxed whitespace-pre-line text-justify">
                   {profile.mission}
                 </p>
               </div>
