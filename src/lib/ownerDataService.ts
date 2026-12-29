@@ -935,3 +935,82 @@ export async function executeIndividualLiveSchoolReset(params: {
   };
 }
 
+export interface ClearSystemActivitiesResult {
+  success: boolean;
+  deletedSchoolLogs: number;
+  deletedPlatformLogs: number;
+  errors: string[];
+}
+
+/**
+ * Permanently deletes all platform_audit_logs and all school-level audit_logs
+ * (live and any legacy testing schools) in safe Firestore writeBatch chunks.
+ * Intentionally does NOT write a new audit log afterward so counts reach 0 school · 0 platform.
+ */
+export async function clearAllSystemActivities(params?: {
+  liveSchoolIds?: string[];
+  onProgress?: (msg: string) => void;
+}): Promise<ClearSystemActivitiesResult> {
+  let deletedSchoolLogs = 0;
+  let deletedPlatformLogs = 0;
+  const errors: string[] = [];
+
+  // 1. Delete all live school audit_logs
+  let liveIds = params?.liveSchoolIds;
+  if (!liveIds) {
+    try {
+      const snap = await getDocs(collection(db, 'environments/live/schools'));
+      liveIds = snap.docs.map((d) => d.id);
+    } catch (err) {
+      errors.push(`Failed to list live schools: ${err instanceof Error ? err.message : String(err)}`);
+      liveIds = [];
+    }
+  }
+  for (const schoolId of liveIds) {
+    params?.onProgress?.(`Clearing activity logs for school ${schoolId}...`);
+    try {
+      deletedSchoolLogs += await deleteCollectionInChunks(
+        `environments/live/schools/${schoolId}/audit_logs`
+      );
+    } catch (err) {
+      errors.push(
+        `School ${schoolId} audit_logs: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }
+
+  // 2. Delete any legacy testing school audit_logs
+  try {
+    const testSnap = await getDocs(collection(db, 'environments/testing/schools'));
+    for (const d of testSnap.docs) {
+      try {
+        deletedSchoolLogs += await deleteCollectionInChunks(
+          `environments/testing/schools/${d.id}/audit_logs`
+        );
+      } catch (err) {
+        errors.push(
+          `Legacy test school ${d.id} audit_logs: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+  } catch {
+    // Ignore if testing collection is empty/inaccessible
+  }
+
+  // 3. Delete all platform_audit_logs
+  params?.onProgress?.('Clearing platform activity logs...');
+  try {
+    deletedPlatformLogs = await deleteCollectionInChunks('platform_audit_logs');
+  } catch (err) {
+    errors.push(
+      `platform_audit_logs: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
+  return {
+    success: errors.length === 0,
+    deletedSchoolLogs,
+    deletedPlatformLogs,
+    errors,
+  };
+}

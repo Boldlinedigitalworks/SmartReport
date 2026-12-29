@@ -46,9 +46,11 @@ export function AuthLandingView({
   onLookupInvitation,
   onActivateInvite,
   onActivateInviteWithGoogle,
+  onRefreshPlatformSettings,
 }: {
   platformSettings: PlatformSettings;
   platformSettingsLoaded?: boolean;
+  onRefreshPlatformSettings?: () => Promise<void>;
   ownerProfile?: SystemOwnerProfile;
   inviteTokenFromUrl: string;
   authError: string;
@@ -116,6 +118,7 @@ export function AuthLandingView({
   const [regError, setRegError] = useState('');
   const [regSuccess, setRegSuccess] = useState('');
   const [regSubmitting, setRegSubmitting] = useState(false);
+  const [checkingRegStatus, setCheckingRegStatus] = useState(false);
 
   // Staff Activation fields (QR Token or short Activation Code)
   const [lookupMode, setLookupMode] = useState<'token' | 'code'>(
@@ -164,6 +167,30 @@ export function AuthLandingView({
       cancelled = true;
     };
   }, [inviteTokenFromUrl, onLookupInvitation]);
+
+  const refreshRegistrationStatus = async () => {
+    if (!onRefreshPlatformSettings) return;
+    setCheckingRegStatus(true);
+    try {
+      await onRefreshPlatformSettings();
+    } finally {
+      setCheckingRegStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    if (portal !== 'register' || !onRefreshPlatformSettings) return;
+    let cancelled = false;
+    setCheckingRegStatus(true);
+    onRefreshPlatformSettings()
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setCheckingRegStatus(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [portal, onRefreshPlatformSettings]);
 
   const jumpToPortal = (target: LoginPortal) => {
     setPortal(target);
@@ -953,8 +980,17 @@ export function AuthLandingView({
                       moduleLabel="School Registration"
                       reason={regMaintenance.reason}
                     />
-                  ) : !platformSettings.registrationOpen ? (
+                  ) : !platformSettings.registrationOpen && checkingRegStatus ? (
                     <div className="border border-slate-200 bg-slate-50 rounded-md p-5 space-y-2">
+                      <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
+                        Checking school registration status...
+                      </div>
+                      <p className="text-sm text-slate-600 leading-relaxed">
+                        Verifying the latest registration availability from the System Owner Dashboard.
+                      </p>
+                    </div>
+                  ) : !platformSettings.registrationOpen ? (
+                    <div className="border border-slate-200 bg-slate-50 rounded-md p-5 space-y-3">
                       <div className="flex items-center gap-2 text-slate-900 font-semibold text-sm">
                         <Lock className="w-4 h-4 text-slate-700" aria-hidden="true" />
                         School registration is currently closed
@@ -962,6 +998,17 @@ export function AuthLandingView({
                       <p className="text-sm text-slate-600 leading-relaxed">
                         New school onboarding remains closed until opened by the System Owner. Existing staff can sign in through Central Login.
                       </p>
+                      {onRefreshPlatformSettings && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void refreshRegistrationStatus();
+                          }}
+                          className="inline-flex items-center px-3 py-1.5 text-xs font-semibold border border-slate-300 bg-white text-slate-800 rounded-md hover:bg-slate-100"
+                        >
+                          Check Again
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <>

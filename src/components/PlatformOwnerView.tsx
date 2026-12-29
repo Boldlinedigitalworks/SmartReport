@@ -53,11 +53,13 @@ import {
   type IconBgColor,
 } from '../utils/pwaIcons';
 import type { OwnerNavSectionId } from '../utils/routing';
-import type {
-  BackupExportResult,
-  ExplicitTestDataClearResult,
-  PlatformDataSummary,
-  SystemResetResult,
+import {
+  clearAllSystemActivities,
+  type BackupExportResult,
+  type ClearSystemActivitiesResult,
+  type ExplicitTestDataClearResult,
+  type PlatformDataSummary,
+  type SystemResetResult,
 } from '../lib/ownerDataService';
 
 type OwnerSection = OwnerNavSectionId;
@@ -94,6 +96,7 @@ export function PlatformOwnerView({
   onBackupCompleted,
   onResetCompleted,
   onTestDataCleared,
+  onActivitiesCleared,
   onAuditEvent,
   onRefresh,
   isRefreshing,
@@ -154,6 +157,7 @@ export function PlatformOwnerView({
     result: ExplicitTestDataClearResult,
     affectedSchools: string[]
   ) => Promise<void>;
+  onActivitiesCleared?: (result: ClearSystemActivitiesResult) => Promise<void>;
   onAuditEvent: (
     action: string,
     targetType: string,
@@ -377,6 +381,43 @@ export function PlatformOwnerView({
       );
     } finally {
       setRegBusy(false);
+    }
+  };
+
+  const [showClearActivitiesModal, setShowClearActivitiesModal] = useState(false);
+  const [clearingActivities, setClearingActivities] = useState(false);
+
+  const handleConfirmClearAllActivities = async () => {
+    if (clearingActivities) return;
+    setClearingActivities(true);
+    setErrorNotice('');
+    try {
+      const res = await clearAllSystemActivities({
+        liveSchoolIds: liveSchools.map((s) => s.id),
+      });
+      setShowClearActivitiesModal(false);
+      if (onActivitiesCleared) {
+        await onActivitiesCleared(res);
+      } else {
+        await onRefreshSummary();
+      }
+      if (res.success) {
+        notify(
+          `Cleared ${res.deletedSchoolLogs} school and ${res.deletedPlatformLogs} platform activity log(s). System Activities is now 0 school · 0 platform.`
+        );
+      } else {
+        setErrorNotice(
+          `Partially cleared logs (${res.deletedSchoolLogs} school, ${res.deletedPlatformLogs} platform). ${res.errors[0] ?? ''}`
+        );
+      }
+    } catch (err) {
+      setErrorNotice(
+        err instanceof Error
+          ? `Failed to clear system activities: ${err.message}`
+          : 'Failed to clear system activities.'
+      );
+    } finally {
+      setClearingActivities(false);
     }
   };
 
@@ -1284,6 +1325,7 @@ export function PlatformOwnerView({
               onBackupCompleted={onBackupCompleted}
               onResetCompleted={onResetCompleted}
               onTestDataCleared={onTestDataCleared}
+              onActivitiesCleared={onActivitiesCleared}
               onAuditEvent={onAuditEvent}
             />
           )}
@@ -1300,14 +1342,31 @@ export function PlatformOwnerView({
                     Immutable platform record of backups, resets, test-data cleanups, registration gate toggles, school actions, maintenance, and releases.
                   </p>
                 </div>
-                <input
-                  type="search"
-                  value={auditSearch}
-                  onChange={(e) => setAuditSearch(e.target.value)}
-                  placeholder="Filter activities..."
-                  aria-label="Filter platform audit logs"
-                  className="px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white w-64"
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="search"
+                    value={auditSearch}
+                    onChange={(e) => setAuditSearch(e.target.value)}
+                    placeholder="Filter activities..."
+                    aria-label="Filter platform audit logs"
+                    className="px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white w-64"
+                  />
+                  <button
+                    type="button"
+                    disabled={
+                      clearingActivities ||
+                      (auditLogs.length === 0 &&
+                        (dataSummary === null ||
+                          (dataSummary.totalSchoolActivities === 0 &&
+                            dataSummary.totalPlatformActivities === 0)))
+                    }
+                    onClick={() => setShowClearActivitiesModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border border-red-300 bg-white text-red-800 rounded-md hover:bg-red-50 disabled:opacity-40 whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    {clearingActivities ? 'Clearing...' : 'Clear All Activities'}
+                  </button>
+                </div>
               </div>
               <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
                 <table className="w-full text-sm">
@@ -1729,6 +1788,49 @@ export function PlatformOwnerView({
                   : regConfirmTarget
                   ? 'Confirm and Open'
                   : 'Confirm and Close'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clear All System Activities Confirmation Modal */}
+      {showClearActivitiesModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="owner-clear-activities-title"
+        >
+          <div className="bg-white rounded-lg border border-slate-200 shadow-xl max-w-md w-full p-6 space-y-4">
+            <h3 id="owner-clear-activities-title" className="text-base font-bold text-slate-950">
+              Clear All System Activities
+            </h3>
+            <p className="text-sm text-slate-700 leading-relaxed">
+              This will permanently delete{' '}
+              <strong>{dataSummary?.totalSchoolActivities ?? 'all'}</strong> school and{' '}
+              <strong>{dataSummary?.totalPlatformActivities ?? auditLogs.length}</strong> platform
+              activity log(s) so System Activities resets to <strong>0 school · 0 platform</strong>.
+              This cannot be undone.
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={clearingActivities}
+                onClick={() => setShowClearActivitiesModal(false)}
+                className="px-4 py-2 text-xs font-semibold border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={clearingActivities}
+                onClick={() => {
+                  void handleConfirmClearAllActivities();
+                }}
+                className="px-4 py-2 text-xs font-semibold bg-red-700 text-white rounded-md hover:bg-red-800 disabled:opacity-50"
+              >
+                {clearingActivities ? 'Clearing...' : 'Confirm & Clear All'}
               </button>
             </div>
           </div>

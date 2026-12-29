@@ -18,6 +18,7 @@ import {
   type IndividualResetScope,
 } from '../../utils/dataManagement';
 import {
+  clearAllSystemActivities,
   clearExplicitTestDataInLiveSchools,
   executeCompleteSystemReset,
   executeIndividualLiveSchoolReset,
@@ -26,6 +27,7 @@ import {
   fetchSingleSchoolResetPreview,
   scanExplicitTestDataInLiveSchools,
   type BackupExportResult,
+  type ClearSystemActivitiesResult,
   type ExplicitTestDataClearResult,
   type ExplicitTestDataScanResult,
   type IndividualSchoolResetPreview,
@@ -49,6 +51,7 @@ export function DataManagementPanel({
   onBackupCompleted,
   onResetCompleted,
   onTestDataCleared,
+  onActivitiesCleared,
   onAuditEvent,
 }: {
   ownerUid: string;
@@ -62,6 +65,7 @@ export function DataManagementPanel({
   onBackupCompleted: (result: BackupExportResult) => Promise<void>;
   onResetCompleted: (result: SystemResetResult) => Promise<void>;
   onTestDataCleared: (result: ExplicitTestDataClearResult, affectedSchools: string[]) => Promise<void>;
+  onActivitiesCleared?: (result: ClearSystemActivitiesResult) => Promise<void>;
   onAuditEvent: (action: string, targetType: string, targetId: string, reason: string) => Promise<void>;
 }) {
   const [notice, setNotice] = useState<{ message: string; kind: 'success' | 'error' } | null>(null);
@@ -81,6 +85,52 @@ export function DataManagementPanel({
   const [showClearTestModal, setShowClearTestModal] = useState(false);
   const [clearingTestData, setClearingTestData] = useState(false);
   const [clearTestResult, setClearTestResult] = useState<ExplicitTestDataClearResult | null>(null);
+
+  // Clear all System Activities (school + platform audit logs)
+  const [showClearActivitiesModal, setShowClearActivitiesModal] = useState(false);
+  const [clearingActivities, setClearingActivities] = useState(false);
+  const [clearActivitiesProgress, setClearActivitiesProgress] = useState('');
+
+  const handleConfirmClearActivities = async () => {
+    if (clearingActivities) return;
+    setClearingActivities(true);
+    setClearActivitiesProgress('Starting activity log cleanup...');
+    setNotice(null);
+    try {
+      const res = await clearAllSystemActivities({
+        liveSchoolIds: liveSchools.map((s) => s.id),
+        onProgress: (msg) => setClearActivitiesProgress(msg),
+      });
+      setShowClearActivitiesModal(false);
+      if (onActivitiesCleared) {
+        await onActivitiesCleared(res);
+      } else {
+        await onRefreshSummary();
+      }
+      if (res.success) {
+        setNotice({
+          message: `Cleared ${res.deletedSchoolLogs} school and ${res.deletedPlatformLogs} platform activity log(s). System Activities is now 0 school · 0 platform.`,
+          kind: 'success',
+        });
+      } else {
+        setNotice({
+          message: `Partially cleared logs (${res.deletedSchoolLogs} school, ${res.deletedPlatformLogs} platform). ${res.errors[0] ?? ''}`,
+          kind: 'error',
+        });
+      }
+    } catch (err) {
+      setNotice({
+        message:
+          err instanceof Error
+            ? `Failed to clear system activities: ${err.message}`
+            : 'Failed to clear system activities.',
+        kind: 'error',
+      });
+    } finally {
+      setClearingActivities(false);
+      setClearActivitiesProgress('');
+    }
+  };
 
   // Individual Live School Reset state (school identity strictly preserved by default)
   const [selectedSchoolId, setSelectedSchoolId] = useState('');
@@ -439,6 +489,41 @@ export function DataManagementPanel({
               SHA-256: {lastBackupResult.checksumHex}
             </p>
           </div>
+        )}
+      </div>
+
+      {/* Clear All System Activities (0 school · 0 platform) */}
+      <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1 max-w-2xl">
+            <h2 className="text-base font-semibold text-slate-950 flex items-center gap-2">
+              <Trash2 className="w-4 h-4 text-slate-700" aria-hidden="true" />
+              Clear All System Activities
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Permanently deletes all school-level and platform-level activity logs so the counter resets to <strong>0 school · 0 platform</strong>. Real schools, staff, students, academic results, and report cards are never touched.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={
+              clearingActivities ||
+              (summary !== null &&
+                summary.totalSchoolActivities === 0 &&
+                summary.totalPlatformActivities === 0)
+            }
+            onClick={() => setShowClearActivitiesModal(true)}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold border border-red-300 bg-white text-red-800 rounded-md hover:bg-red-50 disabled:opacity-40 whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+            {clearingActivities ? 'Clearing...' : 'Clear All Activities'}
+          </button>
+        </div>
+        {summary && (
+          <p className="text-xs text-slate-500">
+            Current activity logs: <strong>{summary.totalSchoolActivities}</strong> school ·{' '}
+            <strong>{summary.totalPlatformActivities}</strong> platform
+          </p>
         )}
       </div>
 
@@ -1124,6 +1209,65 @@ export function DataManagementPanel({
                 className="px-4 py-2 text-xs font-semibold bg-amber-700 text-white rounded-md hover:bg-amber-800 disabled:opacity-40"
               >
                 {singleResetRunning ? 'Resetting School...' : 'Confirm Scoped School Reset'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clear All System Activities Confirmation Modal */}
+      {showClearActivitiesModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="clear-activities-modal-title"
+        >
+          <div className="bg-white border border-slate-200 rounded-lg max-w-md w-full p-6 space-y-4 shadow-xl">
+            <div className="flex items-start justify-between gap-2">
+              <h3 id="clear-activities-modal-title" className="text-base font-bold text-slate-950">
+                Clear All System Activities
+              </h3>
+              <button
+                type="button"
+                disabled={clearingActivities}
+                onClick={() => setShowClearActivitiesModal(false)}
+                className="p-1 text-slate-500 hover:text-slate-800"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-slate-700 leading-relaxed">
+              This will permanently delete{' '}
+              <strong>{summary?.totalSchoolActivities ?? 'all'}</strong> school activity log(s) and{' '}
+              <strong>{summary?.totalPlatformActivities ?? 'all'}</strong> platform activity log(s) so
+              System Activities resets to <strong>0 school · 0 platform</strong>. This cannot be undone.
+            </p>
+            <p className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded p-2.5">
+              Schools, staff accounts, students, assessments, attendance, and report cards are completely unaffected.
+            </p>
+            {clearActivitiesProgress && (
+              <p className="text-xs text-blue-900 font-medium">{clearActivitiesProgress}</p>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={clearingActivities}
+                onClick={() => setShowClearActivitiesModal(false)}
+                className="px-4 py-2 text-xs font-semibold border border-slate-300 bg-white text-slate-700 rounded-md hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={clearingActivities}
+                onClick={() => {
+                  void handleConfirmClearActivities();
+                }}
+                className="px-4 py-2 text-xs font-semibold bg-red-700 text-white rounded-md hover:bg-red-800 disabled:opacity-50"
+              >
+                {clearingActivities ? 'Clearing...' : 'Confirm & Clear All'}
               </button>
             </div>
           </div>

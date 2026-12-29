@@ -25,7 +25,7 @@ export const PUBLIC_CACHE_KEYS = {
 } as const;
 
 export const PUBLIC_CACHE_TTL_MS = {
-  platformSettings: 30 * 60 * 1000, // 30 minutes
+  platformSettings: 60 * 1000, // 1 minute so registration/maintenance toggles propagate promptly
   ownerProfile: 60 * 60 * 1000, // 60 minutes
 } as const;
 

@@ -495,7 +495,8 @@ service cloud.firestore {
       allow get: if isPlatformOwner() && isValidId(logId);
       allow list: if isPlatformOwner();
       allow create: if isPlatformOwner() && isValidId(logId) && isValidAuditLog(incoming(), 'platform');
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isPlatformOwner() && isValidId(logId);
     }
 
     // Short direct support messages from the public Home Page to the System Owner inbox

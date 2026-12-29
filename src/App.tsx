@@ -1073,7 +1073,15 @@ function SmartReportApp() {
     principalEmail: string;
   }): Promise<string | null> => {
     if (!platformSettings.registrationOpen) {
-      return 'School registration is currently closed by the System Owner.';
+      try {
+        const fresh = await fetchPlatformSettings({ forceRefresh: true });
+        setPlatformSettings(fresh);
+        if (!fresh.registrationOpen) {
+          return 'School registration is currently closed by the System Owner.';
+        }
+      } catch {
+        return 'School registration is currently closed by the System Owner.';
+      }
     }
     try {
       const req: SchoolRegistrationRequest = {
@@ -1981,6 +1989,21 @@ function SmartReportApp() {
             await loadOwnerConsoleData(firebaseUser);
           }
         }}
+        onActivitiesCleared={async (res) => {
+          setPlatformAuditLogs([]);
+          setDataSummary((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  totalSchoolActivities: res.success ? 0 : prev.totalSchoolActivities,
+                  totalPlatformActivities: res.success ? 0 : prev.totalPlatformActivities,
+                }
+              : prev
+          );
+          if (firebaseUser) {
+            await loadOwnerConsoleData(firebaseUser);
+          }
+        }}
         onAuditEvent={async (action, targetType, targetId, reason) => {
           await appendOwnerAudit(action, targetType, targetId, reason);
         }}
@@ -2354,6 +2377,11 @@ function SmartReportApp() {
     <AuthLandingView
       platformSettings={platformSettings}
       platformSettingsLoaded={platformSettingsLoaded}
+      onRefreshPlatformSettings={async () => {
+        const fresh = await fetchPlatformSettings({ forceRefresh: true });
+        setPlatformSettings(fresh);
+        setPlatformSettingsLoaded(true);
+      }}
       ownerProfile={ownerProfile}
       inviteTokenFromUrl={inviteTokenFromUrl}
       authError={authError}
