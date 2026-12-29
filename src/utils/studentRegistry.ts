@@ -4,10 +4,18 @@ import type {
   SchoolClass,
   Student,
 } from '../types/smartreport';
-import { compareByName, formatClassFullLabel } from './academicEngine';
+import { compareByName } from './academicEngine';
+import {
+  formatClassHierarchyLabel,
+  normalizeName,
+  resolveClassParts,
+} from './academicStructure';
 
 export interface StudentRegistryFilters {
   search: string;
+  sectionId: string; // 'all' or current class departmentId
+  classLevel: string; // 'all' or normalized classLevel
+  streamArm: string; // 'all' | 'none' | normalized streamArm
   currentClassId: string; // 'all' or classId
   admissionClassId: string; // 'all' | 'unrecorded' | classId or class name token
   admissionSectionCode: string; // 'all' | 'unrecorded' | department code
@@ -27,6 +35,9 @@ export type StudentRegistrySortKey =
 
 export const DEFAULT_STUDENT_REGISTRY_FILTERS: StudentRegistryFilters = {
   search: '',
+  sectionId: 'all',
+  classLevel: 'all',
+  streamArm: 'all',
   currentClassId: 'all',
   admissionClassId: 'all',
   admissionSectionCode: 'all',
@@ -53,12 +64,13 @@ export function resolveAdmissionSectionLabel(
 
 export function resolveAdmissionClassLabel(
   student: Student,
-  classes: SchoolClass[] = []
+  classes: SchoolClass[] = [],
+  departments: Department[] = []
 ): string {
   if (student.admissionClassName?.trim()) return student.admissionClassName.trim();
   if (student.admissionClassId) {
     const cls = classes.find((c) => c.id === student.admissionClassId);
-    if (cls) return formatClassFullLabel(cls.name, cls.arm, cls.departmentCode);
+    if (cls) return formatClassHierarchyLabel(cls, departments);
   }
   return 'Legacy / Unrecorded';
 }
@@ -85,12 +97,17 @@ export function getRegistryFilterOptions(
   admissionYears: number[];
   admissionSessions: string[];
   admissionClasses: Array<{ key: string; label: string }>;
+  sections: Array<{ id: string; label: string }>;
+  classLevels: string[];
+  streamArms: string[];
   hasUnrecordedAdmission: boolean;
 } {
   const sectionMap = new Map<string, string>();
+  const currentSectionsMap = new Map<string, string>();
   for (const d of departments) {
     const code = d.code.trim().toUpperCase();
     if (code) sectionMap.set(code, `${code} — ${d.name}`);
+    currentSectionsMap.set(d.id, code ? `${code} — ${d.name}` : d.name);
   }
   for (const s of students) {
     if (s.admissionSectionCode) {
@@ -107,8 +124,17 @@ export function getRegistryFilterOptions(
   const yearsSet = new Set<number>();
   const sessionsSet = new Set<string>(sessions.map((s) => s.name));
   const admClassMap = new Map<string, string>();
+  const classLevelMap = new Map<string, string>();
+  const streamArmMap = new Map<string, string>();
   for (const c of classes) {
-    admClassMap.set(c.id, formatClassFullLabel(c.name, c.arm, c.departmentCode));
+    admClassMap.set(c.id, formatClassHierarchyLabel(c, departments));
+    const parts = resolveClassParts(c, departments);
+    if (parts.classLevel) {
+      classLevelMap.set(normalizeName(parts.classLevel), parts.classLevel);
+    }
+    if (parts.streamArm) {
+      streamArmMap.set(normalizeName(parts.streamArm), parts.streamArm);
+    }
   }
 
   let hasUnrecordedAdmission = false;
@@ -143,6 +169,11 @@ export function getRegistryFilterOptions(
     admissionClasses: Array.from(admClassMap.entries())
       .map(([key, label]) => ({ key, label }))
       .sort((a, b) => a.label.localeCompare(b.label)),
+    sections: Array.from(currentSectionsMap.entries())
+      .map(([id, label]) => ({ id, label }))
+      .sort((a, b) => a.label.localeCompare(b.label)),
+    classLevels: Array.from(classLevelMap.values()).sort((a, b) => compareByName(a, b)),
+    streamArms: Array.from(streamArmMap.values()).sort((a, b) => compareByName(a, b)),
     hasUnrecordedAdmission,
   };
 }
@@ -152,11 +183,14 @@ export function filterAndSortMasterRegistry(
   filters: StudentRegistryFilters,
   sortBy: StudentRegistrySortKey,
   classes: SchoolClass[],
-  sessions: AcademicSession[] = []
+  sessions: AcademicSession[] = [],
+  departments: Department[] = []
 ): Student[] {
+  const classById = new Map<string, SchoolClass>();
   const classLabelById = new Map<string, string>();
   for (const c of classes) {
-    classLabelById.set(c.id, formatClassFullLabel(c.name, c.arm, c.departmentCode));
+    classById.set(c.id, c);
+    classLabelById.set(c.id, formatClassHierarchyLabel(c, departments));
   }
   const sessionNameById = new Map<string, string>();
   for (const s of sessions) {
@@ -166,6 +200,28 @@ export function filterAndSortMasterRegistry(
   const q = filters.search.trim().toLowerCase();
 
   const filtered = students.filter((s) => {
+    const currentCls = classById.get(s.classId);
+    if (filters.sectionId !== 'all') {
+      const parts = currentCls ? resolveClassParts(currentCls, departments) : null;
+      if (!parts || parts.departmentId !== filters.sectionId) return false;
+    }
+
+    if (filters.classLevel !== 'all') {
+      const parts = currentCls ? resolveClassParts(currentCls, departments) : null;
+      if (!parts || normalizeName(parts.classLevel) !== normalizeName(filters.classLevel)) {
+        return false;
+      }
+    }
+
+    if (filters.streamArm !== 'all') {
+      const parts = currentCls ? resolveClassParts(currentCls, departments) : null;
+      if (filters.streamArm === 'none') {
+        if (parts && parts.streamArm) return false;
+      } else if (!parts || normalizeName(parts.streamArm) !== normalizeName(filters.streamArm)) {
+        return false;
+      }
+    }
+
     if (filters.currentClassId !== 'all' && s.classId !== filters.currentClassId) {
       return false;
     }
@@ -289,40 +345,52 @@ export function buildMasterRegistryCsv(
   departments: Department[],
   sessions: AcademicSession[]
 ): string {
+  const classById = new Map<string, SchoolClass>();
   const classLabelById = new Map<string, string>();
   for (const c of classes) {
-    classLabelById.set(c.id, formatClassFullLabel(c.name, c.arm, c.departmentCode));
+    classById.set(c.id, c);
+    classLabelById.set(c.id, formatClassHierarchyLabel(c, departments));
   }
   const headers = [
     'S/N',
     'Student ID',
     'Student Name',
     'Gender',
+    'Current Section',
+    'Current Class Level',
+    'Current Arm',
+    'Current Class',
     'Admission Section',
     'Admission Class',
-    'Current Class',
     'Admission Date',
     'Admission Year',
     'Admission Academic Session',
     'Status',
     'Registered in SmartReport',
   ];
-  const rows = students.map((s, idx) => [
-    idx + 1,
-    s.studentNumber,
-    s.fullName,
-    s.gender,
-    s.admissionSectionCode
-      ? resolveAdmissionSectionLabel(s, departments)
-      : 'Legacy / Unrecorded',
-    resolveAdmissionClassLabel(s, classes),
-    classLabelById.get(s.classId) ?? 'Unassigned',
-    s.admissionDate ?? '',
-    s.admissionYear ?? '',
-    resolveAdmissionSessionLabel(s, sessions),
-    s.status,
-    s.createdAt ?? '',
-  ]);
+  const rows = students.map((s, idx) => {
+    const cls = classById.get(s.classId);
+    const parts = cls ? resolveClassParts(cls, departments) : null;
+    return [
+      idx + 1,
+      s.studentNumber,
+      s.fullName,
+      s.gender,
+      parts ? parts.sectionName : 'Unassigned',
+      parts ? parts.classLevel : 'Unassigned',
+      parts?.streamArm || '',
+      classLabelById.get(s.classId) ?? 'Unassigned',
+      s.admissionSectionCode
+        ? resolveAdmissionSectionLabel(s, departments)
+        : 'Legacy / Unrecorded',
+      resolveAdmissionClassLabel(s, classes, departments),
+      s.admissionDate ?? '',
+      s.admissionYear ?? '',
+      resolveAdmissionSessionLabel(s, sessions),
+      s.status,
+      s.createdAt ?? '',
+    ];
+  });
   return [
     headers.map(escapeCsvCell).join(','),
     ...rows.map((r) => r.map(escapeCsvCell).join(',')),

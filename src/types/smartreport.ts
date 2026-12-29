@@ -357,6 +357,8 @@ export interface SchoolClass {
   schoolId: string;
   name: string;
   code?: string;
+  classLevel?: string; // Explicit Class Level name (e.g. "Model One", "SS 1")
+  streamArm?: string;  // Explicit Arm/Stream label (e.g. "A", "B", "C"; omitted when armless)
   arm?: string;
   armId?: string;
   section?: string;

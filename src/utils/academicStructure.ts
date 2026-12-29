@@ -125,26 +125,64 @@ export function isDuplicateClass(
   departmentId?: string,
   armId?: string,
   arm?: string,
-  excludeId?: string
-): { duplicate: boolean; message?: string } {
+  excludeId?: string,
+  options?: {
+    classLevel?: string;
+    streamArm?: string;
+    allowSameLevelCode?: boolean;
+  }
+): { duplicate: boolean; message?: string; field?: 'code' | 'name' | 'arm' } {
   const n = normalizeName(name);
   const c = code ? normalizeCode(code) : '';
+  const targetDeptKey = (departmentId ?? '').trim();
+  const targetLevel = normalizeName(options?.classLevel ?? name);
+  const targetStreamArm = normalizeName(options?.streamArm ?? '');
+
   for (const cls of classes) {
     if (excludeId && cls.id === excludeId) continue;
-    if (c && cls.code && normalizeCode(cls.code) === c) {
-      return {
-        duplicate: true,
-        message: `Class abbreviation "${c}" is already used by "${cls.name}".`,
-      };
+    const clsDeptKey = (cls.departmentId ?? '').trim();
+    const sameDept = clsDeptKey === targetDeptKey;
+    // Duplicate abbreviations are explicitly ALLOWED across different Sections/Departments.
+    if (!sameDept) continue;
+
+    const clsLevel = normalizeName(cls.classLevel ?? cls.name);
+    const clsStreamArm = normalizeName(cls.streamArm ?? '');
+    const clsCode = cls.code ? normalizeCode(cls.code) : '';
+
+    // Within the same Section/Department, reject duplicate abbreviation when it belongs to a different Class Level.
+    if (c && clsCode && clsCode === c) {
+      const isSameLevel = options?.allowSameLevelCode && clsLevel === targetLevel;
+      if (!isSameLevel) {
+        return {
+          duplicate: true,
+          field: 'code',
+          message: `Class abbreviation "${c}" is already used by "${cls.name}" in this Section. Choose a different abbreviation within the same Section, or assign it under a different Section.`,
+        };
+      }
     }
-    const sameDept = (cls.departmentId ?? '') === (departmentId ?? '');
+
+    // If either record uses explicit streamArm/classLevel metadata, compare exact (Section, Class Level, Arm).
+    if (options?.classLevel !== undefined || cls.classLevel !== undefined || cls.streamArm !== undefined) {
+      if (clsLevel === targetLevel && clsStreamArm === targetStreamArm) {
+        return {
+          duplicate: true,
+          field: targetStreamArm ? 'arm' : 'name',
+          message: targetStreamArm
+            ? `Arm "${options?.streamArm ?? cls.streamArm}" already exists under "${options?.classLevel ?? cls.classLevel ?? cls.name}" in this Section.`
+            : `Class "${options?.classLevel ?? cls.classLevel ?? cls.name}" already exists in this Section.`,
+        };
+      }
+    }
+
+    // Legacy fallback duplicate check (same department, same arm template, same display name).
     const sameArm = armId
       ? cls.armId === armId
       : normalizeName(cls.arm ?? cls.level ?? '') === normalizeName(arm ?? '');
-    if (normalizeName(cls.name) === n && sameDept && sameArm) {
+    if (normalizeName(cls.name) === n && sameArm && clsStreamArm === targetStreamArm) {
       return {
         duplicate: true,
-        message: `A class named "${cls.name}" already exists for this department and arm.`,
+        field: 'name',
+        message: `A class named "${cls.name}" already exists for this Section and arm.`,
       };
     }
   }
@@ -848,4 +886,254 @@ export function planBulkClassSubjectAssignments(params: {
     newPairsCount,
   };
 }
+
+// ---------- Class Levels, Dynamic Arms & Reusable Abbreviations Helpers ----------
+
+export interface ResolvedClassParts {
+  departmentId: string;
+  sectionCode: string;
+  sectionName: string;
+  classLevel: string;
+  streamArm: string;
+  code: string;
+  isArmless: boolean;
+}
+
+/**
+ * Resolves a SchoolClass into clear Section / Class Level / Arm parts
+ * with full backward compatibility for legacy classes that lack classLevel or streamArm.
+ */
+export function resolveClassParts(
+  cls: Pick<
+    SchoolClass,
+    'name' | 'code' | 'classLevel' | 'streamArm' | 'arm' | 'level' | 'departmentId' | 'departmentCode'
+  >,
+  departments: Department[] = []
+): ResolvedClassParts {
+  const dept = cls.departmentId
+    ? departments.find((d) => d.id === cls.departmentId)
+    : cls.departmentCode
+    ? departments.find(
+        (d) => normalizeCode(d.code) === normalizeCode(cls.departmentCode ?? '')
+      )
+    : undefined;
+
+  const sectionCode = (dept?.code ?? cls.departmentCode ?? '').trim().toUpperCase();
+  const sectionName = (dept?.name ?? '').trim() || sectionCode || 'General';
+  const classLevel = (cls.classLevel ?? '').trim() || (cls.name ?? '').trim();
+  const streamArm = (cls.streamArm ?? '').trim();
+  const code = (cls.code ?? '').trim().toUpperCase();
+
+  return {
+    departmentId: dept?.id ?? cls.departmentId ?? '',
+    sectionCode,
+    sectionName,
+    classLevel,
+    streamArm,
+    code,
+    isArmless: streamArm.length === 0,
+  };
+}
+
+/**
+ * Returns true when another class in a different Section/Department shares the same
+ * abbreviation (or identical display name), indicating the UI should show Section context.
+ */
+export function hasAmbiguousAbbreviation(
+  cls: SchoolClass,
+  allClasses: SchoolClass[]
+): boolean {
+  const myCode = cls.code ? normalizeCode(cls.code) : '';
+  const myName = normalizeName(cls.name);
+  const myDept = (cls.departmentId ?? '').trim();
+
+  for (const other of allClasses) {
+    if (other.id === cls.id) continue;
+    const otherDept = (other.departmentId ?? '').trim();
+    if (otherDept === myDept) continue;
+    const otherCode = other.code ? normalizeCode(other.code) : '';
+    if (myCode && otherCode && myCode === otherCode) return true;
+    if (myName && normalizeName(other.name) === myName) return true;
+  }
+  return false;
+}
+
+/**
+ * Formats an unambiguous human-readable class label showing Section / Class Level / Arm
+ * (plus abbreviation when present), e.g.:
+ *   "Science / Model One / Arm A (MDL)"
+ *   "Arts / Model Two (MDL)"
+ *   "SS 1 (GEN)"
+ */
+export function formatClassHierarchyLabel(
+  cls: Pick<
+    SchoolClass,
+    'name' | 'code' | 'classLevel' | 'streamArm' | 'arm' | 'level' | 'departmentId' | 'departmentCode'
+  >,
+  departments: Department[] = []
+): string {
+  const parts = resolveClassParts(cls, departments);
+  const segments: string[] = [];
+  if (parts.sectionName && (parts.sectionCode || parts.departmentId)) {
+    segments.push(parts.sectionName);
+  }
+  const baseName = parts.classLevel || cls.name;
+  if (baseName) segments.push(baseName);
+  if (parts.streamArm) {
+    const armDisplay = /^arm\s+/i.test(parts.streamArm)
+      ? parts.streamArm
+      : `Arm ${parts.streamArm}`;
+    segments.push(armDisplay);
+  }
+  const core = segments.length ? segments.join(' / ') : cls.name;
+  return parts.code ? `${core} (${parts.code})` : core;
+}
+
+/**
+ * Compact label for tight tables and mobile cards that automatically appends Section
+ * context when the class shares an abbreviation/name with another Section, or when
+ * explicit classLevel/streamArm metadata is present.
+ */
+export function formatClassCompactLabel(
+  cls: SchoolClass,
+  departments: Department[] = [],
+  allClasses: SchoolClass[] = []
+): string {
+  const parts = resolveClassParts(cls, departments);
+  const base = parts.streamArm
+    ? `${parts.classLevel} ${parts.streamArm}`
+    : formatClassFullLabel(cls.name, cls.arm, cls.departmentCode);
+  const showSection =
+    Boolean(parts.sectionCode || parts.departmentId) &&
+    (allClasses.length > 0 ? hasAmbiguousAbbreviation(cls, allClasses) : Boolean(cls.classLevel));
+  if (showSection && parts.sectionName) {
+    return `${base} — ${parts.sectionName}`;
+  }
+  return base;
+}
+
+/**
+ * Parses a dynamic arm list entered as comma, semicolon, pipe, or newline separated text.
+ * Preserves user ordering, trims whitespace, deduplicates case-insensitively, with NO hardcoded arm cap.
+ */
+export function parseArmLabels(raw: string): string[] {
+  const parts = raw
+    .split(/[,;|\r\n]+/)
+    .map((item) => item.trim().replace(/\s+/g, ' '))
+    .filter(Boolean);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of parts) {
+    const key = normalizeName(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+/**
+ * Builds the canonical display name for a Class Level + optional Arm/Stream.
+ * Examples:
+ *   buildClassDisplayName("Model One", "A")  => "Model One A"
+ *   buildClassDisplayName("SS 1", "B")       => "SS 1B"
+ *   buildClassDisplayName("Model One", "")   => "Model One"
+ */
+export function buildClassDisplayName(classLevel: string, streamArm?: string): string {
+  const lvl = classLevel.trim().replace(/\s+/g, ' ');
+  const arm = (streamArm ?? '').trim().replace(/\s+/g, ' ');
+  if (!arm) return lvl;
+  // Compact formatting for single-letter arms appended to numbered levels like "SS 1" + "A" -> "SS 1A"
+  if (/^[A-Za-z0-9]$/.test(arm) && /\d$/.test(lvl)) {
+    return `${lvl}${arm.toUpperCase()}`;
+  }
+  return `${lvl} ${arm}`;
+}
+
+export interface ClassLevelOption {
+  levelKey: string;
+  classLevel: string;
+  code: string;
+  hasArms: boolean;
+  classes: SchoolClass[];
+}
+
+/**
+ * Groups active classes for a selected Section/Department into Class Level options
+ * for cascading Section -> Class Level -> Arm selectors.
+ */
+export function getClassLevelOptionsForSection(
+  classes: SchoolClass[],
+  departmentId: string,
+  departments: Department[] = [],
+  options?: { includeArchived?: boolean }
+): ClassLevelOption[] {
+  const map = new Map<string, ClassLevelOption>();
+  for (const cls of classes) {
+    if (!options?.includeArchived && cls.isArchived) continue;
+    const parts = resolveClassParts(cls, departments);
+    if (departmentId !== 'all' && parts.departmentId !== departmentId) continue;
+    const levelKey = normalizeName(parts.classLevel);
+    const existing = map.get(levelKey);
+    if (existing) {
+      existing.classes.push(cls);
+      if (parts.streamArm) existing.hasArms = true;
+      if (!existing.code && parts.code) existing.code = parts.code;
+    } else {
+      map.set(levelKey, {
+        levelKey,
+        classLevel: parts.classLevel,
+        code: parts.code,
+        hasArms: Boolean(parts.streamArm),
+        classes: [cls],
+      });
+    }
+  }
+  return Array.from(map.values())
+    .map((opt) => ({
+      ...opt,
+      classes: [...opt.classes].sort((a, b) => {
+        const pa = resolveClassParts(a, departments);
+        const pb = resolveClassParts(b, departments);
+        return compareByName(pa.streamArm || a.name, pb.streamArm || b.name);
+      }),
+    }))
+    .sort((a, b) => compareByName(a.classLevel, b.classLevel));
+}
+
+/**
+ * Validates adding a single dynamic arm to an existing Class Level within the same Section.
+ */
+export function validateAddArmToLevel(params: {
+  existingClasses: SchoolClass[];
+  baseClass: SchoolClass;
+  newArmLabel: string;
+  departments?: Department[];
+}): { valid: boolean; error?: string; cleanedArm?: string; displayName?: string } {
+  const cleanedArm = params.newArmLabel.trim().replace(/\s+/g, ' ');
+  if (!cleanedArm) {
+    return { valid: false, error: 'Enter an arm name (for example: A, B, C, or Gold).' };
+  }
+  const parts = resolveClassParts(params.baseClass, params.departments ?? []);
+  const displayName = buildClassDisplayName(parts.classLevel, cleanedArm);
+  const dup = isDuplicateClass(
+    params.existingClasses,
+    displayName,
+    parts.code || undefined,
+    params.baseClass.departmentId,
+    params.baseClass.armId,
+    params.baseClass.arm,
+    undefined,
+    {
+      classLevel: parts.classLevel,
+      streamArm: cleanedArm,
+      allowSameLevelCode: true,
+    }
+  );
+  if (dup.duplicate) {
+    return { valid: false, error: dup.message ?? 'That arm already exists under this class level.' };
+  }
+  return { valid: true, cleanedArm, displayName };
+}
+
 

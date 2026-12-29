@@ -35,7 +35,6 @@ import {
   compareByName,
   extractMaxSerialForSectionYear,
   findDuplicateStudentsInClass,
-  formatClassFullLabel,
   formatClassWithArm,
   formatPermanentStudentId,
   generateActivationCode,
@@ -48,9 +47,12 @@ import {
 import { generateSecureToken, makeUniqueId, sha256Hex } from '../../utils/security';
 import { formatPersonName } from '../../utils/formatting';
 import {
+  formatClassHierarchyLabel,
   getClassMasterForClass,
+  getClassLevelOptionsForSection,
   getEffectiveTeacherAssignments,
   getMemberClassMasterClassIds,
+  resolveClassParts,
   validateClassMasterAssignment,
 } from '../../utils/academicStructure';
 import { ConfirmDiscardModal } from '../ConfirmDiscardModal';
@@ -255,6 +257,60 @@ export function StudentsPanel({
     ? bulkClassId
     : registrableClasses[0]?.id ?? '';
 
+  // Cascading Section / Department -> Class Level -> Arm selection for single student registration
+  const selectedClassParts = useMemo(() => {
+    const cls = registrableClasses.find((c) => c.id === effectiveClassId);
+    return cls ? resolveClassParts(cls, dataset.departments) : null;
+  }, [registrableClasses, effectiveClassId, dataset.departments]);
+
+  const registrableSectionOptions = useMemo(() => {
+    const map = new Map<string, { id: string; label: string }>();
+    for (const c of registrableClasses) {
+      const parts = resolveClassParts(c, dataset.departments);
+      const id = parts.departmentId || '__general__';
+      if (!map.has(id)) {
+        const label = parts.sectionCode
+          ? `${parts.sectionName} (${parts.sectionCode})`
+          : parts.sectionName || 'General';
+        map.set(id, { id, label });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
+  }, [registrableClasses, dataset.departments]);
+
+  const selectedSectionDeptId = selectedClassParts?.departmentId || '__general__';
+
+  const levelOptionsForSelectedSection = useMemo(() => {
+    const deptFilter = selectedSectionDeptId === '__general__' ? 'all' : selectedSectionDeptId;
+    const raw = getClassLevelOptionsForSection(registrableClasses, deptFilter, dataset.departments, {
+      includeArchived: true,
+    });
+    if (selectedSectionDeptId === '__general__') {
+      return raw.filter((opt) =>
+        opt.classes.some((c) => !resolveClassParts(c, dataset.departments).departmentId)
+      );
+    }
+    return raw;
+  }, [registrableClasses, selectedSectionDeptId, dataset.departments]);
+
+  const selectedLevelKey = selectedClassParts
+    ? selectedClassParts.classLevel.trim().toLowerCase()
+    : levelOptionsForSelectedSection[0]?.levelKey ?? '';
+
+  const selectedLevelOption = useMemo(
+    () =>
+      levelOptionsForSelectedSection.find((opt) => opt.levelKey === selectedLevelKey) ??
+      levelOptionsForSelectedSection[0] ??
+      null,
+    [levelOptionsForSelectedSection, selectedLevelKey]
+  );
+
+  const selectRegistrableClass = (nextId: string) => {
+    setClassId(nextId);
+    setAdmissionClassId(nextId);
+    setAdmissionSectionCode(resolveDefaultDeptCodeForClass(nextId));
+  };
+
   const effectiveAdmissionClassId = dataset.classes.some((c) => c.id === admissionClassId)
     ? admissionClassId
     : effectiveClassId;
@@ -345,7 +401,7 @@ export function StudentsPanel({
       const matchedClass = row.className
         ? registrableClasses.find((c) => {
             const input = row.className!.toLowerCase();
-            const full = formatClassFullLabel(c.name, c.arm, c.departmentCode).toLowerCase();
+            const full = formatClassHierarchyLabel(c, dataset.departments).toLowerCase();
             return c.name.toLowerCase() === input || full === input;
           })
         : undefined;
@@ -369,25 +425,25 @@ export function StudentsPanel({
         targetClassId: matchedClass?.id ?? effectiveBulkClassId,
         targetClassName:
           matchedClass
-            ? formatClassFullLabel(matchedClass.name, matchedClass.arm, matchedClass.departmentCode)
+            ? formatClassHierarchyLabel(matchedClass, dataset.departments)
             : (() => {
                 const fallback = registrableClasses.find((c) => c.id === effectiveBulkClassId);
                 return fallback
-                  ? formatClassFullLabel(fallback.name, fallback.arm, fallback.departmentCode)
+                  ? formatClassHierarchyLabel(fallback, dataset.departments)
                   : 'Unassigned';
               })(),
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bulkText, existingIds, studentIdCounters, dataset.school.code, registrableClasses, effectiveBulkClassId, effectiveBulkSectionCode, bulkAdmissionYear, lockedGender]);
+  }, [bulkText, existingIds, studentIdCounters, dataset.school.code, registrableClasses, dataset.departments, effectiveBulkClassId, effectiveBulkSectionCode, bulkAdmissionYear, lockedGender]);
 
   const classLabelById = useMemo(() => {
     const map = new Map<string, string>();
     for (const c of dataset.classes) {
-      map.set(c.id, formatClassFullLabel(c.name, c.arm, c.departmentCode));
+      map.set(c.id, formatClassHierarchyLabel(c, dataset.departments));
     }
     return map;
-  }, [dataset.classes]);
+  }, [dataset.classes, dataset.departments]);
 
   const filtered = useMemo(() => {
     const list = scopedStudents.filter((s) => {
@@ -563,7 +619,7 @@ export function StudentsPanel({
     );
     const admClassObj = dataset.classes.find((c) => c.id === effectiveAdmissionClassId);
     const admClassName = admClassObj
-      ? formatClassFullLabel(admClassObj.name, admClassObj.arm, admClassObj.departmentCode)
+      ? formatClassHierarchyLabel(admClassObj, dataset.departments)
       : '';
     const now = new Date().toISOString();
     const previewSeq = getLocalSeqBase(admCheck.normalizedSectionCode, admCheck.normalizedYear) + 1;
@@ -700,7 +756,7 @@ export function StudentsPanel({
     );
     const admClassObj = dataset.classes.find((c) => c.id === effectiveBulkAdmissionClassId);
     const admClassName = admClassObj
-      ? formatClassFullLabel(admClassObj.name, admClassObj.arm, admClassObj.departmentCode)
+      ? formatClassHierarchyLabel(admClassObj, dataset.departments)
       : '';
     const now = new Date().toISOString();
     const created: Student[] = bulkPreview.map((row, idx) => ({
@@ -909,7 +965,7 @@ export function StudentsPanel({
               >
                 {dataset.classes.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                    {formatClassHierarchyLabel(c, dataset.departments)}
                   </option>
                 ))}
               </select>
@@ -979,7 +1035,7 @@ export function StudentsPanel({
                 >
                   {registrableClasses.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                      {formatClassHierarchyLabel(c, dataset.departments)}
                     </option>
                   ))}
                 </select>
@@ -1078,28 +1134,6 @@ export function StudentsPanel({
               />
             </div>
             <div>
-              <label htmlFor="stu-class" className="block text-xs font-medium text-slate-700 mb-1">
-                Current Class *
-              </label>
-              <select
-                id="stu-class"
-                value={effectiveClassId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setClassId(nextId);
-                  setAdmissionClassId(nextId);
-                  setAdmissionSectionCode(resolveDefaultDeptCodeForClass(nextId));
-                }}
-                className="w-full px-3 py-2 border border-slate-300 rounded text-sm bg-white"
-              >
-                {registrableClasses.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
               <label htmlFor="stu-gender" className="block text-xs font-medium text-slate-700 mb-1">
                 Gender
               </label>
@@ -1120,6 +1154,105 @@ export function StudentsPanel({
                   <option value="Other">Other</option>
                   <option value="Not specified">Not specified</option>
                 </select>
+              )}
+            </div>
+            <div>
+              <label htmlFor="stu-class" className="block text-xs font-medium text-slate-700 mb-1">
+                Assigned Class Record
+              </label>
+              <select
+                id="stu-class"
+                value={effectiveClassId}
+                onChange={(e) => selectRegistrableClass(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded text-sm bg-white"
+              >
+                {registrableClasses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {formatClassHierarchyLabel(c, dataset.departments)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end bg-slate-50 border border-slate-200 rounded-md p-3">
+            <div>
+              <label htmlFor="stu-casc-section" className="block text-xs font-medium text-slate-700 mb-1">
+                Section / Department *
+              </label>
+              <select
+                id="stu-casc-section"
+                value={selectedSectionDeptId}
+                onChange={(e) => {
+                  const deptId = e.target.value;
+                  const match = registrableClasses.find((c) => {
+                    const p = resolveClassParts(c, dataset.departments);
+                    return (p.departmentId || '__general__') === deptId;
+                  });
+                  if (match) selectRegistrableClass(match.id);
+                }}
+                className="w-full px-3 py-2 border border-slate-300 rounded text-xs bg-white"
+              >
+                {registrableSectionOptions.map((sec) => (
+                  <option key={sec.id} value={sec.id}>
+                    {sec.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="stu-casc-level" className="block text-xs font-medium text-slate-700 mb-1">
+                Class Level *
+              </label>
+              <select
+                id="stu-casc-level"
+                value={selectedLevelOption?.levelKey ?? ''}
+                onChange={(e) => {
+                  const nextOpt = levelOptionsForSelectedSection.find(
+                    (opt) => opt.levelKey === e.target.value
+                  );
+                  if (nextOpt && nextOpt.classes[0]) {
+                    selectRegistrableClass(nextOpt.classes[0].id);
+                  }
+                }}
+                className="w-full px-3 py-2 border border-slate-300 rounded text-xs bg-white"
+              >
+                {levelOptionsForSelectedSection.map((opt) => (
+                  <option key={opt.levelKey} value={opt.levelKey}>
+                    {opt.classLevel}
+                    {opt.code ? ` (${opt.code})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="stu-casc-arm" className="block text-xs font-medium text-slate-700 mb-1">
+                Arm / Stream
+              </label>
+              {selectedLevelOption?.hasArms ? (
+                <select
+                  id="stu-casc-arm"
+                  value={effectiveClassId}
+                  onChange={(e) => selectRegistrableClass(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-300 rounded text-xs bg-white"
+                >
+                  {selectedLevelOption.classes.map((c) => {
+                    const p = resolveClassParts(c, dataset.departments);
+                    return (
+                      <option key={c.id} value={c.id}>
+                        {p.streamArm
+                          ? /^arm\s+/i.test(p.streamArm)
+                            ? p.streamArm
+                            : `Arm ${p.streamArm}`
+                          : `${p.classLevel} (No Arm)`}
+                      </option>
+                    );
+                  })}
+                </select>
+              ) : (
+                <div className="w-full px-3 py-2 border border-slate-200 bg-white rounded text-xs text-slate-500">
+                  No arms (direct class assignment)
+                </div>
               )}
             </div>
           </div>
@@ -1187,7 +1320,7 @@ export function StudentsPanel({
               >
                 {dataset.classes.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                    {formatClassHierarchyLabel(c, dataset.departments)}
                   </option>
                 ))}
               </select>
@@ -1295,7 +1428,7 @@ export function StudentsPanel({
             <option value="all">{scopedClassIds ? 'All Assigned Classes' : 'All Loaded Classes'}</option>
             {availableClasses.map((c) => (
               <option key={c.id} value={c.id}>
-                {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                {formatClassHierarchyLabel(c, dataset.departments)}
               </option>
             ))}
           </select>
@@ -2539,7 +2672,7 @@ export function TeachersAndInvitesPanel({
                 >
                   {dataset.classes.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                      {formatClassHierarchyLabel(c, dataset.departments)}
                     </option>
                   ))}
                 </select>

@@ -247,11 +247,14 @@ test('Master Registry combined filters, search, sorting, and legacy unrecorded r
   assert.equal(opts.hasUnrecordedAdmission, true);
   assert.deepEqual(opts.admissionYears, [2024, 2023]);
 
-  // Combined 7-filter + search query
+  // Combined 10-filter + search query
   const filtered = filterAndSortMasterRegistry(
     students,
     {
       search: 'amina',
+      sectionId: 'all',
+      classLevel: 'all',
+      streamArm: 'all',
       currentClassId: 'c-ss2',
       admissionClassId: 'c-ss1',
       admissionSectionCode: 'SCI',
@@ -262,7 +265,8 @@ test('Master Registry combined filters, search, sorting, and legacy unrecorded r
     },
     'id',
     classes,
-    sessions
+    sessions,
+    departments
   );
   assert.deepEqual(filtered.map((s) => s.id), ['s1']);
 
@@ -319,6 +323,9 @@ test('escapeCsvCell and buildMasterRegistryCsv follow RFC-4180 and neutralize fo
   const lines = csv.split('\r\n');
   assert.equal(lines.length, 2);
   assert.ok(lines[0].includes('Student ID'));
+  assert.ok(lines[0].includes('Current Section'));
+  assert.ok(lines[0].includes('Current Class Level'));
+  assert.ok(lines[0].includes('Current Arm'));
   assert.ok(lines[0].includes('Admission Academic Session'));
   assert.ok(lines[1].includes("'=CMD|calc"));
   assert.ok(lines[1].includes('GGASS-SCI-2024-001'));

@@ -355,6 +355,39 @@ service cloud.firestore {
         || ((field in existing()) && (field in incoming()) && incoming()[field] == existing()[field]);
     }
 
+    function isValidClassDoc(data, schoolId, classId) {
+      return isValidScopedDoc(data, schoolId)
+        && data.id == classId
+        && data.keys().hasAll(['name', 'subjectIds'])
+        && data.keys().hasOnly([
+          'id', 'schoolId', 'name', 'code', 'classLevel', 'streamArm',
+          'arm', 'armId', 'section', 'level', 'departmentId', 'departmentCode',
+          'classMasterUid', 'subjectIds', 'isActive', 'isArchived',
+          'archivedAt', 'archivedByUid', 'archivedByName', 'archiveReason',
+          'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 160
+        && data.subjectIds is list && data.subjectIds.size() <= 200
+        && (!('code' in data) || (data.code is string && data.code.size() <= 32))
+        && (!('classLevel' in data) || (data.classLevel is string && data.classLevel.size() <= 120))
+        && (!('streamArm' in data) || (data.streamArm is string && data.streamArm.size() <= 48))
+        && (!('arm' in data) || (data.arm is string && data.arm.size() <= 80))
+        && (!('armId' in data) || (data.armId is string && data.armId.size() <= 128))
+        && (!('section' in data) || (data.section is string && data.section.size() <= 80))
+        && (!('level' in data) || (data.level is string && data.level.size() <= 80))
+        && (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128))
+        && (!('departmentCode' in data) || (data.departmentCode is string && data.departmentCode.size() <= 32))
+        && (!('classMasterUid' in data) || (data.classMasterUid is string && data.classMasterUid.size() <= 128))
+        && (!('isActive' in data) || data.isActive is bool)
+        && (!('isArchived' in data) || data.isArchived is bool)
+        && (!('archivedAt' in data) || (data.archivedAt is string && data.archivedAt.size() <= 64))
+        && (!('archivedByUid' in data) || (data.archivedByUid is string && data.archivedByUid.size() <= 128))
+        && (!('archivedByName' in data) || (data.archivedByName is string && data.archivedByName.size() <= 160))
+        && (!('archiveReason' in data) || (data.archiveReason is string && data.archiveReason.size() <= 500))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
     function isValidStudentIdCounter(data, schoolId, counterId) {
       return data.keys().hasAll(['id', 'schoolId', 'sectionCode', 'admissionYear', 'lastSeq', 'updatedAt'])
         && data.keys().hasOnly(['id', 'schoolId', 'sectionCode', 'admissionYear', 'lastSeq', 'updatedAt', 'updatedByUid'])
@@ -739,11 +772,17 @@ service cloud.firestore {
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(armId);
       }
 
-      // Classes
+      // Classes (permanent IDs; reusable abbreviations across Sections allowed; optional classLevel & dynamic streamArm)
       match /classes/{classId} {
         allow get: if isValidEnv(env) && isValidId(classId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
-        allow create, update: if isValidEnv(env) && isValidId(classId) && isValidScopedDoc(incoming(), schoolId)
+        allow create: if isValidEnv(env) && isValidId(classId)
+          && isValidClassDoc(incoming(), schoolId, classId)
+          && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
+        allow update: if isValidEnv(env) && isValidId(classId)
+          && isValidClassDoc(incoming(), schoolId, classId)
+          && incoming().id == existing().id
+          && incoming().schoolId == existing().schoolId
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(classId);
       }

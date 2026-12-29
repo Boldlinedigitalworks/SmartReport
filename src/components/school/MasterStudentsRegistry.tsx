@@ -18,8 +18,8 @@ import type {
 } from '../../types/smartreport';
 import {
   findDuplicateStudentsInClass,
-  formatClassFullLabel,
 } from '../../utils/academicEngine';
+import { formatClassHierarchyLabel } from '../../utils/academicStructure';
 import {
   buildMasterRegistryCsv,
   DEFAULT_STUDENT_REGISTRY_FILTERS,
@@ -82,10 +82,10 @@ export function MasterStudentsRegistry({
   const classLabelById = useMemo(() => {
     const map = new Map<string, string>();
     for (const c of dataset.classes) {
-      map.set(c.id, formatClassFullLabel(c.name, c.arm, c.departmentCode));
+      map.set(c.id, formatClassHierarchyLabel(c, dataset.departments));
     }
     return map;
-  }, [dataset.classes]);
+  }, [dataset.classes, dataset.departments]);
 
   const filterOptions = useMemo(
     () =>
@@ -105,9 +105,10 @@ export function MasterStudentsRegistry({
         filters,
         sortBy,
         dataset.classes,
-        dataset.sessions
+        dataset.sessions,
+        dataset.departments
       ),
-    [dataset.students, filters, sortBy, dataset.classes, dataset.sessions]
+    [dataset.students, filters, sortBy, dataset.classes, dataset.sessions, dataset.departments]
   );
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
@@ -120,6 +121,9 @@ export function MasterStudentsRegistry({
 
   const activeFilterCount = useMemo(() => {
     let n = 0;
+    if (filters.sectionId !== 'all') n += 1;
+    if (filters.classLevel !== 'all') n += 1;
+    if (filters.streamArm !== 'all') n += 1;
     if (filters.currentClassId !== 'all') n += 1;
     if (filters.admissionClassId !== 'all') n += 1;
     if (filters.admissionSectionCode !== 'all') n += 1;
@@ -410,9 +414,67 @@ export function MasterStudentsRegistry({
           </div>
         </div>
 
-        {/* 7 Combined Filters */}
+        {/* Combined Filters (including Section, Class Level & Arm) */}
         {showFilters && (
-          <div className="pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2.5">
+          <div className="pt-3 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+            <div>
+              <label htmlFor="mr-current-section" className="block text-[11px] font-medium text-slate-600 mb-1">
+                Section / Department
+              </label>
+              <select
+                id="mr-current-section"
+                value={filters.sectionId}
+                onChange={(e) => updateFilter('sectionId', e.target.value)}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+              >
+                <option value="all">All Sections</option>
+                {filterOptions.sections.map((sec) => (
+                  <option key={sec.id} value={sec.id}>
+                    {sec.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="mr-class-level" className="block text-[11px] font-medium text-slate-600 mb-1">
+                Class Level
+              </label>
+              <select
+                id="mr-class-level"
+                value={filters.classLevel}
+                onChange={(e) => updateFilter('classLevel', e.target.value)}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+              >
+                <option value="all">All Levels</option>
+                {filterOptions.classLevels.map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {lvl}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="mr-stream-arm" className="block text-[11px] font-medium text-slate-600 mb-1">
+                Arm / Stream
+              </label>
+              <select
+                id="mr-stream-arm"
+                value={filters.streamArm}
+                onChange={(e) => updateFilter('streamArm', e.target.value)}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+              >
+                <option value="all">All Arms</option>
+                {filterOptions.streamArms.map((a) => (
+                  <option key={a} value={a}>
+                    {a}
+                  </option>
+                ))}
+                <option value="none">No Arm</option>
+              </select>
+            </div>
+
             <div>
               <label htmlFor="mr-current-class" className="block text-[11px] font-medium text-slate-600 mb-1">
                 Current Class
@@ -426,7 +488,7 @@ export function MasterStudentsRegistry({
                 <option value="all">All Classes</option>
                 {dataset.classes.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                    {formatClassHierarchyLabel(c, dataset.departments)}
                   </option>
                 ))}
               </select>
@@ -626,7 +688,7 @@ export function MasterStudentsRegistry({
                   </td>
                   <td className="py-2.5 px-3 text-slate-700">
                     {stu.admissionClassName || stu.admissionClassId
-                      ? resolveAdmissionClassLabel(stu, dataset.classes)
+                      ? resolveAdmissionClassLabel(stu, dataset.classes, dataset.departments)
                       : <span className="text-slate-400">Legacy</span>}
                   </td>
                   <td className="py-2.5 px-3 font-medium text-slate-900">
@@ -712,7 +774,7 @@ export function MasterStudentsRegistry({
                   <dt className="text-slate-400">Adm. Class</dt>
                   <dd className="text-slate-800">
                     {stu.admissionClassName || stu.admissionClassId
-                      ? resolveAdmissionClassLabel(stu, dataset.classes)
+                      ? resolveAdmissionClassLabel(stu, dataset.classes, dataset.departments)
                       : 'Legacy'}
                   </dd>
                 </div>
@@ -909,7 +971,7 @@ export function MasterStudentsRegistry({
                   <div className="flex justify-between gap-2">
                     <dt className="text-slate-500">Admission Class</dt>
                     <dd className="font-medium text-slate-900">
-                      {resolveAdmissionClassLabel(profileStudent, dataset.classes)}
+                      {resolveAdmissionClassLabel(profileStudent, dataset.classes, dataset.departments)}
                     </dd>
                   </div>
                   <div className="flex justify-between gap-2">

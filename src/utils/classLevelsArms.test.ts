@@ -1,0 +1,382 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { AcademicSession, Department, SchoolClass, Student } from '../types/smartreport';
+import {
+  buildClassDisplayName,
+  formatClassCompactLabel,
+  formatClassHierarchyLabel,
+  getClassLevelOptionsForSection,
+  hasAmbiguousAbbreviation,
+  isDuplicateClass,
+  parseArmLabels,
+  resolveClassParts,
+  validateAddArmToLevel,
+} from './academicStructure';
+import {
+  DEFAULT_STUDENT_REGISTRY_FILTERS,
+  applyPromotionPatchToStudent,
+  buildMasterRegistryCsv,
+  filterAndSortMasterRegistry,
+  getRegistryFilterOptions,
+} from './studentRegistry';
+
+const departments: Department[] = [
+  { id: 'd-sci', schoolId: 's1', name: 'Science', code: 'SCI', isActive: true, createdAt: '2024-01-01T00:00:00Z' },
+  { id: 'd-art', schoolId: 's1', name: 'Arts', code: 'ART', isActive: true, createdAt: '2024-01-01T00:00:00Z' },
+  { id: 'd-ara', schoolId: 's1', name: 'Arabic', code: 'ARA', isActive: true, createdAt: '2024-01-01T00:00:00Z' },
+];
+
+const sessions: AcademicSession[] = [
+  {
+    id: 'ses-2024',
+    schoolId: 's1',
+    name: '2024/2025',
+    startDate: '2024-09-01',
+    endDate: '2025-07-31',
+    isActive: true,
+    isClosed: false,
+    createdAt: '2024-09-01T00:00:00Z',
+  },
+];
+
+const baseClasses: SchoolClass[] = [
+  {
+    id: 'cls-sci-m1-a',
+    schoolId: 's1',
+    name: 'Model One A',
+    level: 'SSS',
+    code: 'MDL',
+    classLevel: 'Model One',
+    streamArm: 'A',
+    departmentId: 'd-sci',
+    departmentCode: 'SCI',
+    subjectIds: [],
+    createdAt: '2024-01-01T00:00:00Z',
+  },
+  {
+    id: 'cls-sci-m1-b',
+    schoolId: 's1',
+    name: 'Model One B',
+    level: 'SSS',
+    code: 'MDL',
+    classLevel: 'Model One',
+    streamArm: 'B',
+    departmentId: 'd-sci',
+    departmentCode: 'SCI',
+    subjectIds: [],
+    createdAt: '2024-01-01T00:00:00Z',
+  },
+  {
+    id: 'cls-art-m2',
+    schoolId: 's1',
+    name: 'Model Two',
+    level: 'SSS',
+    code: 'MDL',
+    classLevel: 'Model Two',
+    departmentId: 'd-art',
+    departmentCode: 'ART',
+    subjectIds: [],
+    createdAt: '2024-01-01T00:00:00Z',
+  },
+  {
+    id: 'cls-ara-m1',
+    schoolId: 's1',
+    name: 'Model One',
+    level: 'SSS',
+    code: 'MDL',
+    classLevel: 'Model One',
+    departmentId: 'd-ara',
+    departmentCode: 'ARA',
+    subjectIds: [],
+    createdAt: '2024-01-01T00:00:00Z',
+  },
+  {
+    id: 'cls-sci-ss1-a',
+    schoolId: 's1',
+    name: 'SS 1A',
+    level: 'SSS',
+    code: 'SS1',
+    classLevel: 'SS 1',
+    streamArm: 'A',
+    departmentId: 'd-sci',
+    departmentCode: 'SCI',
+    subjectIds: [],
+    createdAt: '2024-01-01T00:00:00Z',
+  },
+  {
+    id: 'cls-sci-ss2-b',
+    schoolId: 's1',
+    name: 'SS 2B',
+    level: 'SSS',
+    code: 'SS2',
+    classLevel: 'SS 2',
+    streamArm: 'B',
+    departmentId: 'd-sci',
+    departmentCode: 'SCI',
+    subjectIds: [],
+    createdAt: '2024-01-01T00:00:00Z',
+  },
+];
+
+function makeStudent(overrides: Partial<Student> = {}): Student {
+  return {
+    id: 'stu-1',
+    schoolId: 's1',
+    studentNumber: 'GGASS-SCI-2024-001',
+    fullName: 'Amina Bello',
+    gender: 'Female',
+    classId: 'cls-sci-m1-a',
+    status: 'Active',
+    createdAt: '2026-01-10T10:00:00Z',
+    updatedAt: '2026-01-10T10:00:00Z',
+    admissionDate: '2024-09-10',
+    admissionYear: 2024,
+    admissionSessionId: 'ses-2024',
+    admissionSessionName: '2024/2025',
+    admissionSectionCode: 'SCI',
+    admissionSectionName: 'Science',
+    admissionClassId: 'cls-sci-m1-a',
+    admissionClassName: 'Science / Model One / Arm A (MDL)',
+    studentNumberSeq: 1,
+    ...overrides,
+  };
+}
+
+test('allows identical class abbreviations across different Sections/Departments', () => {
+  // Adding Arts -> Model Two (MDL) when Science -> Model One (MDL) already exists
+  const artCheck = isDuplicateClass(
+    [baseClasses[0]],
+    'Model Two',
+    'MDL',
+    'd-art',
+    undefined,
+    undefined,
+    undefined,
+    { classLevel: 'Model Two' }
+  );
+  assert.equal(artCheck.duplicate, false);
+
+  // Adding Arabic -> Model One (MDL) when Science -> Model One (MDL) and Arts -> Model Two (MDL) exist
+  const araCheck = isDuplicateClass(
+    [baseClasses[0], baseClasses[2]],
+    'Model One',
+    'MDL',
+    'd-ara',
+    undefined,
+    undefined,
+    undefined,
+    { classLevel: 'Model One' }
+  );
+  assert.equal(araCheck.duplicate, false);
+});
+
+test('rejects duplicate abbreviation within the same Section for different Class Levels', () => {
+  const sameSectionDiffLevel = isDuplicateClass(
+    baseClasses,
+    'Model Two',
+    'MDL',
+    'd-sci',
+    undefined,
+    undefined,
+    undefined,
+    { classLevel: 'Model Two' }
+  );
+  assert.equal(sameSectionDiffLevel.duplicate, true);
+  assert.equal(sameSectionDiffLevel.field, 'code');
+});
+
+test('supports unlimited dynamic arms sharing abbreviation within same Section and Class Level', () => {
+  const newArmCheck = isDuplicateClass(
+    baseClasses,
+    'Model One C',
+    'MDL',
+    'd-sci',
+    undefined,
+    undefined,
+    undefined,
+    { classLevel: 'Model One', streamArm: 'C', allowSameLevelCode: true }
+  );
+  assert.equal(newArmCheck.duplicate, false);
+
+  const dupArmCheck = isDuplicateClass(
+    baseClasses,
+    'Model One A',
+    'MDL',
+    'd-sci',
+    undefined,
+    undefined,
+    undefined,
+    { classLevel: 'Model One', streamArm: 'a', allowSameLevelCode: true }
+  );
+  assert.equal(dupArmCheck.duplicate, true);
+  assert.equal(dupArmCheck.field, 'arm');
+});
+
+test('parseArmLabels handles arbitrary count, trims, and deduplicates case-insensitively', () => {
+  assert.deepEqual(
+    parseArmLabels(' A, B ; c | Gold\nA\nD , E , F , G , H '),
+    ['A', 'B', 'c', 'Gold', 'D', 'E', 'F', 'G', 'H']
+  );
+  assert.deepEqual(parseArmLabels('   , ; '), []);
+});
+
+test('buildClassDisplayName formats numbered levels and word levels cleanly', () => {
+  assert.equal(buildClassDisplayName('Model One', 'A'), 'Model One A');
+  assert.equal(buildClassDisplayName('SS 1', 'b'), 'SS 1B');
+  assert.equal(buildClassDisplayName('Model One', ''), 'Model One');
+  assert.equal(buildClassDisplayName('SS 2', 'Science'), 'SS 2 Science');
+});
+
+test('resolveClassParts, hasAmbiguousAbbreviation, and formatClassHierarchyLabel disambiguate cleanly', () => {
+  assert.equal(hasAmbiguousAbbreviation(baseClasses[0], baseClasses), true);
+  assert.equal(hasAmbiguousAbbreviation(baseClasses[4], baseClasses), false);
+
+  assert.equal(
+    formatClassHierarchyLabel(baseClasses[0], departments),
+    'Science / Model One / Arm A (MDL)'
+  );
+  assert.equal(
+    formatClassHierarchyLabel(baseClasses[2], departments),
+    'Arts / Model Two (MDL)'
+  );
+  assert.equal(
+    formatClassHierarchyLabel(baseClasses[3], departments),
+    'Arabic / Model One (MDL)'
+  );
+  assert.equal(
+    formatClassCompactLabel(baseClasses[2], departments, baseClasses),
+    'Model Two — Arts'
+  );
+
+  const armlessParts = resolveClassParts(baseClasses[2], departments);
+  assert.equal(armlessParts.isArmless, true);
+  assert.equal(armlessParts.sectionCode, 'ART');
+  assert.equal(armlessParts.classLevel, 'Model Two');
+});
+
+test('getClassLevelOptionsForSection groups levels and preserves armless classes', () => {
+  const sciLevels = getClassLevelOptionsForSection(baseClasses, 'd-sci', departments);
+  assert.equal(sciLevels.length, 3);
+  const m1 = sciLevels.find((l) => l.classLevel === 'Model One');
+  assert.ok(m1);
+  assert.equal(m1.hasArms, true);
+  assert.deepEqual(
+    m1.classes.map((c) => c.id),
+    ['cls-sci-m1-a', 'cls-sci-m1-b']
+  );
+
+  const artLevels = getClassLevelOptionsForSection(baseClasses, 'd-art', departments);
+  assert.equal(artLevels.length, 1);
+  assert.equal(artLevels[0].hasArms, false);
+  assert.equal(artLevels[0].classes[0].id, 'cls-art-m2');
+});
+
+test('validateAddArmToLevel validates new arm names and prevents duplicates', () => {
+  const ok = validateAddArmToLevel({
+    existingClasses: baseClasses,
+    baseClass: baseClasses[0],
+    newArmLabel: '  C  ',
+    departments,
+  });
+  assert.equal(ok.valid, true);
+  assert.equal(ok.cleanedArm, 'C');
+  assert.equal(ok.displayName, 'Model One C');
+
+  const dup = validateAddArmToLevel({
+    existingClasses: baseClasses,
+    baseClass: baseClasses[0],
+    newArmLabel: 'b',
+    departments,
+  });
+  assert.equal(dup.valid, false);
+
+  const empty = validateAddArmToLevel({
+    existingClasses: baseClasses,
+    baseClass: baseClasses[0],
+    newArmLabel: '   ',
+    departments,
+  });
+  assert.equal(empty.valid, false);
+});
+
+test('Master Registry filters by Section, Class Level, and Arm (including armless none) and exports hierarchy CSV', () => {
+  const students: Student[] = [
+    makeStudent({ id: 's1', fullName: 'Amina Bello', classId: 'cls-sci-m1-a' }),
+    makeStudent({ id: 's2', fullName: 'Bello Musa', classId: 'cls-sci-m1-b', studentNumber: 'GGASS-SCI-2024-002' }),
+    makeStudent({ id: 's3', fullName: 'Fatima Ali', classId: 'cls-art-m2', studentNumber: 'GGASS-ART-2024-001', admissionSectionCode: 'ART', admissionSectionName: 'Arts' }),
+    makeStudent({ id: 's4', fullName: 'Hassan Umar', classId: 'cls-ara-m1', studentNumber: 'GGASS-ARA-2024-001', admissionSectionCode: 'ARA', admissionSectionName: 'Arabic' }),
+  ];
+
+  const opts = getRegistryFilterOptions(students, baseClasses, departments, sessions);
+  assert.equal(opts.sections.length, 3);
+  assert.ok(opts.classLevels.includes('Model One'));
+  assert.ok(opts.classLevels.includes('Model Two'));
+  assert.ok(opts.streamArms.includes('A'));
+  assert.ok(opts.streamArms.includes('B'));
+
+  // Same class level name "Model One" disambiguated by Section
+  const sciM1 = filterAndSortMasterRegistry(
+    students,
+    { ...DEFAULT_STUDENT_REGISTRY_FILTERS, sectionId: 'd-sci', classLevel: 'Model One' },
+    'name',
+    baseClasses,
+    sessions,
+    departments
+  );
+  assert.deepEqual(sciM1.map((s) => s.id), ['s1', 's2']);
+
+  // Exact arm filter
+  const armB = filterAndSortMasterRegistry(
+    students,
+    { ...DEFAULT_STUDENT_REGISTRY_FILTERS, streamArm: 'B' },
+    'name',
+    baseClasses,
+    sessions,
+    departments
+  );
+  assert.deepEqual(armB.map((s) => s.id), ['s2']);
+
+  // Armless filter ('none')
+  const armless = filterAndSortMasterRegistry(
+    students,
+    { ...DEFAULT_STUDENT_REGISTRY_FILTERS, streamArm: 'none' },
+    'name',
+    baseClasses,
+    sessions,
+    departments
+  );
+  assert.deepEqual(armless.map((s) => s.id), ['s3', 's4']);
+
+  // CSV exports Section, Class Level, Arm, and unambiguous hierarchy label
+  const csv = buildMasterRegistryCsv([students[0], students[2]], baseClasses, departments, sessions);
+  const lines = csv.split('\r\n');
+  assert.ok(lines[0].includes('Current Section,Current Class Level,Current Arm,Current Class'));
+  assert.ok(lines[1].includes('Science,Model One,A,Science / Model One / Arm A (MDL)'));
+  assert.ok(lines[2].includes('Arts,Model Two,,Arts / Model Two (MDL)'));
+});
+
+test('cross-arm promotion (SS 1A -> SS 2B) updates only current classId and preserves permanent Student ID', () => {
+  const original = makeStudent({
+    id: 'stu-cross',
+    studentNumber: 'GGASS-SCI-2023-019',
+    classId: 'cls-sci-ss1-a',
+    admissionSectionCode: 'SCI',
+    admissionYear: 2023,
+    admissionClassId: 'cls-sci-ss1-a',
+    admissionClassName: 'Science / SS 1 / Arm A (SS1)',
+  });
+
+  const promoted = applyPromotionPatchToStudent(
+    original,
+    'cls-sci-ss2-b',
+    '2026-12-29T16:00:00Z',
+    'uid-principal'
+  );
+
+  assert.equal(promoted.classId, 'cls-sci-ss2-b');
+  assert.equal(promoted.studentNumber, 'GGASS-SCI-2023-019');
+  assert.equal(promoted.admissionSectionCode, 'SCI');
+  assert.equal(promoted.admissionYear, 2023);
+  assert.equal(promoted.admissionClassId, 'cls-sci-ss1-a');
+  assert.equal(promoted.admissionClassName, 'Science / SS 1 / Arm A (SS1)');
+});

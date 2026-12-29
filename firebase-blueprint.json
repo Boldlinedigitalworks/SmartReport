@@ -99,6 +99,31 @@
       },
       "required": ["id", "schoolId"]
     },
+    "SchoolClass": {
+      "title": "Class Level & Arm Record",
+      "description": "Exact teachable class/arm record keyed by permanent database ID. Class abbreviations may be reused across different Sections/Departments; optional classLevel and streamArm separate level from dynamic arms.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 160 },
+        "code": { "type": "string", "maxLength": 32 },
+        "classLevel": { "type": "string", "maxLength": 120 },
+        "streamArm": { "type": "string", "maxLength": 48 },
+        "arm": { "type": "string", "maxLength": 80 },
+        "armId": { "type": "string", "maxLength": 128 },
+        "level": { "type": "string", "maxLength": 80 },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "departmentCode": { "type": "string", "maxLength": 32 },
+        "classMasterUid": { "type": "string", "maxLength": 128 },
+        "subjectIds": { "type": "array" },
+        "isActive": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "schoolId", "name", "subjectIds"]
+    },
     "Student": {
       "title": "Student Record",
       "description": "Student identity with immutable permanent Student ID (SCHOOL-SECTION-ADMISSION_YEAR-SERIAL) and historical admission metadata separate from current class placement.",
@@ -248,8 +273,8 @@
       "description": "School departments (e.g. GEN, SCI, ART, COM)."
     },
     "/environments/{env}/schools/{schoolId}/classes/{classId}": {
-      "schema": { "$ref": "#/entities/AcademicRecord" },
-      "description": "Classes, configured arm/level, department link, assigned Class Master, and subject mappings."
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "Classes with permanent IDs, optional Class Level and dynamic Arm/Stream, Section/Department link (reusable abbreviations across Sections), assigned Class Master, and subject mappings."
     },
     "/environments/{env}/schools/{schoolId}/subjects/{subjectId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },

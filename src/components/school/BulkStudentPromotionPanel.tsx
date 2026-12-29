@@ -14,7 +14,8 @@ import type {
   SchoolMember,
   Student,
 } from '../../types/smartreport';
-import { compareByName, formatClassFullLabel } from '../../utils/academicEngine';
+import { compareByName } from '../../utils/academicEngine';
+import { formatClassHierarchyLabel } from '../../utils/academicStructure';
 import {
   buildPromotionPlan,
   validatePromotionRequest,
@@ -130,10 +131,10 @@ export function BulkStudentPromotionPanel({
   const classLabelById = useMemo(() => {
     const map = new Map<string, string>();
     for (const c of dataset.classes) {
-      map.set(c.id, formatClassFullLabel(c.name, c.arm, c.departmentCode));
+      map.set(c.id, formatClassHierarchyLabel(c, dataset.departments));
     }
     return map;
-  }, [dataset.classes]);
+  }, [dataset.classes, dataset.departments]);
 
   const allSourceStudents = useMemo(
     () =>
@@ -380,7 +381,7 @@ export function BulkStudentPromotionPanel({
           >
             {sourceClasses.map((c) => (
               <option key={c.id} value={c.id}>
-                {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                {formatClassHierarchyLabel(c, dataset.departments)}
               </option>
             ))}
           </select>
@@ -404,7 +405,7 @@ export function BulkStudentPromotionPanel({
             <option value="">Select destination class...</option>
             {validDestinations.map((c) => (
               <option key={c.id} value={c.id}>
-                {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                {formatClassHierarchyLabel(c, dataset.departments)}
               </option>
             ))}
           </select>

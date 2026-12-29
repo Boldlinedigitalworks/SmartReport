@@ -21,8 +21,15 @@ import {
 } from '../../utils/academicEngine';
 import { DEFAULT_CLASS_ARMS } from '../../utils/defaults';
 import {
+  buildClassDisplayName,
+  formatClassHierarchyLabel,
   getHistoricalDependencies,
   getMemberClassMasterClassIds,
+  hasAmbiguousAbbreviation,
+  isDuplicateClass,
+  parseArmLabels,
+  resolveClassParts,
+  validateAddArmToLevel,
   validateClassMasterAssignment,
 } from '../../utils/academicStructure';
 import {
@@ -716,14 +723,18 @@ export function ClassesAndSubjectsPanel({
 
   const [clsName, setClsName] = useState('');
   const [clsCode, setClsCode] = useState('');
+  const [clsStreamArmsText, setClsStreamArmsText] = useState('');
   const [clsArmId, setClsArmId] = useState(activeArms[0]?.id ?? '');
   const [clsDeptId, setClsDeptId] = useState(activeDepartments[0]?.id ?? '');
   const [clsSearch, setClsSearch] = useState('');
   const [clsDeptFilter, setClsDeptFilter] = useState('all');
+  const [clsLevelFilter, setClsLevelFilter] = useState('all');
   const [clsStatusFilter, setClsStatusFilter] = useState<'all' | 'active' | 'inactive' | 'archived'>('all');
   const [showDeptArms, setShowDeptArms] = useState(false);
   const [showBulkClasses, setShowBulkClasses] = useState(false);
   const [bulkClassesText, setBulkClassesText] = useState('');
+  const [addArmTarget, setAddArmTarget] = useState<SchoolClass | null>(null);
+  const [newArmLabel, setNewArmLabel] = useState('');
   const [archiveTarget, setArchiveTarget] = useState<SchoolClass | null>(null);
   const [archiveStep, setArchiveStep] = useState<1 | 2>(1);
   const [archiveReason, setArchiveReason] = useState('');
@@ -732,6 +743,8 @@ export function ClassesAndSubjectsPanel({
   interface ClassEditDraft {
     name: string;
     code: string;
+    classLevel?: string;
+    streamArm?: string;
     departmentId: string;
     armId: string;
     classMasterUid: string;
@@ -774,6 +787,8 @@ export function ClassesAndSubjectsPanel({
   const makeDraftFromClass = (cls: SchoolClass): ClassEditDraft => ({
     name: cls.name,
     code: cls.code ?? '',
+    classLevel: cls.classLevel ?? cls.name,
+    streamArm: cls.streamArm ?? '',
     departmentId: cls.departmentId ?? '',
     armId: cls.armId ?? '',
     classMasterUid: cls.classMasterUid ?? '',
@@ -783,6 +798,8 @@ export function ClassesAndSubjectsPanel({
   const [editingClassId, setEditingClassId] = useState<string | null>(null);
   const [editClassName, setEditClassName] = useState('');
   const [editClassCode, setEditClassCode] = useState('');
+  const [editClassLevel, setEditClassLevel] = useState('');
+  const [editClassStreamArm, setEditClassStreamArm] = useState('');
   const [editClassDeptId, setEditClassDeptId] = useState('');
   const [editClassArmId, setEditClassArmId] = useState('');
   const [editClassMasterUid, setEditClassMasterUid] = useState('');
@@ -811,23 +828,38 @@ export function ClassesAndSubjectsPanel({
   };
 
   const buildValidatedClassFromDraft = (cls: SchoolClass, draft: ClassEditDraft): SchoolClass | null => {
-    const nextName = draft.name.trim();
+    const nextLevel = (draft.classLevel ?? '').trim() || draft.name.trim();
+    const nextStreamArm = (draft.streamArm ?? '').trim();
+    const nextName =
+      draft.classLevel !== undefined || draft.streamArm !== undefined
+        ? buildClassDisplayName(nextLevel, nextStreamArm)
+        : draft.name.trim();
     if (!nextName) {
-      setFormError('Class name cannot be empty.');
+      setFormError('Class level / name cannot be empty.');
       return null;
     }
     const nextCode = formatCodeUppercase(draft.code);
-    if (
-      nextCode &&
-      dataset.classes.some(
-        (other) => other.id !== cls.id && (other.code ?? '').toUpperCase() === nextCode
-      )
-    ) {
-      setFormError(`Class abbreviation "${nextCode}" is already used by another class.`);
+    const pickedDept = draft.departmentId ? deptById.get(draft.departmentId) : undefined;
+    const pickedArm = draft.armId ? armById.get(draft.armId) : undefined;
+    const dupCheck = isDuplicateClass(
+      dataset.classes,
+      nextName,
+      nextCode || undefined,
+      pickedDept?.id,
+      pickedArm?.id,
+      pickedArm?.name,
+      cls.id,
+      {
+        classLevel: nextLevel,
+        streamArm: nextStreamArm,
+        allowSameLevelCode: true,
+      }
+    );
+    if (dupCheck.duplicate) {
+      setFormError(dupCheck.message ?? 'Duplicate class or abbreviation within the same Section.');
       return null;
     }
     if (draft.classMasterUid && draft.classMasterUid !== cls.classMasterUid) {
-      // Also check any other staged card draft holding this teacher as Class Master
       const conflictDraftEntry = Object.entries(cardDrafts).find(
         ([otherId, otherDraft]) =>
           otherId !== cls.id && otherDraft.classMasterUid === draft.classMasterUid
@@ -850,16 +882,17 @@ export function ClassesAndSubjectsPanel({
         return null;
       }
     }
-    const pickedDept = draft.departmentId ? deptById.get(draft.departmentId) : undefined;
-    const pickedArm = draft.armId ? armById.get(draft.armId) : undefined;
     const next: SchoolClass = {
       ...cls,
       name: nextName,
+      classLevel: nextLevel,
       arm: pickedArm?.name ?? '',
       level: pickedArm?.name ?? '',
       isActive: draft.isActive,
       updatedAt: new Date().toISOString(),
     };
+    if (nextStreamArm) next.streamArm = nextStreamArm;
+    else delete next.streamArm;
     if (nextCode) next.code = nextCode;
     else delete next.code;
     if (pickedDept) {
@@ -925,37 +958,136 @@ export function ClassesAndSubjectsPanel({
     return dataset.classes.filter((c) => clsIds.has(c.id));
   }, [canManage, isPrincipalOrOwner, isClassMaster, dataset.classes, actor, teacherAssignments]);
 
+  const parsedPreviewArms = useMemo(
+    () => parseArmLabels(clsStreamArmsText),
+    [clsStreamArmsText]
+  );
+
   const handleCreateClass = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
-    const name = clsName.trim();
+    setFormFeedback('');
+    const classLevel = clsName.trim().replace(/\s+/g, ' ');
     const code = clsCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
-    if (!name) return;
-    if (code && dataset.classes.some((c) => c.code?.toUpperCase() === code)) {
-      setFormError(`Class abbreviation "${code}" is already in use.`);
-      return;
-    }
+    if (!classLevel) return;
+
     const pickedDept = deptById.get(clsDeptId);
     const pickedArm = armById.get(clsArmId);
+    const streamArms = parseArmLabels(clsStreamArmsText);
     const now = new Date().toISOString();
-    onSaveClass({
+
+    const targets = streamArms.length > 0 ? streamArms : [''];
+    const created: SchoolClass[] = [];
+    const runningList = [...dataset.classes];
+
+    for (const streamArm of targets) {
+      const displayName = buildClassDisplayName(classLevel, streamArm);
+      const dupCheck = isDuplicateClass(
+        runningList,
+        displayName,
+        code || undefined,
+        pickedDept?.id,
+        pickedArm?.id,
+        pickedArm?.name,
+        undefined,
+        {
+          classLevel,
+          streamArm,
+          allowSameLevelCode: true,
+        }
+      );
+      if (dupCheck.duplicate) {
+        setFormError(dupCheck.message ?? `Cannot create duplicate class "${displayName}".`);
+        return;
+      }
+      const nextCls: SchoolClass = {
+        id: makeUniqueId('cls'),
+        schoolId: dataset.school.id,
+        name: displayName,
+        classLevel,
+        ...(streamArm ? { streamArm } : {}),
+        ...(code ? { code } : {}),
+        ...(pickedArm?.id ? { armId: pickedArm.id } : {}),
+        arm: pickedArm?.name ?? '',
+        level: pickedArm?.name ?? '',
+        ...(pickedDept?.id ? { departmentId: pickedDept.id, departmentCode: pickedDept.code } : {}),
+        subjectIds: [],
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      };
+      created.push(nextCls);
+      runningList.push(nextCls);
+    }
+
+    if (created.length === 1) {
+      onSaveClass(created[0]);
+      setFormFeedback(
+        `Created class "${formatClassHierarchyLabel(created[0], dataset.departments)}".`
+      );
+    } else if (onSaveClassesBulk) {
+      onSaveClassesBulk(created);
+      setFormFeedback(
+        `Created ${created.length} class arms under ${pickedDept?.name ?? 'General'} / ${classLevel}${code ? ` (${code})` : ''}.`
+      );
+    } else {
+      created.forEach((c) => onSaveClass(c));
+      setFormFeedback(`Created ${created.length} class arms under ${classLevel}.`);
+    }
+    setClsName('');
+    setClsCode('');
+    setClsStreamArmsText('');
+  };
+
+  const handleConfirmAddArm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addArmTarget) return;
+    setFormError('');
+    const check = validateAddArmToLevel({
+      existingClasses: dataset.classes,
+      baseClass: addArmTarget,
+      newArmLabel: newArmLabel,
+      departments: dataset.departments,
+    });
+    if (!check.valid || !check.cleanedArm || !check.displayName) {
+      setFormError(check.error ?? 'Could not add arm.');
+      return;
+    }
+    const parts = resolveClassParts(addArmTarget, dataset.departments);
+    const now = new Date().toISOString();
+    const newCls: SchoolClass = {
       id: makeUniqueId('cls'),
       schoolId: dataset.school.id,
-      name,
-      code: code || undefined,
-      armId: pickedArm?.id,
-      arm: pickedArm?.name ?? '',
-      level: pickedArm?.name ?? '',
-      departmentId: pickedDept?.id,
-      departmentCode: pickedDept?.code,
+      name: check.displayName,
+      classLevel: parts.classLevel,
+      streamArm: check.cleanedArm,
+      ...(parts.code ? { code: parts.code } : {}),
+      ...(addArmTarget.armId ? { armId: addArmTarget.armId } : {}),
+      arm: addArmTarget.arm ?? '',
+      level: addArmTarget.level ?? '',
+      ...(addArmTarget.departmentId
+        ? { departmentId: addArmTarget.departmentId, departmentCode: addArmTarget.departmentCode }
+        : {}),
       subjectIds: [],
       isActive: true,
       createdAt: now,
       updatedAt: now,
-    });
-    setClsName('');
-    setClsCode('');
+    };
+    onSaveClass(newCls);
+    setFormFeedback(`Added arm "${formatClassHierarchyLabel(newCls, dataset.departments)}".`);
+    setAddArmTarget(null);
+    setNewArmLabel('');
   };
+
+  const availableClassLevels = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of visibleClasses) {
+      if (clsDeptFilter !== 'all' && c.departmentId !== clsDeptFilter) continue;
+      const lvl = resolveClassParts(c, dataset.departments).classLevel;
+      if (lvl) set.add(lvl);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+  }, [visibleClasses, clsDeptFilter, dataset.departments]);
 
   const filteredVisibleClasses = useMemo(() => {
     const q = clsSearch.trim().toLowerCase();
@@ -969,15 +1101,22 @@ export function ClassesAndSubjectsPanel({
         if (clsStatusFilter === 'inactive' && c.isActive !== false) return false;
       }
       if (clsDeptFilter !== 'all' && c.departmentId !== clsDeptFilter) return false;
+      const parts = resolveClassParts(c, dataset.departments);
+      if (clsLevelFilter !== 'all' && parts.classLevel.toLowerCase() !== clsLevelFilter.toLowerCase()) {
+        return false;
+      }
       if (!q) return true;
       return (
         c.name.toLowerCase().includes(q) ||
+        parts.classLevel.toLowerCase().includes(q) ||
+        parts.streamArm.toLowerCase().includes(q) ||
+        parts.sectionName.toLowerCase().includes(q) ||
         (c.code ?? '').toLowerCase().includes(q) ||
         (c.arm ?? '').toLowerCase().includes(q) ||
         (c.departmentCode ?? '').toLowerCase().includes(q)
       );
     });
-  }, [visibleClasses, clsSearch, clsStatusFilter, clsDeptFilter]);
+  }, [visibleClasses, clsSearch, clsStatusFilter, clsDeptFilter, clsLevelFilter, dataset.departments]);
 
   const handleBulkCreateClasses = (e: React.FormEvent) => {
     e.preventDefault();
@@ -988,39 +1127,63 @@ export function ClassesAndSubjectsPanel({
       .map((l) => l.trim())
       .filter(Boolean);
     if (!lines.length) {
-      setFormError('Enter at least one class line (e.g. "Model One, SCI-M1").');
+      setFormError('Enter at least one class line (e.g. "Model One, MDL" or "Model One, MDL, A|B|C").');
       return;
     }
     const pickedDept = deptById.get(clsDeptId);
     const pickedArm = armById.get(clsArmId);
     const now = new Date().toISOString();
     const created: SchoolClass[] = [];
-    const existingCodes = new Set(dataset.classes.map((c) => (c.code ?? '').toUpperCase()).filter(Boolean));
+    const runningList = [...dataset.classes];
+    let skipped = 0;
+
     for (const line of lines) {
       const parts = line.split(/[|,;\t]/).map((p) => p.trim()).filter(Boolean);
-      const name = parts[0] ?? '';
+      const classLevel = parts[0] ?? '';
       const rawCode = parts[1] ? formatCodeUppercase(parts[1]) : '';
-      if (!name) continue;
-      if (rawCode && existingCodes.has(rawCode)) continue;
-      if (rawCode) existingCodes.add(rawCode);
-      created.push({
-        id: makeUniqueId('cls'),
-        schoolId: dataset.school.id,
-        name,
-        code: rawCode || undefined,
-        armId: pickedArm?.id,
-        arm: pickedArm?.name ?? '',
-        level: pickedArm?.name ?? '',
-        departmentId: pickedDept?.id,
-        departmentCode: pickedDept?.code,
-        subjectIds: [],
-        isActive: true,
-        createdAt: now,
-        updatedAt: now,
-      });
+      const armList = parts.slice(2).flatMap((seg) => parseArmLabels(seg));
+      if (!classLevel) continue;
+      const targets = armList.length > 0 ? armList : [''];
+      for (const streamArm of targets) {
+        const displayName = buildClassDisplayName(classLevel, streamArm);
+        const dup = isDuplicateClass(
+          runningList,
+          displayName,
+          rawCode || undefined,
+          pickedDept?.id,
+          pickedArm?.id,
+          pickedArm?.name,
+          undefined,
+          { classLevel, streamArm, allowSameLevelCode: true }
+        );
+        if (dup.duplicate) {
+          skipped += 1;
+          continue;
+        }
+        const nextCls: SchoolClass = {
+          id: makeUniqueId('cls'),
+          schoolId: dataset.school.id,
+          name: displayName,
+          classLevel,
+          ...(streamArm ? { streamArm } : {}),
+          ...(rawCode ? { code: rawCode } : {}),
+          ...(pickedArm?.id ? { armId: pickedArm.id } : {}),
+          arm: pickedArm?.name ?? '',
+          level: pickedArm?.name ?? '',
+          ...(pickedDept?.id ? { departmentId: pickedDept.id, departmentCode: pickedDept.code } : {}),
+          subjectIds: [],
+          isActive: true,
+          createdAt: now,
+          updatedAt: now,
+        };
+        created.push(nextCls);
+        runningList.push(nextCls);
+      }
     }
     if (!created.length) {
-      setFormError('No new classes were added (check for duplicate codes or empty lines).');
+      setFormError(
+        'No new classes were added (check for duplicate abbreviations or class/arm names within this Section).'
+      );
       return;
     }
     if (onSaveClassesBulk) {
@@ -1030,7 +1193,9 @@ export function ClassesAndSubjectsPanel({
     }
     setBulkClassesText('');
     setShowBulkClasses(false);
-    setFormFeedback(`Registered ${created.length} new class(es) in All Classes.`);
+    setFormFeedback(
+      `Registered ${created.length} new class record(s)${skipped > 0 ? ` (${skipped} duplicate(s) skipped in this Section)` : ''}.`
+    );
   };
 
   const title = isPureSubjectTeacher
@@ -1099,56 +1264,125 @@ export function ClassesAndSubjectsPanel({
             </button>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            <input
-              required
-              value={clsName}
-              onChange={(e) => setClsName(e.target.value)}
-              placeholder="Class Name (e.g. Model One)"
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            />
-            <input
-              value={clsCode}
-              onChange={(e) => setClsCode(formatCodeUppercase(e.target.value))}
-              placeholder="Abbreviation (e.g. SCI-M1)"
-              maxLength={20}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
-            />
-            <select
-              aria-label="Class Department"
-              value={clsDeptId}
-              onChange={(e) => setClsDeptId(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-            >
-              <option value="">General / No Dept</option>
-              {activeDepartments.map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.code} — {d.name}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Class Arm / Level"
-              value={clsArmId}
-              onChange={(e) => setClsArmId(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-            >
-              <option value="">Select Arm / Level</option>
-              {activeArms.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name} ({a.code})
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              className="rounded-lg bg-[#0F2A44] text-white px-4 py-2 text-sm font-semibold hover:bg-[#163A5F]"
-            >
-              Create Class
-            </button>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Section / Department
+              </label>
+              <select
+                aria-label="Class Department"
+                value={clsDeptId}
+                onChange={(e) => setClsDeptId(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                <option value="">General / No Dept</option>
+                {activeDepartments.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code} — {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Class Level *
+              </label>
+              <input
+                required
+                value={clsName}
+                onChange={(e) => setClsName(e.target.value)}
+                placeholder="e.g. Model One or SS 1"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Abbreviation (reusable across Sections)
+              </label>
+              <input
+                value={clsCode}
+                onChange={(e) => setClsCode(formatCodeUppercase(e.target.value))}
+                placeholder="e.g. MDL or SS1"
+                maxLength={20}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Arms / Streams (optional)
+              </label>
+              <input
+                value={clsStreamArmsText}
+                onChange={(e) => setClsStreamArmsText(e.target.value)}
+                placeholder="e.g. A, B, C (leave blank if none)"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex items-end">
+              <button
+                type="submit"
+                className="w-full rounded-lg bg-[#0F2A44] text-white px-4 py-2 text-sm font-semibold hover:bg-[#163A5F]"
+              >
+                {parsedPreviewArms.length > 1
+                  ? `Create ${parsedPreviewArms.length} Arms`
+                  : 'Create Class'}
+              </button>
+            </div>
           </div>
-          <p className="text-[11px] text-slate-500">
-            Configure approved subjects for each class in <strong>Class Subject Setup</strong>. Assign its Class Master below or from <strong>Staffs</strong>.
-          </p>
+          {clsName.trim() && (
+            <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-[11px] text-slate-700 space-y-1">
+              <p className="font-semibold text-[#0F2A44]">
+                Preview ({parsedPreviewArms.length > 0 ? parsedPreviewArms.length : 1} class record{parsedPreviewArms.length > 1 ? 's' : ''}):
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {(parsedPreviewArms.length > 0 ? parsedPreviewArms : ['']).map((a) => {
+                  const dept = deptById.get(clsDeptId);
+                  const label = formatClassHierarchyLabel(
+                    {
+                      name: buildClassDisplayName(clsName, a),
+                      classLevel: clsName.trim(),
+                      streamArm: a || undefined,
+                      code: formatCodeUppercase(clsCode) || undefined,
+                      departmentId: dept?.id,
+                      departmentCode: dept?.code,
+                      level: '',
+                    },
+                    dataset.departments
+                  );
+                  return (
+                    <span
+                      key={a || '__none__'}
+                      className="px-2 py-0.5 rounded bg-white border border-slate-200 font-medium"
+                    >
+                      {label}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+            <p>
+              The same abbreviation (e.g. <strong>MDL</strong>) can be reused in different Sections (Science, Arts, Arabic). Leave Arms blank if this class has no arms.
+            </p>
+            {activeArms.length > 0 && (
+              <label className="inline-flex items-center gap-1.5">
+                <span>Template:</span>
+                <select
+                  aria-label="Class Arm / Level Template"
+                  value={clsArmId}
+                  onChange={(e) => setClsArmId(e.target.value)}
+                  className="rounded border border-slate-300 px-2 py-0.5 text-[11px] bg-white"
+                >
+                  <option value="">None</option>
+                  {activeArms.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name} ({a.code})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
         </form>
       )}
 
@@ -1211,12 +1445,26 @@ export function ClassesAndSubjectsPanel({
               <select
                 aria-label="Filter classes by section"
                 value={clsDeptFilter}
-                onChange={(e) => setClsDeptFilter(e.target.value)}
+                onChange={(e) => {
+                  setClsDeptFilter(e.target.value);
+                  setClsLevelFilter('all');
+                }}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
               >
                 <option value="all">All Sections</option>
                 {dataset.departments.map((d) => (
                   <option key={d.id} value={d.id}>{d.code} — {d.name}</option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter classes by level"
+                value={clsLevelFilter}
+                onChange={(e) => setClsLevelFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs bg-white"
+              >
+                <option value="all">All Class Levels</option>
+                {availableClassLevels.map((lvl) => (
+                  <option key={lvl} value={lvl}>{lvl}</option>
                 ))}
               </select>
               <select
@@ -1238,13 +1486,13 @@ export function ClassesAndSubjectsPanel({
                 <tr className="bg-slate-50 border-b border-slate-200 text-left uppercase tracking-wide text-slate-600">
                   <th className="py-2.5 px-3 w-12 text-center">S/N</th>
                   <th className="py-2.5 px-3">Section</th>
+                  <th className="py-2.5 px-3">Class Level</th>
                   <th className="py-2.5 px-3">Arm</th>
-                  <th className="py-2.5 px-3">Class</th>
                   <th className="py-2.5 px-3">Abbreviation</th>
                   <th className="py-2.5 px-3 text-center">Subjects</th>
                   <th className="py-2.5 px-3">Class Master</th>
                   <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3 text-right">Edit</th>
+                  <th className="py-2.5 px-3 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1279,49 +1527,49 @@ export function ClassesAndSubjectsPanel({
                           dept?.name ?? 'General'
                         )}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-700">
-                        {isEditing ? (
-                          <select
-                            aria-label={`Edit arm for ${cls.name}`}
-                            value={editClassArmId}
-                            onChange={(e) => {
-                              setEditClassArmId(e.target.value);
-                              setEditRowStatus('dirty');
-                            }}
-                            className="w-32 rounded border border-slate-300 px-2 py-1 text-xs bg-white"
-                          >
-                            <option value="">No Arm</option>
-                            {dataset.arms
-                              .filter((a) => a.isActive !== false || a.id === cls.armId)
-                              .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-                              .map((a) => (
-                                <option key={a.id} value={a.id}>
-                                  {a.name} ({a.code})
-                                </option>
-                              ))}
-                          </select>
-                        ) : (
-                          arm?.name ?? cls.arm ?? '—'
-                        )}
-                      </td>
                       <td className="py-2.5 px-3 font-semibold text-slate-900">
                         {isEditing ? (
                           <input
-                            aria-label={`Edit class name for ${cls.name}`}
-                            value={editClassName}
+                            aria-label={`Edit class level for ${cls.name}`}
+                            value={editClassLevel}
                             onChange={(e) => {
-                              setEditClassName(e.target.value);
+                              setEditClassLevel(e.target.value);
                               setEditRowStatus('dirty');
                             }}
-                            className="w-36 rounded border border-slate-300 px-2 py-1 text-xs"
+                            placeholder="Class Level"
+                            className="w-32 rounded border border-slate-300 px-2 py-1 text-xs"
                           />
                         ) : (
                           <span>
-                            {cls.name}
+                            {resolveClassParts(cls, dataset.departments).classLevel}
+                            {hasAmbiguousAbbreviation(cls, dataset.classes) && (
+                              <span
+                                className="ml-1.5 text-[10px] font-normal text-slate-500"
+                                title="Same abbreviation used in another Section"
+                              >
+                                ({dept?.code ?? cls.departmentCode ?? 'GEN'})
+                              </span>
+                            )}
                             {hasStoredClassDraft(cls.id) && (
                               <span className="ml-2 text-[10px] font-semibold text-amber-700">Draft</span>
                             )}
                           </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-700">
+                        {isEditing ? (
+                          <input
+                            aria-label={`Edit arm for ${cls.name}`}
+                            value={editClassStreamArm}
+                            onChange={(e) => {
+                              setEditClassStreamArm(e.target.value);
+                              setEditRowStatus('dirty');
+                            }}
+                            placeholder="Arm (optional)"
+                            className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
+                          />
+                        ) : (
+                          resolveClassParts(cls, dataset.departments).streamArm || '—'
                         )}
                       </td>
                       <td className="py-2.5 px-3 font-mono font-semibold text-[#0F2A44]">
@@ -1401,6 +1649,8 @@ export function ClassesAndSubjectsPanel({
                                 writeClassDraft(cls.id, {
                                   name: editClassName,
                                   code: editClassCode,
+                                  classLevel: editClassLevel,
+                                  streamArm: editClassStreamArm,
                                   departmentId: editClassDeptId,
                                   armId: editClassArmId,
                                   classMasterUid: editClassMasterUid,
@@ -1409,7 +1659,7 @@ export function ClassesAndSubjectsPanel({
                                 setClassDraftVersion((v) => v + 1);
                                 setEditRowStatus('draft');
                                 setFormError('');
-                                setFormFeedback(`Draft saved for "${editClassName.trim() || cls.name}". Click Save to apply, then Close.`);
+                                setFormFeedback(`Draft saved for "${editClassLevel.trim() || editClassName.trim() || cls.name}". Click Save to apply, then Close.`);
                               }}
                               className="font-semibold text-amber-800 hover:underline"
                             >
@@ -1422,6 +1672,8 @@ export function ClassesAndSubjectsPanel({
                                 const next = buildValidatedClassFromDraft(cls, {
                                   name: editClassName,
                                   code: editClassCode,
+                                  classLevel: editClassLevel,
+                                  streamArm: editClassStreamArm,
                                   departmentId: editClassDeptId,
                                   armId: editClassArmId,
                                   classMasterUid: editClassMasterUid,
@@ -1432,7 +1684,7 @@ export function ClassesAndSubjectsPanel({
                                 removeClassDraft(cls.id);
                                 setClassDraftVersion((v) => v + 1);
                                 setEditRowStatus('saved');
-                                setFormFeedback(`Saved class "${next.name}"${next.arm ? ` (${next.arm})` : ''}. Press Close when done.`);
+                                setFormFeedback(`Saved class "${formatClassHierarchyLabel(next, dataset.departments)}". Press Close when done.`);
                               }}
                               className="font-semibold text-[#0F2A44] hover:underline"
                             >
@@ -1470,13 +1722,29 @@ export function ClassesAndSubjectsPanel({
                               </button>
                             ) : (
                               <>
+                                {canManage && isPrincipalOrOwner && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAddArmTarget(cls);
+                                      setNewArmLabel('');
+                                      setFormError('');
+                                    }}
+                                    className="font-semibold text-emerald-700 hover:underline whitespace-nowrap"
+                                  >
+                                    + Arm
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => {
                                     const saved = readClassDraft(cls.id);
+                                    const parts = resolveClassParts(cls, dataset.departments);
                                     setEditingClassId(cls.id);
                                     setEditClassName(saved?.name ?? cls.name);
                                     setEditClassCode(saved?.code ?? cls.code ?? '');
+                                    setEditClassLevel(saved?.classLevel ?? parts.classLevel);
+                                    setEditClassStreamArm(saved?.streamArm ?? parts.streamArm);
                                     setEditClassDeptId(saved?.departmentId ?? cls.departmentId ?? '');
                                     setEditClassArmId(saved?.armId ?? cls.armId ?? '');
                                     setEditClassMasterUid(saved?.classMasterUid ?? cls.classMasterUid ?? '');
@@ -1583,7 +1851,7 @@ export function ClassesAndSubjectsPanel({
                         </span>
                       )}
                       <h3 className="text-base font-bold text-[#0F2A44]">
-                        {formatClassFullLabel(cls.name, arm?.name ?? cls.arm, dept?.code ?? cls.departmentCode)}
+                        {formatClassHierarchyLabel(cls, dataset.departments)}
                       </h3>
                       <span className={`text-xs font-semibold ${active ? 'text-emerald-700' : 'text-amber-700'}`}>
                         {active ? 'Active' : 'Inactive'}
@@ -1850,6 +2118,89 @@ export function ClassesAndSubjectsPanel({
         onConfirmDiscard={bulkClassGuard.handleConfirmDiscard}
         onContinueEditing={bulkClassGuard.handleContinueEditing}
       />
+
+      {addArmTarget && (() => {
+        const parts = resolveClassParts(addArmTarget, dataset.departments);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-arm-modal-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
+          >
+            <form
+              onSubmit={handleConfirmAddArm}
+              className="w-full max-w-md bg-white border border-slate-200 rounded-xl shadow-xl p-6 space-y-4"
+            >
+              <div>
+                <h3 id="add-arm-modal-title" className="text-base font-bold text-[#0F2A44]">
+                  Add New Arm to {parts.classLevel}
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  Section: <strong>{parts.sectionName}</strong>
+                  {parts.code ? (
+                    <>
+                      {' '}· Abbreviation: <strong className="font-mono">{parts.code}</strong>
+                    </>
+                  ) : null}
+                </p>
+              </div>
+              <div>
+                <label htmlFor="new-arm-label-input" className="block text-xs font-medium text-slate-700 mb-1">
+                  Arm / Stream Name *
+                </label>
+                <input
+                  id="new-arm-label-input"
+                  required
+                  autoFocus
+                  value={newArmLabel}
+                  onChange={(e) => setNewArmLabel(e.target.value)}
+                  placeholder="e.g. C, D, Gold, Blue"
+                  maxLength={48}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+                {newArmLabel.trim() && (
+                  <p className="text-[11px] text-slate-600 mt-1.5">
+                    Will create:{' '}
+                    <strong>
+                      {formatClassHierarchyLabel(
+                        {
+                          name: buildClassDisplayName(parts.classLevel, newArmLabel),
+                          classLevel: parts.classLevel,
+                          streamArm: newArmLabel.trim(),
+                          code: parts.code || undefined,
+                          departmentId: addArmTarget.departmentId,
+                          departmentCode: addArmTarget.departmentCode,
+                          level: '',
+                        },
+                        dataset.departments
+                      )}
+                    </strong>
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddArmTarget(null);
+                    setNewArmLabel('');
+                  }}
+                  className="px-4 py-2 text-xs font-semibold border border-slate-300 bg-white text-slate-700 rounded-lg hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 text-xs font-semibold bg-[#0F2A44] text-white rounded-lg hover:bg-[#163A5F]"
+                >
+                  Add Arm
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {archiveTarget && (() => {
         const impact = getHistoricalDependencies(dataset, 'class', archiveTarget.id);
