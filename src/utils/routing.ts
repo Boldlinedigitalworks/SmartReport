@@ -44,6 +44,7 @@ export const VALID_SCHOOL_SECTIONS: ReadonlySet<SchoolNavSectionId> = new Set([
   'class_subjects',
   'teachers',
   'students',
+  'promotions',
   'attendance',
   'academics',
   'timetable',

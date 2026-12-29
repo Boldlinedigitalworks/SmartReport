@@ -547,6 +547,198 @@ export function generateNextStudentIds(
   return results;
 }
 
+/**
+ * Normalizes a school code for use inside permanent Student IDs (alphanumeric uppercase, max 10 chars).
+ */
+export function normalizeSchoolCodeForStudentId(schoolCode: string): string {
+  return (
+    (schoolCode || 'SCH')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 10) || 'SCH'
+  );
+}
+
+/**
+ * Normalizes an admission section abbreviation (from configured departments) to uppercase alphanumeric (max 12 chars).
+ */
+export function normalizeSectionCodeForStudentId(sectionCode: string): string {
+  return (sectionCode || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 12);
+}
+
+/**
+ * Formats a permanent Student ID using SCHOOL-SECTION-ADMISSION_YEAR-SERIAL.
+ * Serial numbers use at least 3 digits and expand naturally (001..999, 1000, 1001).
+ */
+export function formatPermanentStudentId(params: {
+  schoolCode: string;
+  sectionCode: string;
+  admissionYear: number;
+  serial: number;
+}): string {
+  const school = normalizeSchoolCodeForStudentId(params.schoolCode);
+  const section = normalizeSectionCodeForStudentId(params.sectionCode);
+  if (!section) {
+    throw new Error('Admission section code is required to generate a Student ID.');
+  }
+  const year = Math.floor(params.admissionYear);
+  if (!Number.isFinite(year) || year < 1950 || year > 2100) {
+    throw new Error('Admission year must be a valid 4-digit year between 1950 and 2100.');
+  }
+  const seq = Math.floor(params.serial);
+  if (!Number.isFinite(seq) || seq < 1) {
+    throw new Error('Student ID serial number must be a positive integer.');
+  }
+  const serialText = String(seq).padStart(3, '0');
+  return `${school}-${section}-${year}-${serialText}`;
+}
+
+/**
+ * Builds the deterministic Firestore counter document ID scoped to admission section and admission year.
+ * Example: buildStudentIdCounterId('sci', 2024) => 'SCI_2024'
+ */
+export function buildStudentIdCounterId(sectionCode: string, admissionYear: number): string {
+  const section = normalizeSectionCodeForStudentId(sectionCode);
+  const year = Math.floor(admissionYear);
+  if (!section) {
+    throw new Error('Valid admission section code is required for counter ID.');
+  }
+  if (!Number.isFinite(year) || year < 1950 || year > 2100) {
+    throw new Error('Valid admission year (1950–2100) is required for counter ID.');
+  }
+  return `${section}_${year}`;
+}
+
+/**
+ * Scans known student numbers matching `${SCHOOL}-${SECTION}-${YEAR}-<digits>` and returns the highest serial found.
+ * Used to safely seed an uninitialized counter doc on first atomic allocation without touching legacy IDs.
+ */
+export function extractMaxSerialForSectionYear(
+  existingStudentNumbers: string[],
+  schoolCode: string,
+  sectionCode: string,
+  admissionYear: number
+): number {
+  const school = normalizeSchoolCodeForStudentId(schoolCode);
+  const section = normalizeSectionCodeForStudentId(sectionCode);
+  const year = Math.floor(admissionYear);
+  if (!section || !Number.isFinite(year)) return 0;
+  const prefix = `${school}-${section}-${year}-`;
+  let maxSeq = 0;
+  for (const raw of existingStudentNumbers) {
+    const normalized = (raw ?? '').trim().toUpperCase();
+    if (!normalized.startsWith(prefix)) continue;
+    const suffix = normalized.slice(prefix.length);
+    if (!/^\d+$/.test(suffix)) continue;
+    const seq = Number.parseInt(suffix, 10);
+    if (Number.isFinite(seq) && seq > maxSeq) {
+      maxSeq = seq;
+    }
+  }
+  return maxSeq;
+}
+
+export interface AdmissionMetadataValidationInput {
+  admissionDate?: string;
+  admissionYear: number;
+  admissionSectionCode: string;
+  admissionClassId?: string;
+  admissionClassName?: string;
+  configuredDepartments: Array<{ code: string; name: string; isActive?: boolean }>;
+  currentYear?: number;
+}
+
+export interface AdmissionMetadataValidationResult {
+  valid: boolean;
+  error?: string;
+  normalizedSectionCode?: string;
+  normalizedSectionName?: string;
+  normalizedYear?: number;
+  normalizedDate?: string;
+}
+
+/**
+ * Validates historical admission metadata strictly against the school's configured departments list.
+ * Allows only active configured department codes (e.g. SCI, ART, COM, GEN, ARA).
+ */
+export function validateAdmissionMetadata(
+  input: AdmissionMetadataValidationInput
+): AdmissionMetadataValidationResult {
+  const currentYear = input.currentYear ?? new Date().getFullYear();
+  const maxYear = currentYear + 1;
+
+  const year = Math.floor(Number(input.admissionYear));
+  if (!Number.isFinite(year) || year < 1950 || year > maxYear) {
+    return {
+      valid: false,
+      error: `Admission year must be a valid 4-digit year between 1950 and ${maxYear}.`,
+    };
+  }
+
+  let normalizedDate: string | undefined;
+  if (input.admissionDate !== undefined && input.admissionDate.trim() !== '') {
+    const dateStr = input.admissionDate.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+      return {
+        valid: false,
+        error: 'Admission date must follow YYYY-MM-DD format.',
+      };
+    }
+    const [y, m, d] = dateStr.split('-').map((n) => Number.parseInt(n, 10));
+    const parsedDate = new Date(Date.UTC(y, m - 1, d));
+    if (
+      parsedDate.getUTCFullYear() !== y ||
+      parsedDate.getUTCMonth() !== m - 1 ||
+      parsedDate.getUTCDate() !== d
+    ) {
+      return {
+        valid: false,
+        error: 'Admission date is not a valid calendar date.',
+      };
+    }
+    if (y !== year) {
+      return {
+        valid: false,
+        error: `Admission year (${year}) must match the year in the admission date (${y}).`,
+      };
+    }
+    normalizedDate = dateStr;
+  }
+
+  const normalizedCode = normalizeSectionCodeForStudentId(input.admissionSectionCode);
+  if (!normalizedCode) {
+    return {
+      valid: false,
+      error: 'Select a valid Admission Section from the school departments list.',
+    };
+  }
+
+  const matchedDept = input.configuredDepartments.find(
+    (dept) =>
+      dept.isActive !== false &&
+      normalizeSectionCodeForStudentId(dept.code) === normalizedCode
+  );
+  if (!matchedDept) {
+    return {
+      valid: false,
+      error: `Admission section "${input.admissionSectionCode}" is not a valid active department in this school.`,
+    };
+  }
+
+  return {
+    valid: true,
+    normalizedSectionCode: normalizedCode,
+    normalizedSectionName: matchedDept.name,
+    normalizedYear: year,
+    normalizedDate,
+  };
+}
+
 export interface ParsedBulkStudentRow {
   fullName: string;
   gender: Student['gender'];

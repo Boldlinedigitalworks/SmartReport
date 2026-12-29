@@ -6,6 +6,7 @@ import type {
   SchoolMember,
   SchoolPermission,
   Student,
+  StudentIdCounter,
   TeacherInvitation,
 } from '../../types/smartreport';
 import {
@@ -30,15 +31,19 @@ import {
   validateExamOfficerAssignment,
 } from '../../utils/permissions';
 import {
+  buildStudentIdCounterId,
   compareByName,
+  extractMaxSerialForSectionYear,
   findDuplicateStudentsInClass,
   formatClassFullLabel,
   formatClassWithArm,
+  formatPermanentStudentId,
   generateActivationCode,
   generateNextStaffIds,
-  generateNextStudentIds,
+  normalizeSectionCodeForStudentId,
   normalizeStudentNameForDuplicateCheck,
   parseBulkStudentLines,
+  validateAdmissionMetadata,
 } from '../../utils/academicEngine';
 import { generateSecureToken, makeUniqueId, sha256Hex } from '../../utils/security';
 import { formatPersonName } from '../../utils/formatting';
@@ -63,11 +68,14 @@ export function StudentsPanel({
   totalSchoolStudents,
   loadedClassIds,
   loadingClassId,
+  studentIdCounters,
   onLoadClassData,
+  onAllocateStudentIds,
   maintenance,
   onSaveStudent,
   onBulkSaveStudents,
   onViewStudentHistory,
+  onOpenPromotion,
 }: {
   dataset: SchoolDataset;
   canManage: boolean;
@@ -76,14 +84,28 @@ export function StudentsPanel({
   totalSchoolStudents?: number | null;
   loadedClassIds?: string[];
   loadingClassId?: string | null;
+  studentIdCounters?: StudentIdCounter[];
   onLoadClassData?: (classId: string, options?: { force?: boolean }) => Promise<void>;
+  onAllocateStudentIds?: (params: {
+    sectionCode: string;
+    admissionYear: number;
+    count: number;
+    seedFloor?: number;
+  }) => Promise<{
+    counterId: string;
+    startSeq: number;
+    endSeq: number;
+    serials: number[];
+    studentNumbers: string[];
+  }>;
   maintenance?: { underMaintenance: boolean; reason: string };
-  onSaveStudent: (student: Student) => void;
+  onSaveStudent: (student: Student) => Promise<boolean | void> | void;
   onBulkSaveStudents: (
     students: Student[],
     onProgress?: (done: number, total: number) => void
   ) => Promise<boolean | void> | void;
   onViewStudentHistory: (studentId: string) => void;
+  onOpenPromotion?: () => void;
 }) {
   const availableClasses = useMemo(() => {
     if (!scopedClassIds) return dataset.classes;
@@ -157,6 +179,73 @@ export function StudentsPanel({
     | null
   >(null);
 
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
+  const currentYear = new Date().getFullYear();
+
+  // Only active configured departments are valid Admission Sections.
+  const activeDepartments = useMemo(
+    () =>
+      dataset.departments
+        .filter((d) => d.isActive !== false && normalizeSectionCodeForStudentId(d.code).length > 0)
+        .sort((a, b) => a.code.localeCompare(b.code)),
+    [dataset.departments]
+  );
+
+  const resolveDefaultDeptCodeForClass = (targetClassId: string): string => {
+    const cls = dataset.classes.find((c) => c.id === targetClassId);
+    if (cls) {
+      if (cls.departmentId) {
+        const byId = activeDepartments.find((d) => d.id === cls.departmentId);
+        if (byId) return normalizeSectionCodeForStudentId(byId.code);
+      }
+      if (cls.departmentCode) {
+        const norm = normalizeSectionCodeForStudentId(cls.departmentCode);
+        const byCode = activeDepartments.find(
+          (d) => normalizeSectionCodeForStudentId(d.code) === norm
+        );
+        if (byCode) return norm;
+      }
+    }
+    return activeDepartments[0] ? normalizeSectionCodeForStudentId(activeDepartments[0].code) : '';
+  };
+
+  const activeSession = useMemo(
+    () =>
+      dataset.sessions.find((s) => s.id === dataset.school.activeSessionId) ??
+      dataset.sessions.find((s) => s.isActive) ??
+      dataset.sessions[0] ??
+      null,
+    [dataset.sessions, dataset.school.activeSessionId]
+  );
+
+  const [admissionDate, setAdmissionDate] = useState(todayIso);
+  const [admissionYear, setAdmissionYear] = useState(currentYear);
+  const [admissionSectionCode, setAdmissionSectionCode] = useState(
+    () => resolveDefaultDeptCodeForClass(registrableClasses[0]?.id ?? '')
+  );
+  const [admissionClassId, setAdmissionClassId] = useState(registrableClasses[0]?.id ?? '');
+  const [admissionSessionChoice, setAdmissionSessionChoice] = useState(
+    activeSession?.id ?? '__custom__'
+  );
+  const [customAdmissionSessionName, setCustomAdmissionSessionName] = useState(
+    activeSession?.name ?? `${currentYear}/${currentYear + 1} Academic Session`
+  );
+  const [singleSaving, setSingleSaving] = useState(false);
+
+  // Bulk import historical admission fields
+  const [bulkAdmissionDate, setBulkAdmissionDate] = useState(todayIso);
+  const [bulkAdmissionYear, setBulkAdmissionYear] = useState(currentYear);
+  const [bulkAdmissionSectionCode, setBulkAdmissionSectionCode] = useState(
+    () => resolveDefaultDeptCodeForClass(registrableClasses[0]?.id ?? '')
+  );
+  const [bulkAdmissionClassId, setBulkAdmissionClassId] = useState(registrableClasses[0]?.id ?? '');
+  const [bulkAdmissionSessionChoice, setBulkAdmissionSessionChoice] = useState(
+    activeSession?.id ?? '__custom__'
+  );
+  const [bulkCustomSessionName, setBulkCustomSessionName] = useState(
+    activeSession?.name ?? `${currentYear}/${currentYear + 1} Academic Session`
+  );
+
   const isSchoolWideManager = canManage && !manageableClassIds;
 
   const effectiveClassId = registrableClasses.some((c) => c.id === classId)
@@ -166,13 +255,28 @@ export function StudentsPanel({
     ? bulkClassId
     : registrableClasses[0]?.id ?? '';
 
+  const effectiveAdmissionClassId = dataset.classes.some((c) => c.id === admissionClassId)
+    ? admissionClassId
+    : effectiveClassId;
+  const effectiveBulkAdmissionClassId = dataset.classes.some((c) => c.id === bulkAdmissionClassId)
+    ? bulkAdmissionClassId
+    : effectiveBulkClassId;
+
+  const effectiveAdmissionSectionCode = activeDepartments.some(
+    (d) => normalizeSectionCodeForStudentId(d.code) === normalizeSectionCodeForStudentId(admissionSectionCode)
+  )
+    ? normalizeSectionCodeForStudentId(admissionSectionCode)
+    : resolveDefaultDeptCodeForClass(effectiveClassId);
+
+  const effectiveBulkSectionCode = activeDepartments.some(
+    (d) => normalizeSectionCodeForStudentId(d.code) === normalizeSectionCodeForStudentId(bulkAdmissionSectionCode)
+  )
+    ? normalizeSectionCodeForStudentId(bulkAdmissionSectionCode)
+    : resolveDefaultDeptCodeForClass(effectiveBulkClassId);
+
   const isLargeSchoolPartial =
     typeof totalSchoolStudents === 'number' && totalSchoolStudents > dataset.students.length;
   const loadedClassSet = useMemo(() => new Set(loadedClassIds ?? []), [loadedClassIds]);
-  const studentSeqFloor = Math.max(
-    dataset.students.length,
-    typeof totalSchoolStudents === 'number' ? totalSchoolStudents : 0
-  );
 
   useEffect(() => {
     if (!onLoadClassData) return;
@@ -186,27 +290,57 @@ export function StudentsPanel({
     [dataset.students]
   );
 
-  const nextAutoId = useMemo(
-    () =>
-      generateNextStudentIds(
-        existingIds,
-        dataset.school.code,
-        1,
-        new Date().getFullYear(),
-        studentSeqFloor
-      )[0] ?? '',
-    [existingIds, dataset.school.code, studentSeqFloor]
-  );
+  const getLocalSeqBase = (sectionCode: string, year: number): number => {
+    const cleanSection = normalizeSectionCodeForStudentId(sectionCode);
+    if (!cleanSection || !Number.isFinite(year) || year < 1950 || year > 2100) return 0;
+    const fromExisting = extractMaxSerialForSectionYear(
+      existingIds,
+      dataset.school.code,
+      cleanSection,
+      year
+    );
+    const counterId = buildStudentIdCounterId(cleanSection, year);
+    const counter = studentIdCounters?.find((c) => c.id === counterId);
+    return Math.max(fromExisting, counter?.lastSeq ?? 0);
+  };
+
+  const nextAutoId = useMemo(() => {
+    if (!effectiveAdmissionSectionCode) return 'Configure department first';
+    try {
+      const base = getLocalSeqBase(effectiveAdmissionSectionCode, admissionYear);
+      return formatPermanentStudentId({
+        schoolCode: dataset.school.code,
+        sectionCode: effectiveAdmissionSectionCode,
+        admissionYear,
+        serial: base + 1,
+      });
+    } catch {
+      return 'Invalid year/section';
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveAdmissionSectionCode, admissionYear, dataset.school.code, existingIds, studentIdCounters]);
+
+  const nextBulkAutoId = useMemo(() => {
+    if (!effectiveBulkSectionCode) return 'Configure department first';
+    try {
+      const base = getLocalSeqBase(effectiveBulkSectionCode, bulkAdmissionYear);
+      return formatPermanentStudentId({
+        schoolCode: dataset.school.code,
+        sectionCode: effectiveBulkSectionCode,
+        admissionYear: bulkAdmissionYear,
+        serial: base + 1,
+      });
+    } catch {
+      return 'Invalid year/section';
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [effectiveBulkSectionCode, bulkAdmissionYear, dataset.school.code, existingIds, studentIdCounters]);
 
   const bulkPreview = useMemo(() => {
     const parsed = parseBulkStudentLines(bulkText);
-    const ids = generateNextStudentIds(
-      existingIds,
-      dataset.school.code,
-      parsed.length,
-      new Date().getFullYear(),
-      studentSeqFloor
-    );
+    const base = effectiveBulkSectionCode
+      ? getLocalSeqBase(effectiveBulkSectionCode, bulkAdmissionYear)
+      : 0;
     return parsed.map((row, i) => {
       const matchedClass = row.className
         ? registrableClasses.find((c) => {
@@ -215,10 +349,23 @@ export function StudentsPanel({
             return c.name.toLowerCase() === input || full === input;
           })
         : undefined;
+      let assignedId = '—';
+      if (effectiveBulkSectionCode) {
+        try {
+          assignedId = formatPermanentStudentId({
+            schoolCode: dataset.school.code,
+            sectionCode: effectiveBulkSectionCode,
+            admissionYear: bulkAdmissionYear,
+            serial: base + i + 1,
+          });
+        } catch {
+          assignedId = '—';
+        }
+      }
       return {
         ...row,
         gender: lockedGender ?? row.gender,
-        assignedId: ids[i],
+        assignedId,
         targetClassId: matchedClass?.id ?? effectiveBulkClassId,
         targetClassName:
           matchedClass
@@ -231,7 +378,8 @@ export function StudentsPanel({
               })(),
       };
     });
-  }, [bulkText, existingIds, dataset.school.code, registrableClasses, effectiveBulkClassId, lockedGender, studentSeqFloor]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bulkText, existingIds, studentIdCounters, dataset.school.code, registrableClasses, effectiveBulkClassId, effectiveBulkSectionCode, bulkAdmissionYear, lockedGender]);
 
   const classLabelById = useMemo(() => {
     const map = new Map<string, string>();
@@ -265,11 +413,60 @@ export function StudentsPanel({
   const paged = filtered.slice(page * pageSize, (page + 1) * pageSize);
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
 
-  const commitSingleStudent = (student: Student) => {
-    onSaveStudent(student);
-    setFullName('');
-    setPendingDuplicateConfirm(null);
-    setFeedback(`Added student with auto-generated ID ${student.studentNumber}.`);
+  const resolveAdmissionSessionFields = (choice: string, customLabel: string) => {
+    if (choice !== '__custom__') {
+      const matched = dataset.sessions.find((s) => s.id === choice);
+      if (matched) {
+        return { admissionSessionId: matched.id, admissionSessionName: matched.name };
+      }
+    }
+    const cleanCustom = customLabel.trim();
+    return cleanCustom ? { admissionSessionName: cleanCustom } : {};
+  };
+
+  const commitSingleStudent = async (draftStudent: Student) => {
+    if (singleSaving) return;
+    setSingleSaving(true);
+    try {
+      let finalStudent = draftStudent;
+      if (onAllocateStudentIds && draftStudent.admissionSectionCode && draftStudent.admissionYear) {
+        const seedFloor = extractMaxSerialForSectionYear(
+          existingIds,
+          dataset.school.code,
+          draftStudent.admissionSectionCode,
+          draftStudent.admissionYear
+        );
+        const alloc = await onAllocateStudentIds({
+          sectionCode: draftStudent.admissionSectionCode,
+          admissionYear: draftStudent.admissionYear,
+          count: 1,
+          seedFloor,
+        });
+        finalStudent = {
+          ...draftStudent,
+          studentNumber: alloc.studentNumbers[0],
+          studentNumberSeq: alloc.serials[0],
+        };
+      }
+      const res = await onSaveStudent(finalStudent);
+      if (res === false) {
+        setError('Could not register student. Please check your connection and try again.');
+        return;
+      }
+      setFullName('');
+      setPendingDuplicateConfirm(null);
+      setFeedback(
+        `Registered ${finalStudent.fullName} with permanent ID ${finalStudent.studentNumber}.`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not allocate a unique Student ID. Please try again.'
+      );
+    } finally {
+      setSingleSaving(false);
+    }
   };
 
   const commitStudentRename = (updated: Student) => {
@@ -348,22 +545,50 @@ export function StudentsPanel({
       setError('Enter the student full name before registering.');
       return;
     }
+    const admCheck = validateAdmissionMetadata({
+      admissionDate,
+      admissionYear,
+      admissionSectionCode: effectiveAdmissionSectionCode,
+      admissionClassId: effectiveAdmissionClassId,
+      configuredDepartments: activeDepartments,
+      currentYear,
+    });
+    if (!admCheck.valid || !admCheck.normalizedSectionCode || !admCheck.normalizedYear) {
+      setError(admCheck.error ?? 'Invalid historical admission details.');
+      return;
+    }
+    const sessionFields = resolveAdmissionSessionFields(
+      admissionSessionChoice,
+      customAdmissionSessionName
+    );
+    const admClassObj = dataset.classes.find((c) => c.id === effectiveAdmissionClassId);
+    const admClassName = admClassObj
+      ? formatClassFullLabel(admClassObj.name, admClassObj.arm, admClassObj.departmentCode)
+      : '';
     const now = new Date().toISOString();
-    const assignedId = generateNextStudentIds(
-      existingIds,
-      dataset.school.code,
-      1,
-      new Date().getFullYear(),
-      studentSeqFloor
-    )[0];
+    const previewSeq = getLocalSeqBase(admCheck.normalizedSectionCode, admCheck.normalizedYear) + 1;
+    const previewId = formatPermanentStudentId({
+      schoolCode: dataset.school.code,
+      sectionCode: admCheck.normalizedSectionCode,
+      admissionYear: admCheck.normalizedYear,
+      serial: previewSeq,
+    });
     const student: Student = {
       id: makeUniqueId('stu'),
       schoolId: dataset.school.id,
-      studentNumber: assignedId,
+      studentNumber: previewId,
+      studentNumberSeq: previewSeq,
       fullName: formattedName,
       gender: lockedGender ?? gender,
       classId: effectiveClassId,
       status: 'Active',
+      admissionDate: admCheck.normalizedDate,
+      admissionYear: admCheck.normalizedYear,
+      admissionSectionCode: admCheck.normalizedSectionCode,
+      admissionSectionName: admCheck.normalizedSectionName,
+      admissionClassId: effectiveAdmissionClassId || effectiveClassId,
+      admissionClassName: admClassName || undefined,
+      ...sessionFields,
       createdAt: now,
       updatedAt: now,
     };
@@ -384,7 +609,7 @@ export function StudentsPanel({
       });
       return;
     }
-    commitSingleStudent(student);
+    void commitSingleStudent(student);
   };
 
   const handleCsvUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -395,11 +620,33 @@ export function StudentsPanel({
     e.target.value = '';
   };
 
-  const commitBulkStudents = async (created: Student[]) => {
+  const commitBulkStudents = async (createdDrafts: Student[]) => {
     setBulkSaving(true);
-    setBulkProgress({ done: 0, total: created.length + 1 });
+    setBulkProgress({ done: 0, total: createdDrafts.length + 1 });
     try {
-      const ok = await onBulkSaveStudents(created, (done, total) => {
+      let finalStudents = createdDrafts;
+      const sectionCode = createdDrafts[0]?.admissionSectionCode;
+      const admYear = createdDrafts[0]?.admissionYear;
+      if (onAllocateStudentIds && sectionCode && admYear) {
+        const seedFloor = extractMaxSerialForSectionYear(
+          existingIds,
+          dataset.school.code,
+          sectionCode,
+          admYear
+        );
+        const alloc = await onAllocateStudentIds({
+          sectionCode,
+          admissionYear: admYear,
+          count: createdDrafts.length,
+          seedFloor,
+        });
+        finalStudents = createdDrafts.map((s, idx) => ({
+          ...s,
+          studentNumber: alloc.studentNumbers[idx],
+          studentNumberSeq: alloc.serials[idx],
+        }));
+      }
+      const ok = await onBulkSaveStudents(finalStudents, (done, total) => {
         setBulkProgress({ done, total });
       });
       if (ok === false) {
@@ -410,7 +657,13 @@ export function StudentsPanel({
       setShowBulkImport(false);
       setPendingDuplicateConfirm(null);
       setFeedback(
-        `Imported ${created.length} students with continuous IDs (${created[0].studentNumber} to ${created[created.length - 1].studentNumber}).`
+        `Imported ${finalStudents.length} students with atomic permanent IDs (${finalStudents[0].studentNumber} to ${finalStudents[finalStudents.length - 1].studentNumber}).`
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not allocate unique Student IDs for bulk import. Please try again.'
       );
     } finally {
       setBulkSaving(false);
@@ -429,15 +682,43 @@ export function StudentsPanel({
       setError('Select an assigned class for imported students.');
       return;
     }
+    const admCheck = validateAdmissionMetadata({
+      admissionDate: bulkAdmissionDate,
+      admissionYear: bulkAdmissionYear,
+      admissionSectionCode: effectiveBulkSectionCode,
+      admissionClassId: effectiveBulkAdmissionClassId,
+      configuredDepartments: activeDepartments,
+      currentYear,
+    });
+    if (!admCheck.valid || !admCheck.normalizedSectionCode || !admCheck.normalizedYear) {
+      setError(admCheck.error ?? 'Invalid bulk admission details.');
+      return;
+    }
+    const sessionFields = resolveAdmissionSessionFields(
+      bulkAdmissionSessionChoice,
+      bulkCustomSessionName
+    );
+    const admClassObj = dataset.classes.find((c) => c.id === effectiveBulkAdmissionClassId);
+    const admClassName = admClassObj
+      ? formatClassFullLabel(admClassObj.name, admClassObj.arm, admClassObj.departmentCode)
+      : '';
     const now = new Date().toISOString();
-    const created: Student[] = bulkPreview.map((row) => ({
+    const created: Student[] = bulkPreview.map((row, idx) => ({
       id: makeUniqueId('stu'),
       schoolId: dataset.school.id,
       studentNumber: row.assignedId,
+      studentNumberSeq: idx + 1,
       fullName: formatPersonName(row.fullName),
       gender: lockedGender ?? row.gender,
       classId: row.targetClassId,
       status: 'Active',
+      admissionDate: admCheck.normalizedDate,
+      admissionYear: admCheck.normalizedYear,
+      admissionSectionCode: admCheck.normalizedSectionCode,
+      admissionSectionName: admCheck.normalizedSectionName,
+      admissionClassId: effectiveBulkAdmissionClassId || row.targetClassId,
+      admissionClassName: admClassName || undefined,
+      ...sessionFields,
       createdAt: now,
       updatedAt: now,
     }));
@@ -503,16 +784,33 @@ export function StudentsPanel({
           </p>
         </div>
         {canManage && registrableClasses.length > 0 && !maintenance?.underMaintenance && (
-          <button
-            type="button"
-            onClick={() => setShowBulkImport((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-white border border-slate-300 text-slate-900 rounded-md hover:bg-slate-50 whitespace-nowrap"
-          >
-            <Upload className="w-4 h-4" aria-hidden="true" />
-            {showBulkImport ? 'Hide Bulk Import' : 'Bulk Import Students'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenPromotion && (
+              <button
+                type="button"
+                onClick={onOpenPromotion}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 whitespace-nowrap"
+              >
+                Bulk Promotion
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowBulkImport((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium bg-white border border-slate-300 text-slate-900 rounded-md hover:bg-slate-50 whitespace-nowrap"
+            >
+              <Upload className="w-4 h-4" aria-hidden="true" />
+              {showBulkImport ? 'Hide Bulk Import' : 'Bulk Import Students'}
+            </button>
+          </div>
         )}
       </div>
+
+      {canManage && activeDepartments.length === 0 && (
+        <div role="alert" className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900">
+          No active Departments are configured yet. Configure at least one department (e.g., SCI, ART, COM, GEN, ARA) before registering new students with permanent Section-based IDs.
+        </div>
+      )}
 
       {canManage && registrableClasses.length === 0 && (
         <div role="alert" className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900">
@@ -547,6 +845,104 @@ export function StudentsPanel({
             </label>
           </div>
 
+          {/* Bulk Historical Admission Metadata */}
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-lg grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <label htmlFor="bulk-adm-section" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Admission Section *
+              </label>
+              <select
+                id="bulk-adm-section"
+                value={effectiveBulkSectionCode}
+                onChange={(e) => setBulkAdmissionSectionCode(e.target.value)}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+              >
+                {activeDepartments.map((d) => (
+                  <option key={d.id} value={normalizeSectionCodeForStudentId(d.code)}>
+                    {normalizeSectionCodeForStudentId(d.code)} — {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="bulk-adm-date" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Actual Admission Date
+              </label>
+              <input
+                id="bulk-adm-date"
+                type="date"
+                value={bulkAdmissionDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBulkAdmissionDate(val);
+                  const yr = Number.parseInt(val.slice(0, 4), 10);
+                  if (Number.isFinite(yr) && yr >= 1950 && yr <= currentYear + 1) {
+                    setBulkAdmissionYear(yr);
+                  }
+                }}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="bulk-adm-year" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Admission Year *
+              </label>
+              <input
+                id="bulk-adm-year"
+                type="number"
+                min={1950}
+                max={currentYear + 1}
+                value={bulkAdmissionYear}
+                onChange={(e) => setBulkAdmissionYear(Number(e.target.value))}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="bulk-adm-class" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Admission Class
+              </label>
+              <select
+                id="bulk-adm-class"
+                value={effectiveBulkAdmissionClassId}
+                onChange={(e) => setBulkAdmissionClassId(e.target.value)}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+              >
+                {dataset.classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="bulk-adm-session" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Admission Session
+              </label>
+              <select
+                id="bulk-adm-session"
+                value={bulkAdmissionSessionChoice}
+                onChange={(e) => setBulkAdmissionSessionChoice(e.target.value)}
+                className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
+              >
+                {dataset.sessions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+                <option value="__custom__">Other historical session...</option>
+              </select>
+              {bulkAdmissionSessionChoice === '__custom__' && (
+                <input
+                  type="text"
+                  value={bulkCustomSessionName}
+                  onChange={(e) => setBulkCustomSessionName(e.target.value)}
+                  placeholder="e.g. 2022/2023 Academic Session"
+                  className="w-full mt-1.5 px-2.5 py-1 border border-slate-300 rounded text-xs bg-white"
+                />
+              )}
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="md:col-span-2">
               <label htmlFor="bulk-textarea" className="block text-xs font-medium text-slate-700 mb-1">
@@ -568,12 +964,17 @@ export function StudentsPanel({
             <div className="space-y-3">
               <div>
                 <label htmlFor="bulk-class" className="block text-xs font-medium text-slate-700 mb-1">
-                  Default Class
+                  Default Current Class
                 </label>
                 <select
                   id="bulk-class"
                   value={effectiveBulkClassId}
-                  onChange={(e) => setBulkClassId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setBulkClassId(nextId);
+                    setBulkAdmissionClassId(nextId);
+                    setBulkAdmissionSectionCode(resolveDefaultDeptCodeForClass(nextId));
+                  }}
                   className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
                 >
                   {registrableClasses.map((c) => (
@@ -584,12 +985,15 @@ export function StudentsPanel({
                 </select>
               </div>
               <div className="text-xs text-slate-600">
-                Next ID starts at:{' '}
-                <strong className="font-mono text-slate-900">{nextAutoId}</strong>
+                Preview next ID:{' '}
+                <strong className="font-mono text-slate-900">{nextBulkAutoId}</strong>
+                <span className="block text-[11px] text-slate-500 mt-0.5">
+                  Final serials allocated atomically on save.
+                </span>
               </div>
               <button
                 type="button"
-                disabled={!bulkPreview.length || bulkSaving}
+                disabled={!bulkPreview.length || bulkSaving || activeDepartments.length === 0}
                 onClick={handleBulkImportSubmit}
                 className="w-full py-2 px-4 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-40 inline-flex items-center justify-center gap-2"
               >
@@ -609,21 +1013,21 @@ export function StudentsPanel({
           {bulkPreview.length > 0 && (
             <div className="border-t border-slate-200 pt-3 overflow-x-auto">
               <p className="text-xs font-semibold text-slate-700 mb-2">
-                Preview with Auto-Generated Student IDs ({bulkPreview.length})
+                Preview with Permanent Student IDs ({bulkPreview.length})
               </p>
               <table className="w-full text-xs">
                 <thead className="bg-slate-50 text-slate-600 text-left">
                   <tr>
                     <th className="py-1.5 px-2">S/N</th>
-                    <th className="py-1.5 px-2">Auto Student ID</th>
+                    <th className="py-1.5 px-2">Preview Student ID</th>
                     <th className="py-1.5 px-2">Full Name</th>
                     <th className="py-1.5 px-2">Gender</th>
-                    <th className="py-1.5 px-2">Class</th>
+                    <th className="py-1.5 px-2">Current Class</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {bulkPreview.slice(0, 15).map((row, i) => (
-                    <tr key={row.assignedId}>
+                    <tr key={`${row.assignedId}-${i}`}>
                       <td className="py-1.5 px-2 font-mono text-slate-500">{i + 1}</td>
                       <td className="py-1.5 px-2 font-mono font-semibold text-blue-900">{row.assignedId}</td>
                       <td className="py-1.5 px-2 font-medium text-slate-900">{row.fullName}</td>
@@ -641,45 +1045,204 @@ export function StudentsPanel({
         </section>
       )}
 
-      {/* Single Add Form with Read-Only System-Generated Student ID */}
+      {/* Single Add Form with Permanent ID & Historical Admission / Backdating */}
       {canManage && registrableClasses.length > 0 && !maintenance?.underMaintenance && (
         <form
           onSubmit={handleAdd}
-          className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end"
+          className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
         >
-          <div className="lg:col-span-2">
-            <label htmlFor="stu-name" className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
-            <input id="stu-name" required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="e.g. Isyaku Ibrahim Tofa" className="w-full px-3 py-2 border border-slate-300 rounded text-sm" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-950">Register New Student</h3>
+              <p className="text-xs text-slate-500">
+                Supports historical admission backdating. Permanent Student ID uses SCHOOL-SECTION-ADMISSION_YEAR-SERIAL and never changes on promotion.
+              </p>
+            </div>
+            <div className="text-xs font-mono font-semibold px-3 py-1.5 rounded bg-slate-50 border border-slate-200 text-blue-950">
+              Preview ID: {nextAutoId}
+            </div>
           </div>
-          <div>
-            <label htmlFor="stu-auto-id" className="block text-xs font-medium text-slate-700 mb-1">Auto Student ID</label>
-            <input id="stu-auto-id" readOnly value={nextAutoId} className="w-full px-3 py-2 border border-slate-200 bg-slate-50 rounded text-sm font-mono text-slate-700" />
-          </div>
-          <div>
-            <label htmlFor="stu-class" className="block text-xs font-medium text-slate-700 mb-1">Assigned Class</label>
-            <select id="stu-class" value={effectiveClassId} onChange={(e) => setClassId(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded text-sm bg-white">
-              {registrableClasses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex gap-2 items-center">
-            {lockedGender ? (
-              <span className="px-2.5 py-2 border border-slate-200 bg-slate-50 rounded text-xs font-medium text-slate-600 whitespace-nowrap">
-                {lockedGender}
-              </span>
-            ) : (
-              <select aria-label="Student gender" value={gender} onChange={(e) => setGender(e.target.value as Student['gender'])} className="px-2 py-2 border border-slate-300 rounded text-xs bg-white">
-                <option value="Female">Female</option>
-                <option value="Male">Male</option>
-                <option value="Not specified">Other</option>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+            <div className="lg:col-span-2">
+              <label htmlFor="stu-name" className="block text-xs font-medium text-slate-700 mb-1">
+                Student Full Name *
+              </label>
+              <input
+                id="stu-name"
+                required
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                placeholder="e.g. Amina Bello Kano"
+                className="w-full px-3 py-2 border border-slate-300 rounded text-sm"
+              />
+            </div>
+            <div>
+              <label htmlFor="stu-class" className="block text-xs font-medium text-slate-700 mb-1">
+                Current Class *
+              </label>
+              <select
+                id="stu-class"
+                value={effectiveClassId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setClassId(nextId);
+                  setAdmissionClassId(nextId);
+                  setAdmissionSectionCode(resolveDefaultDeptCodeForClass(nextId));
+                }}
+                className="w-full px-3 py-2 border border-slate-300 rounded text-sm bg-white"
+              >
+                {registrableClasses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                  </option>
+                ))}
               </select>
-            )}
-            <button type="submit" className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-sm font-medium bg-blue-900 text-white rounded hover:bg-blue-800 whitespace-nowrap">
-              <UserPlus className="w-4 h-4" aria-hidden="true" />
-              Add
+            </div>
+            <div>
+              <label htmlFor="stu-gender" className="block text-xs font-medium text-slate-700 mb-1">
+                Gender
+              </label>
+              {lockedGender ? (
+                <div className="w-full px-3 py-2 border border-slate-200 bg-slate-50 rounded text-sm font-medium text-slate-700">
+                  {lockedGender}
+                </div>
+              ) : (
+                <select
+                  id="stu-gender"
+                  aria-label="Student gender"
+                  value={gender}
+                  onChange={(e) => setGender(e.target.value as Student['gender'])}
+                  className="w-full px-3 py-2 border border-slate-300 rounded text-sm bg-white"
+                >
+                  <option value="Female">Female</option>
+                  <option value="Male">Male</option>
+                  <option value="Other">Other</option>
+                  <option value="Not specified">Not specified</option>
+                </select>
+              )}
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+            <div>
+              <label htmlFor="stu-adm-section" className="block text-xs font-medium text-slate-700 mb-1">
+                Admission Section *
+              </label>
+              <select
+                id="stu-adm-section"
+                value={effectiveAdmissionSectionCode}
+                onChange={(e) => setAdmissionSectionCode(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded text-xs bg-white"
+              >
+                {activeDepartments.map((d) => (
+                  <option key={d.id} value={normalizeSectionCodeForStudentId(d.code)}>
+                    {normalizeSectionCodeForStudentId(d.code)} — {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="stu-adm-date" className="block text-xs font-medium text-slate-700 mb-1">
+                Actual Admission Date
+              </label>
+              <input
+                id="stu-adm-date"
+                type="date"
+                value={admissionDate}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setAdmissionDate(val);
+                  const yr = Number.parseInt(val.slice(0, 4), 10);
+                  if (Number.isFinite(yr) && yr >= 1950 && yr <= currentYear + 1) {
+                    setAdmissionYear(yr);
+                  }
+                }}
+                className="w-full px-3 py-2 border border-slate-300 rounded text-xs bg-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="stu-adm-year" className="block text-xs font-medium text-slate-700 mb-1">
+                Admission Year *
+              </label>
+              <input
+                id="stu-adm-year"
+                type="number"
+                min={1950}
+                max={currentYear + 1}
+                value={admissionYear}
+                onChange={(e) => setAdmissionYear(Number(e.target.value))}
+                className="w-full px-3 py-2 border border-slate-300 rounded text-xs bg-white font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="stu-adm-class" className="block text-xs font-medium text-slate-700 mb-1">
+                Admission Class
+              </label>
+              <select
+                id="stu-adm-class"
+                value={effectiveAdmissionClassId}
+                onChange={(e) => setAdmissionClassId(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded text-xs bg-white"
+              >
+                {dataset.classes.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="stu-adm-session" className="block text-xs font-medium text-slate-700 mb-1">
+                Admission Session
+              </label>
+              <select
+                id="stu-adm-session"
+                value={admissionSessionChoice}
+                onChange={(e) => setAdmissionSessionChoice(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-300 rounded text-xs bg-white"
+              >
+                {dataset.sessions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+                <option value="__custom__">Other historical session...</option>
+              </select>
+            </div>
+          </div>
+
+          {admissionSessionChoice === '__custom__' && (
+            <div className="max-w-sm">
+              <label htmlFor="stu-adm-session-custom" className="block text-xs font-medium text-slate-700 mb-1">
+                Historical Academic Session Label
+              </label>
+              <input
+                id="stu-adm-session-custom"
+                type="text"
+                value={customAdmissionSessionName}
+                onChange={(e) => setCustomAdmissionSessionName(e.target.value)}
+                placeholder="e.g. 2021/2022 Academic Session"
+                className="w-full px-3 py-2 border border-slate-300 rounded text-xs bg-white"
+              />
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-[11px] text-slate-500">
+              SmartReport registration timestamp is recorded automatically and kept separate from the actual admission date.
+            </span>
+            <button
+              type="submit"
+              disabled={singleSaving || activeDepartments.length === 0}
+              className="inline-flex items-center justify-center gap-1.5 px-5 py-2 text-sm font-semibold bg-blue-900 text-white rounded hover:bg-blue-800 disabled:opacity-50 whitespace-nowrap"
+            >
+              {singleSaving ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <UserPlus className="w-4 h-4" aria-hidden="true" />
+              )}
+              {singleSaving ? 'Allocating ID...' : 'Register Student'}
             </button>
           </div>
         </form>
@@ -981,10 +1544,10 @@ export function StudentsPanel({
               </button>
               <button
                 type="button"
-                disabled={bulkSaving}
+                disabled={bulkSaving || singleSaving}
                 onClick={() => {
                   if (pendingDuplicateConfirm.mode === 'single') {
-                    commitSingleStudent(pendingDuplicateConfirm.student);
+                    void commitSingleStudent(pendingDuplicateConfirm.student);
                   } else if (pendingDuplicateConfirm.mode === 'edit') {
                     commitStudentRename(pendingDuplicateConfirm.student);
                   } else {

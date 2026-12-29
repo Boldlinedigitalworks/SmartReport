@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  ArrowRightLeft,
   BarChart3,
   Bell,
   BookOpen,
@@ -51,6 +52,7 @@ import type {
   SchoolMember,
   SignatureVersion,
   Student,
+  StudentIdCounter,
   Subject,
   SubjectTeacherAssignment,
   TeacherInvitation,
@@ -92,6 +94,8 @@ import {
 import { AcademicStructurePanel } from './school/AcademicStructurePanel';
 import { ClassMasterSubjectsPanel } from './school/ClassMasterSubjectsPanel';
 import { StudentsPanel, TeachersAndInvitesPanel } from './school/PeopleManagementPanel';
+import { MasterStudentsRegistry } from './school/MasterStudentsRegistry';
+import { BulkStudentPromotionPanel } from './school/BulkStudentPromotionPanel';
 import {
   ClassResultsApprovalPanel,
   CorrectionsPanel,
@@ -141,6 +145,7 @@ import {
   revokePublicInvitation,
   upsertReportVerification,
   upsertReportVerificationsBatch,
+  type BulkPromotionExecutionResult,
 } from '../lib/dataService';
 
 const SECTION_ICONS: Record<SchoolNavSectionId, React.ReactNode> = {
@@ -153,6 +158,7 @@ const SECTION_ICONS: Record<SchoolNavSectionId, React.ReactNode> = {
   class_subjects: <ClipboardCheck className="w-4 h-4" />,
   teachers: <Users className="w-4 h-4" />,
   students: <GraduationCap className="w-4 h-4" />,
+  promotions: <ArrowRightLeft className="w-4 h-4" />,
   attendance: <CalendarCheck className="w-4 h-4" />,
   academics: <SlidersHorizontal className="w-4 h-4" />,
   timetable: <CalendarClock className="w-4 h-4" />,
@@ -186,7 +192,11 @@ export function SchoolWorkspace({
   totalStudentCount,
   loadedClassIds,
   loadingClassId,
+  studentIdCounters,
   onLoadClassData,
+  onAllocateStudentIds,
+  onLoadFullStudentRegistry,
+  onPromoteStudents,
   historicalRecordsLoaded,
   onLoadHistoricalRecords,
   onSignOut,
@@ -218,7 +228,39 @@ export function SchoolWorkspace({
   totalStudentCount?: number | null;
   loadedClassIds?: string[];
   loadingClassId?: string | null;
+  studentIdCounters?: StudentIdCounter[];
   onLoadClassData?: (classId: string, options?: { force?: boolean }) => Promise<void>;
+  onAllocateStudentIds?: (params: {
+    sectionCode: string;
+    admissionYear: number;
+    count: number;
+    seedFloor?: number;
+  }) => Promise<{
+    counterId: string;
+    startSeq: number;
+    endSeq: number;
+    serials: number[];
+    studentNumbers: string[];
+  }>;
+  onLoadFullStudentRegistry?: (options: {
+    onProgress: (loaded: number) => void;
+    shouldCancel: () => boolean;
+  }) => Promise<{ loaded: number; cancelled: boolean; truncated: boolean } | null>;
+  onPromoteStudents?: (params: {
+    sourceClassId: string;
+    destinationClassId: string;
+    studentsToMove: Student[];
+    totalInSource: number;
+    remainingInSource: number;
+    reason?: string;
+    operationId?: string;
+    onProgress?: (progress: {
+      batchesCompleted: number;
+      batchesTotal: number;
+      movedCount: number;
+      totalToMove: number;
+    }) => void;
+  }) => Promise<BulkPromotionExecutionResult>;
   historicalRecordsLoaded?: boolean;
   onLoadHistoricalRecords?: () => Promise<void>;
   onSignOut: () => void;
@@ -235,6 +277,7 @@ export function SchoolWorkspace({
   };
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [historyStudentId, setHistoryStudentId] = useState<string>('all');
+  const [studentViewMode, setStudentViewMode] = useState<'registry' | 'register'>('registry');
   const [entryTarget, setEntryTarget] = useState<{ classId?: string; subjectId?: string; seq: number }>({ seq: 0 });
 
   const perms = currentMember.permissions;
@@ -4193,81 +4236,207 @@ export function SchoolWorkspace({
           )}
 
           {/* STUDENTS */}
-          {section === 'students' && (
-            <StudentsPanel
+          {section === 'students' && (() => {
+            const isSchoolWideStudentManager =
+              canManageStudents && studentManageableClassIds === undefined;
+            const handleSafeSaveStudent = async (stu: Student): Promise<boolean> => {
+              if (!canManageStudents) return false;
+              const existing = dataset.students.find((s) => s.id === stu.id);
+              if (studentManageableClassIds !== undefined) {
+                const allowed = new Set(studentManageableClassIds);
+                if (!allowed.has(stu.classId)) return false;
+                if (existing && !allowed.has(existing.classId)) return false;
+              }
+              // Never allow modifying permanent Student ID or immutable historical admission metadata on edits.
+              const safeStudent: Student = existing
+                ? {
+                    ...existing,
+                    fullName: stu.fullName,
+                    gender: stu.gender,
+                    dateOfBirth: stu.dateOfBirth,
+                    status: stu.status,
+                    classId: stu.classId,
+                    updatedAt: stu.updatedAt,
+                    studentNumber: existing.studentNumber,
+                    admissionDate: existing.admissionDate,
+                    admissionYear: existing.admissionYear,
+                    admissionSessionId: existing.admissionSessionId,
+                    admissionSessionName: existing.admissionSessionName,
+                    admissionSectionCode: existing.admissionSectionCode,
+                    admissionSectionName: existing.admissionSectionName,
+                    admissionClassId: existing.admissionClassId,
+                    admissionClassName: existing.admissionClassName,
+                    studentNumberSeq: existing.studentNumberSeq,
+                    createdAt: existing.createdAt,
+                  }
+                : stu;
+              const renamed = Boolean(existing && existing.fullName !== safeStudent.fullName);
+              const aud = renamed && existing
+                ? makeAudit(
+                    'Updated Student Name',
+                    'student',
+                    safeStudent.studentNumber,
+                    `Renamed ${safeStudent.studentNumber} from "${existing.fullName}" to "${safeStudent.fullName}"`,
+                    existing.fullName,
+                    safeStudent.fullName
+                  )
+                : makeAudit(
+                    existing ? 'Updated Student Record' : 'Registered Student',
+                    'student',
+                    safeStudent.studentNumber,
+                    `${safeStudent.fullName}${safeStudent.admissionSectionCode ? ` [${safeStudent.admissionSectionCode}${safeStudent.admissionYear ? ` · ${safeStudent.admissionYear}` : ''}]` : ''}`
+                  );
+              const ok = await onMutateDataset(
+                { ...dataset, students: upsertById(dataset.students, safeStudent), auditLogs: [aud, ...dataset.auditLogs] },
+                [{ sub: 'students', doc: safeStudent }, { sub: 'audit_logs', doc: aud }]
+              );
+              return ok !== false;
+            };
+
+            const handleSafeBulkSave = async (
+              newStudents: Student[],
+              onProgress?: (done: number, total: number) => void
+            ) => {
+              if (!canManageStudents || newStudents.length === 0) return false;
+              const scopedStudentsToSave =
+                studentManageableClassIds !== undefined
+                  ? newStudents.filter((s) =>
+                      new Set(studentManageableClassIds).has(s.classId)
+                    )
+                  : newStudents;
+              if (scopedStudentsToSave.length === 0) return false;
+              const aud = makeAudit(
+                'Bulk Imported Students',
+                'students',
+                `${scopedStudentsToSave.length} records`,
+                `${scopedStudentsToSave[0]?.studentNumber ?? ''} – ${scopedStudentsToSave[scopedStudentsToSave.length - 1]?.studentNumber ?? ''}`
+              );
+              const byId = new Map(dataset.students.map((s) => [s.id, s]));
+              for (const s of scopedStudentsToSave) byId.set(s.id, s);
+              const res = await onMutateDataset(
+                {
+                  ...dataset,
+                  students: Array.from(byId.values()),
+                  auditLogs: [aud, ...dataset.auditLogs],
+                },
+                [
+                  ...scopedStudentsToSave.map((s) => ({ sub: 'students', doc: s })),
+                  { sub: 'audit_logs', doc: aud },
+                ],
+                undefined,
+                undefined,
+                {
+                  commitBeforeOptimistic: scopedStudentsToSave.length > 100,
+                  onProgress,
+                }
+              );
+              return res !== false;
+            };
+
+            const showMasterToggle = isSchoolWideStudentManager;
+            const activeView = showMasterToggle ? studentViewMode : 'register';
+
+            return (
+              <div className="space-y-4">
+                {showMasterToggle && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
+                    <div>
+                      <h2 className="text-xl font-bold text-slate-950">
+                        {activeView === 'registry'
+                          ? 'Master Students Registry'
+                          : 'Student Registration & Bulk Import'}
+                      </h2>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        School-wide student records with permanent IDs, historical admission metadata, filtering, and export.
+                      </p>
+                    </div>
+                    <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-xs font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setStudentViewMode('registry')}
+                        className={`px-3 py-1.5 rounded ${
+                          activeView === 'registry'
+                            ? 'bg-blue-900 text-white'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        Master Registry
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStudentViewMode('register')}
+                        className={`px-3 py-1.5 rounded ${
+                          activeView === 'register'
+                            ? 'bg-blue-900 text-white'
+                            : 'text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        Register / Import
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {activeView === 'registry' ? (
+                  <MasterStudentsRegistry
+                    dataset={dataset}
+                    canManage={canManageStudents}
+                    totalSchoolStudents={totalStudentCount}
+                    loadedClassIds={loadedClassIds}
+                    loadingClassId={loadingClassId}
+                    onLoadClassData={onLoadClassData}
+                    onLoadFullRegistry={onLoadFullStudentRegistry}
+                    onSaveStudent={(stu) => {
+                      void handleSafeSaveStudent(stu);
+                    }}
+                    onViewStudentHistory={(studentId) => {
+                      setHistoryStudentId(studentId);
+                      setSection('student_history');
+                    }}
+                    onOpenPromotion={
+                      canManageStudents ? () => setSection('promotions') : undefined
+                    }
+                  />
+                ) : (
+                  <StudentsPanel
+                    dataset={dataset}
+                    canManage={canManageStudents}
+                    scopedClassIds={studentScopedClassIds}
+                    manageableClassIds={studentManageableClassIds}
+                    totalSchoolStudents={totalStudentCount}
+                    loadedClassIds={loadedClassIds}
+                    loadingClassId={loadingClassId}
+                    studentIdCounters={studentIdCounters}
+                    onLoadClassData={onLoadClassData}
+                    onAllocateStudentIds={onAllocateStudentIds}
+                    maintenance={platformSettings.maintenanceModules.student_management}
+                    onSaveStudent={handleSafeSaveStudent}
+                    onBulkSaveStudents={handleSafeBulkSave}
+                    onViewStudentHistory={(studentId) => {
+                      setHistoryStudentId(studentId);
+                      setSection('student_history');
+                    }}
+                    onOpenPromotion={
+                      canManageStudents ? () => setSection('promotions') : undefined
+                    }
+                  />
+                )}
+              </div>
+            );
+          })()}
+
+          {/* BULK STUDENT PROMOTION & TRANSFER */}
+          {section === 'promotions' && canManageStudents && onPromoteStudents && (
+            <BulkStudentPromotionPanel
               dataset={dataset}
-              canManage={canManageStudents}
-              scopedClassIds={studentScopedClassIds}
-              manageableClassIds={studentManageableClassIds}
-              totalSchoolStudents={totalStudentCount}
+              currentMember={currentMember}
+              isSchoolWideManager={studentManageableClassIds === undefined}
+              authorizedSourceClassIds={assignedClassMasterIds}
               loadedClassIds={loadedClassIds}
               loadingClassId={loadingClassId}
               onLoadClassData={onLoadClassData}
               maintenance={platformSettings.maintenanceModules.student_management}
-              onSaveStudent={(stu: Student) => {
-                if (!canManageStudents) return;
-                const existing = dataset.students.find((s) => s.id === stu.id);
-                if (studentManageableClassIds !== undefined) {
-                  const allowed = new Set(studentManageableClassIds);
-                  if (!allowed.has(stu.classId)) return;
-                  if (existing && !allowed.has(existing.classId)) return;
-                }
-                const renamed = Boolean(existing && existing.fullName !== stu.fullName);
-                const aud = renamed && existing
-                  ? makeAudit(
-                      'Updated Student Name',
-                      'student',
-                      stu.studentNumber,
-                      `Renamed ${stu.studentNumber} from "${existing.fullName}" to "${stu.fullName}"`,
-                      existing.fullName,
-                      stu.fullName
-                    )
-                  : makeAudit('Saved Student Record', 'student', stu.studentNumber, stu.fullName);
-                onMutateDataset(
-                  { ...dataset, students: upsertById(dataset.students, stu), auditLogs: [aud, ...dataset.auditLogs] },
-                  [{ sub: 'students', doc: stu }, { sub: 'audit_logs', doc: aud }]
-                );
-              }}
-              onBulkSaveStudents={async (newStudents: Student[], onProgress) => {
-                if (!canManageStudents || newStudents.length === 0) return false;
-                const scopedStudentsToSave =
-                  studentManageableClassIds !== undefined
-                    ? newStudents.filter((s) =>
-                        new Set(studentManageableClassIds).has(s.classId)
-                      )
-                    : newStudents;
-                if (scopedStudentsToSave.length === 0) return false;
-                const aud = makeAudit(
-                  'Bulk Imported Students',
-                  'students',
-                  `${scopedStudentsToSave.length} records`,
-                  `${scopedStudentsToSave[0]?.studentNumber ?? ''} – ${scopedStudentsToSave[scopedStudentsToSave.length - 1]?.studentNumber ?? ''}`
-                );
-                const byId = new Map(dataset.students.map((s) => [s.id, s]));
-                for (const s of scopedStudentsToSave) byId.set(s.id, s);
-                const res = await onMutateDataset(
-                  {
-                    ...dataset,
-                    students: Array.from(byId.values()),
-                    auditLogs: [aud, ...dataset.auditLogs],
-                  },
-                  [
-                    ...scopedStudentsToSave.map((s) => ({ sub: 'students', doc: s })),
-                    { sub: 'audit_logs', doc: aud },
-                  ],
-                  undefined,
-                  undefined,
-                  {
-                    commitBeforeOptimistic: scopedStudentsToSave.length > 100,
-                    onProgress,
-                  }
-                );
-                return res !== false;
-              }}
-              onViewStudentHistory={(studentId) => {
-                setHistoryStudentId(studentId);
-                setSection('student_history');
-              }}
+              onExecutePromotion={onPromoteStudents}
             />
           )}
 

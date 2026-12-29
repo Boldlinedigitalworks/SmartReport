@@ -418,11 +418,34 @@ export interface Student {
   classId: string;
   dateOfBirth?: string;
   status: 'Active' | 'Transferred' | 'Graduated' | 'Inactive';
+  // Permanent historical admission metadata captured at registration (immutable after creation).
+  admissionDate?: string; // YYYY-MM-DD actual historical admission date
+  admissionYear?: number; // Actual 4-digit admission year used to generate studentNumber
+  admissionSessionId?: string; // School session ID if mapped to a SmartReport session
+  admissionSessionName?: string; // Human-readable academic session (e.g. "2023/2024 Academic Session")
+  admissionSectionCode?: string; // Department code captured permanently at admission (e.g. "SCI", "ART", "ARA")
+  admissionSectionName?: string; // Department name captured permanently at admission
+  admissionClassId?: string; // Class ID at original admission
+  admissionClassName?: string; // Class label at original admission
+  studentNumberSeq?: number; // Allocated atomic serial number within (admissionSectionCode, admissionYear)
+  // Promotion / class transfer metadata (current class updates only; never alters admission metadata).
+  lastPromotedAt?: string;
+  lastPromotedByUid?: string;
   isTestData?: boolean;
   testBatchId?: string;
   testSessionId?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface StudentIdCounter {
+  id: string; // `${SECTION}_${YEAR}`, e.g. "SCI_2024"
+  schoolId: string;
+  sectionCode: string;
+  admissionYear: number;
+  lastSeq: number;
+  updatedAt: string;
+  updatedByUid?: string;
 }
 
 export interface ExamScheduleItem {

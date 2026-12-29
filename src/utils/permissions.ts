@@ -231,6 +231,7 @@ export type SchoolNavSectionId =
   | 'class_subjects'
   | 'teachers'
   | 'students'
+  | 'promotions'
   | 'attendance'
   | 'academics'
   | 'timetable'
@@ -295,6 +296,7 @@ export function buildRoleOrderedMenu(
     push('class_subjects', 'Class Subject Setup');
     push('teachers', 'Staffs');
     push('students', 'Students');
+    push('promotions', 'Student Promotion');
     if (canManageAttendance) {
       push('attendance', 'Attendance');
     }
@@ -354,6 +356,7 @@ export function buildRoleOrderedMenu(
   if (hasClassMaster) {
     push('classes', 'My Assigned Class');
     push('students', 'Students');
+    push('promotions', 'Student Promotion');
     if (canManageAttendance) {
       push('attendance', 'Attendance');
     }

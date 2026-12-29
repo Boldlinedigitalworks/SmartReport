@@ -350,6 +350,77 @@ service cloud.firestore {
         && data.schoolId == schoolId;
     }
 
+    function isImmutableFieldUnchanged(field) {
+      return (!(field in existing()) && !(field in incoming()))
+        || ((field in existing()) && (field in incoming()) && incoming()[field] == existing()[field]);
+    }
+
+    function isValidStudentIdCounter(data, schoolId, counterId) {
+      return data.keys().hasAll(['id', 'schoolId', 'sectionCode', 'admissionYear', 'lastSeq', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'schoolId', 'sectionCode', 'admissionYear', 'lastSeq', 'updatedAt', 'updatedByUid'])
+        && counterId.matches('^[A-Z0-9]{1,12}_[0-9]{4}$')
+        && data.id == counterId
+        && data.schoolId == schoolId
+        && data.sectionCode is string && data.sectionCode.size() >= 1 && data.sectionCode.size() <= 12 && data.sectionCode.matches('^[A-Z0-9]+$')
+        && data.admissionYear is int && data.admissionYear >= 1950 && data.admissionYear <= 2100
+        && data.id == data.sectionCode + '_' + string(data.admissionYear)
+        && data.lastSeq is int && data.lastSeq >= 0 && data.lastSeq <= 9999999
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128));
+    }
+
+    function isValidStudentDoc(data, schoolId, studentId) {
+      return isValidScopedDoc(data, schoolId)
+        && data.id == studentId
+        && data.keys().hasAll(['studentNumber', 'fullName', 'gender', 'classId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'schoolId', 'studentNumber', 'fullName', 'gender', 'classId',
+          'dateOfBirth', 'status',
+          'admissionDate', 'admissionYear', 'admissionSessionId', 'admissionSessionName',
+          'admissionSectionCode', 'admissionSectionName', 'admissionClassId', 'admissionClassName',
+          'studentNumberSeq', 'lastPromotedAt', 'lastPromotedByUid',
+          'isTestData', 'testBatchId', 'testSessionId', 'createdAt', 'updatedAt'
+        ])
+        && data.studentNumber is string && data.studentNumber.size() >= 1 && data.studentNumber.size() <= 64
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 160
+        && data.gender in ['Male', 'Female', 'Other', 'Not specified']
+        && isValidId(data.classId)
+        && data.status in ['Active', 'Transferred', 'Graduated', 'Inactive']
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && (!('dateOfBirth' in data) || (data.dateOfBirth is string && data.dateOfBirth.size() <= 32))
+        && (!('admissionDate' in data) || (data.admissionDate is string && data.admissionDate.size() <= 32))
+        && (!('admissionYear' in data) || (data.admissionYear is int && data.admissionYear >= 1950 && data.admissionYear <= 2100))
+        && (!('admissionSessionId' in data) || (data.admissionSessionId is string && data.admissionSessionId.size() <= 128))
+        && (!('admissionSessionName' in data) || (data.admissionSessionName is string && data.admissionSessionName.size() <= 120))
+        && (!('admissionSectionCode' in data) || (data.admissionSectionCode is string && data.admissionSectionCode.size() >= 1 && data.admissionSectionCode.size() <= 12 && data.admissionSectionCode.matches('^[A-Z0-9]+$')))
+        && (!('admissionSectionName' in data) || (data.admissionSectionName is string && data.admissionSectionName.size() <= 120))
+        && (!('admissionClassId' in data) || (data.admissionClassId is string && data.admissionClassId.size() <= 128))
+        && (!('admissionClassName' in data) || (data.admissionClassName is string && data.admissionClassName.size() <= 120))
+        && (!('studentNumberSeq' in data) || (data.studentNumberSeq is int && data.studentNumberSeq >= 1 && data.studentNumberSeq <= 9999999))
+        && (!('lastPromotedAt' in data) || (data.lastPromotedAt is string && data.lastPromotedAt.size() <= 64))
+        && (!('lastPromotedByUid' in data) || (data.lastPromotedByUid is string && data.lastPromotedByUid.size() <= 128))
+        && (!('isTestData' in data) || data.isTestData is bool)
+        && (!('testBatchId' in data) || (data.testBatchId is string && data.testBatchId.size() <= 128))
+        && (!('testSessionId' in data) || (data.testSessionId is string && data.testSessionId.size() <= 128));
+    }
+
+    function studentIdentityFieldsUnchanged() {
+      return incoming().id == existing().id
+        && incoming().schoolId == existing().schoolId
+        && incoming().studentNumber == existing().studentNumber
+        && isImmutableFieldUnchanged('createdAt')
+        && isImmutableFieldUnchanged('admissionDate')
+        && isImmutableFieldUnchanged('admissionYear')
+        && isImmutableFieldUnchanged('admissionSessionId')
+        && isImmutableFieldUnchanged('admissionSessionName')
+        && isImmutableFieldUnchanged('admissionSectionCode')
+        && isImmutableFieldUnchanged('admissionSectionName')
+        && isImmutableFieldUnchanged('admissionClassId')
+        && isImmutableFieldUnchanged('admissionClassName')
+        && isImmutableFieldUnchanged('studentNumberSeq');
+    }
+
     function isValidAssessmentDoc(data, schoolId) {
       return isValidScopedDoc(data, schoolId)
         && data.keys().hasAll(['sessionId', 'termId', 'classId', 'subjectId', 'studentId', 'maxCa1', 'maxCa2', 'maxExam', 'status'])
@@ -723,12 +794,56 @@ service cloud.firestore {
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(assignmentId);
       }
 
-      // Students: Principal (school-wide) and Class Master (assigned classes only) may register/edit.
+      // Atomic Student ID serial counters scoped per (admissionSectionCode, admissionYear).
+      // Strictly monotonic: counters can only increase and can never be deleted or reset.
+      match /student_id_counters/{counterId} {
+        allow get: if isValidEnv(env) && isValidId(counterId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
+        allow list: if isValidEnv(env) && (
+          isPlatformOwner()
+          || hasSchoolPermission(env, schoolId, 'manage_school_profile')
+          || hasSchoolPermission(env, schoolId, 'manage_students')
+        );
+        allow create: if isValidEnv(env) && isValidId(counterId)
+          && isValidStudentIdCounter(incoming(), schoolId, counterId)
+          && (!isModuleUnderMaintenance('student_management') || isPlatformOwner())
+          && (
+            hasSchoolPermission(env, schoolId, 'manage_school_profile')
+            || (
+              hasSchoolPermission(env, schoolId, 'manage_students')
+              && hasSchoolPermission(env, schoolId, 'assign_subject_teachers')
+            )
+          );
+        allow update: if isValidEnv(env) && isValidId(counterId)
+          && isValidStudentIdCounter(incoming(), schoolId, counterId)
+          && (!isModuleUnderMaintenance('student_management') || isPlatformOwner())
+          && incoming().id == existing().id
+          && incoming().schoolId == existing().schoolId
+          && incoming().sectionCode == existing().sectionCode
+          && incoming().admissionYear == existing().admissionYear
+          && incoming().lastSeq > existing().lastSeq
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeq', 'updatedAt', 'updatedByUid'])
+          && (
+            hasSchoolPermission(env, schoolId, 'manage_school_profile')
+            || (
+              hasSchoolPermission(env, schoolId, 'manage_students')
+              && hasSchoolPermission(env, schoolId, 'assign_subject_teachers')
+            )
+          );
+        allow delete: if false;
+      }
+
+      // Students: permanent Student ID and admission metadata are immutable server-side after creation.
+      // Principal may manage/promote school-wide.
+      // Class Masters may register/edit within their assigned class(es), and may transfer/promote
+      // students OUT of their assigned source class into any existing non-archived destination class
+      // strictly updating classId, updatedAt, lastPromotedAt, and lastPromotedByUid.
       match /students/{studentId} {
         allow get: if isValidEnv(env) && isValidId(studentId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
-        allow create: if isValidEnv(env) && isValidId(studentId) && isValidScopedDoc(incoming(), schoolId)
+        allow create: if isValidEnv(env) && isValidId(studentId)
+          && isValidStudentDoc(incoming(), schoolId, studentId)
           && (!isModuleUnderMaintenance('student_management') || isPlatformOwner())
+          && exists(classPath(env, schoolId, incoming().classId))
           && (
             hasSchoolPermission(env, schoolId, 'manage_school_profile')
             || (
@@ -736,14 +851,39 @@ service cloud.firestore {
               && isClassMasterForClass(env, schoolId, incoming().classId)
             )
           );
-        allow update: if isValidEnv(env) && isValidId(studentId) && isValidScopedDoc(incoming(), schoolId)
+        allow update: if isValidEnv(env) && isValidId(studentId)
+          && isValidStudentDoc(incoming(), schoolId, studentId)
           && (!isModuleUnderMaintenance('student_management') || isPlatformOwner())
+          && studentIdentityFieldsUnchanged()
           && (
-            hasSchoolPermission(env, schoolId, 'manage_school_profile')
+            // Branch 1: Principal / school-wide manager (non-immutable fields only).
+            (
+              hasSchoolPermission(env, schoolId, 'manage_school_profile')
+              && (
+                incoming().classId == existing().classId
+                || (
+                  exists(classPath(env, schoolId, incoming().classId))
+                  && (!('isArchived' in get(classPath(env, schoolId, incoming().classId)).data)
+                    || get(classPath(env, schoolId, incoming().classId)).data.isArchived != true)
+                )
+              )
+            )
+            // Branch 2: Class Master editing within their assigned class.
             || (
               hasSchoolPermission(env, schoolId, 'manage_students')
               && isClassMasterForClass(env, schoolId, existing().classId)
-              && isClassMasterForClass(env, schoolId, incoming().classId)
+              && incoming().classId == existing().classId
+            )
+            // Branch 3: Class Master promoting/transferring OUT of their assigned source class only.
+            || (
+              hasSchoolPermission(env, schoolId, 'manage_students')
+              && isClassMasterForClass(env, schoolId, existing().classId)
+              && incoming().classId != existing().classId
+              && exists(classPath(env, schoolId, incoming().classId))
+              && (!('isArchived' in get(classPath(env, schoolId, incoming().classId)).data)
+                || get(classPath(env, schoolId, incoming().classId)).data.isArchived != true)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['classId', 'updatedAt', 'lastPromotedAt', 'lastPromotedByUid'])
+              && (!('lastPromotedByUid' in incoming()) || incoming().lastPromotedByUid == request.auth.uid)
             )
           );
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(studentId);

@@ -99,6 +99,49 @@
       },
       "required": ["id", "schoolId"]
     },
+    "Student": {
+      "title": "Student Record",
+      "description": "Student identity with immutable permanent Student ID (SCHOOL-SECTION-ADMISSION_YEAR-SERIAL) and historical admission metadata separate from current class placement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentNumber": { "type": "string", "maxLength": 64 },
+        "fullName": { "type": "string", "maxLength": 160 },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Other", "Not specified"] },
+        "classId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["Active", "Transferred", "Graduated", "Inactive"] },
+        "admissionDate": { "type": "string", "maxLength": 32 },
+        "admissionYear": { "type": "number" },
+        "admissionSessionId": { "type": "string", "maxLength": 128 },
+        "admissionSessionName": { "type": "string", "maxLength": 120 },
+        "admissionSectionCode": { "type": "string", "maxLength": 12, "pattern": "^[A-Z0-9]+$" },
+        "admissionSectionName": { "type": "string", "maxLength": 120 },
+        "admissionClassId": { "type": "string", "maxLength": 128 },
+        "admissionClassName": { "type": "string", "maxLength": 120 },
+        "studentNumberSeq": { "type": "number" },
+        "lastPromotedAt": { "type": "string", "maxLength": 64 },
+        "lastPromotedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "schoolId", "studentNumber", "fullName", "gender", "classId", "status", "createdAt", "updatedAt"]
+    },
+    "StudentIdCounter": {
+      "title": "Atomic Student ID Serial Counter",
+      "description": "Strictly monotonic per-section per-admission-year serial counter (e.g. SCI_2024) used inside Firestore transactions to allocate collision-free permanent Student IDs.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 32, "pattern": "^[A-Z0-9]{1,12}_[0-9]{4}$" },
+        "schoolId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sectionCode": { "type": "string", "maxLength": 12, "pattern": "^[A-Z0-9]+$" },
+        "admissionYear": { "type": "number" },
+        "lastSeq": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 },
+        "updatedByUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["id", "schoolId", "sectionCode", "admissionYear", "lastSeq", "updatedAt"]
+    },
     "AcademicArm": {
       "title": "Academic Arm or Level",
       "description": "Reusable school-wide level/arm (e.g., SS 1 / SS1) shared across departments without duplication.",
@@ -213,8 +256,12 @@
       "description": "School subject catalog."
     },
     "/environments/{env}/schools/{schoolId}/students/{studentId}": {
-      "schema": { "$ref": "#/entities/AcademicRecord" },
-      "description": "Student profiles and active class placement."
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Student profiles with immutable permanent Student IDs and historical admission metadata, plus active class placement."
+    },
+    "/environments/{env}/schools/{schoolId}/student_id_counters/{counterId}": {
+      "schema": { "$ref": "#/entities/StudentIdCounter" },
+      "description": "Strictly monotonic atomic serial counters keyed by SECTION_ADMISSION_YEAR (e.g. SCI_2024)."
     },
     "/environments/{env}/schools/{schoolId}/exam_schedules/{scheduleId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },

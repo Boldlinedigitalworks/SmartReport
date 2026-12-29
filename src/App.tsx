@@ -25,20 +25,25 @@ import {
   PLATFORM_OWNER_EMAIL,
 } from './lib/firebase';
 import {
+  allocateStudentIdRange,
   appendPlatformAuditLog,
   deleteOwnerDirectMessage,
   deleteSchoolDoc,
+  executeBulkStudentPromotion,
+  fetchAllSchoolStudentsPaged,
   fetchClassAcademicRecords,
   fetchOwnerDirectMessages,
   fetchPlatformAuditLogs,
   fetchPlatformReleases,
   fetchPlatformSettings,
   fetchSchoolStudentCount,
+  fetchStudentIdCounters,
   fetchStudentsByClass,
   fetchSystemOwnerProfile,
   getUserSchoolLink,
   listRegistrationRequests,
   listSchoolsInEnv,
+  type BulkPromotionExecutionResult,
   loadHistoricalTermRecords,
   loadSchoolDataset,
   lookupInvitationByCode,
@@ -100,6 +105,8 @@ import type {
   SchoolRegistrationRequest,
   SoftwareRelease,
   StaffInvitationPublicRecord,
+  Student,
+  StudentIdCounter,
   SystemOwnerProfile,
 } from './types/smartreport';
 import {
@@ -204,6 +211,8 @@ function SmartReportApp() {
   const [totalStudentCount, setTotalStudentCount] = useState<number | null>(null);
   const [loadedClassIds, setLoadedClassIds] = useState<string[]>([]);
   const [loadingClassId, setLoadingClassId] = useState<string | null>(null);
+  const [studentIdCounters, setStudentIdCounters] = useState<StudentIdCounter[]>([]);
+  const countersLoadedSchoolRef = useRef<string | null>(null);
   const loadedClassIdsRef = useRef<Set<string>>(new Set());
   const inFlightClassLoadRef = useRef<Map<string, Promise<void>>>(new Map());
   const refreshingRef = useRef(false);
@@ -628,6 +637,8 @@ function SmartReportApp() {
   useEffect(() => {
     loadedClassIdsRef.current = new Set();
     inFlightClassLoadRef.current = new Map();
+    countersLoadedSchoolRef.current = null;
+    setStudentIdCounters([]);
     setLoadedClassIds([]);
     setLoadingClassId(null);
     if (viewMode !== 'school' || !activeEnv || !activeSchoolId || !authUid) {
@@ -710,6 +721,160 @@ function SmartReportApp() {
       return task;
     },
     [activeEnv, activeSchoolId, activeTermId, canViewUnpublishedReportCards]
+  );
+
+  // Lazily load atomic Student ID counters only when opening Students or Promotion (0 reads on login).
+  useEffect(() => {
+    if (
+      viewMode !== 'school' ||
+      !activeEnv ||
+      !activeSchoolId ||
+      (schoolSection !== 'students' && schoolSection !== 'promotions')
+    ) {
+      return;
+    }
+    if (countersLoadedSchoolRef.current === activeSchoolId) return;
+    let active = true;
+    countersLoadedSchoolRef.current = activeSchoolId;
+    void fetchStudentIdCounters(activeEnv, activeSchoolId)
+      .then((list) => {
+        if (!active) return;
+        setStudentIdCounters(list);
+      })
+      .catch(() => {
+        if (active) countersLoadedSchoolRef.current = null;
+      });
+    return () => {
+      active = false;
+    };
+  }, [viewMode, activeEnv, activeSchoolId, schoolSection]);
+
+  const handleAllocateStudentIds = useCallback(
+    async (params: {
+      sectionCode: string;
+      admissionYear: number;
+      count: number;
+      seedFloor?: number;
+    }) => {
+      if (!activeDataset || !firebaseUser) {
+        throw new Error('Sign in with an active school session to allocate Student IDs.');
+      }
+      const alloc = await allocateStudentIdRange({
+        env: activeDataset.school.environment,
+        schoolId: activeDataset.school.id,
+        schoolCode: activeDataset.school.code,
+        sectionCode: params.sectionCode,
+        admissionYear: params.admissionYear,
+        count: params.count,
+        actorUid: firebaseUser.uid,
+        seedFloor: params.seedFloor,
+      });
+      setStudentIdCounters((prev) => {
+        const now = new Date().toISOString();
+        const nextCounter: StudentIdCounter = {
+          id: alloc.counterId,
+          schoolId: activeDataset.school.id,
+          sectionCode: params.sectionCode.trim().toUpperCase(),
+          admissionYear: params.admissionYear,
+          lastSeq: alloc.endSeq,
+          updatedAt: now,
+          updatedByUid: firebaseUser.uid,
+        };
+        const rest = prev.filter((c) => c.id !== alloc.counterId);
+        return [...rest, nextCounter];
+      });
+      return alloc;
+    },
+    [activeDataset, firebaseUser]
+  );
+
+  const handleLoadFullStudentRegistry = useCallback(
+    async (options: {
+      onProgress: (loaded: number) => void;
+      shouldCancel: () => boolean;
+    }) => {
+      if (!activeEnv || !activeSchoolId) return null;
+      const result = await fetchAllSchoolStudentsPaged({
+        env: activeEnv,
+        schoolId: activeSchoolId,
+        pageSize: 500,
+        onProgress: options.onProgress,
+        shouldCancel: options.shouldCancel,
+      });
+      setActiveDataset((prev) => {
+        if (!prev || prev.school.id !== activeSchoolId) return prev;
+        const byId = new Map(prev.students.map((s) => [s.id, s]));
+        for (const s of result.students) byId.set(s.id, s);
+        const merged = Array.from(byId.values()).sort((a, b) =>
+          (a.fullName ?? '').trim().localeCompare((b.fullName ?? '').trim(), undefined, {
+            sensitivity: 'base',
+          })
+        );
+        return { ...prev, students: merged };
+      });
+      if (!result.cancelled && !result.truncated) {
+        setTotalStudentCount(result.students.length);
+      }
+      return {
+        loaded: result.students.length,
+        cancelled: result.cancelled,
+        truncated: result.truncated,
+      };
+    },
+    [activeEnv, activeSchoolId]
+  );
+
+  const handlePromoteStudents = useCallback(
+    async (params: {
+      sourceClassId: string;
+      destinationClassId: string;
+      studentsToMove: Student[];
+      totalInSource: number;
+      remainingInSource: number;
+      reason?: string;
+      operationId?: string;
+      onProgress?: (progress: {
+        batchesCompleted: number;
+        batchesTotal: number;
+        movedCount: number;
+        totalToMove: number;
+      }) => void;
+    }): Promise<BulkPromotionExecutionResult> => {
+      if (!activeDataset || !firebaseUser || !currentActorMember) {
+        throw new Error('Active authenticated school session is required for student promotions.');
+      }
+      const sourceCls = activeDataset.classes.find((c) => c.id === params.sourceClassId);
+      const destCls = activeDataset.classes.find((c) => c.id === params.destinationClassId);
+      const result = await executeBulkStudentPromotion({
+        env: activeDataset.school.environment,
+        schoolId: activeDataset.school.id,
+        sourceClassId: params.sourceClassId,
+        sourceClassName: sourceCls?.name ?? params.sourceClassId,
+        destinationClassId: params.destinationClassId,
+        destinationClassName: destCls?.name ?? params.destinationClassId,
+        studentsToMove: params.studentsToMove,
+        totalInSource: params.totalInSource,
+        remainingInSource: params.remainingInSource,
+        actorUid: firebaseUser.uid,
+        actorName: currentActorMember.displayName,
+        actorRole: resolveStaffDisplayRole(currentActorMember),
+        reason: params.reason,
+        operationId: params.operationId,
+        onProgress: params.onProgress,
+      });
+      if (result.movedStudents.length > 0) {
+        const movedById = new Map(result.movedStudents.map((s) => [s.id, s]));
+        setActiveDataset((prev) => {
+          if (!prev || prev.school.id !== activeDataset.school.id) return prev;
+          return {
+            ...prev,
+            students: prev.students.map((s) => movedById.get(s.id) ?? s),
+          };
+        });
+      }
+      return result;
+    },
+    [activeDataset, firebaseUser, currentActorMember]
   );
 
   useEffect(() => {
@@ -1616,6 +1781,8 @@ function SmartReportApp() {
       setPlatformSettings(settings);
       if (refreshedCount !== null) setTotalStudentCount(refreshedCount);
       loadedClassIdsRef.current = new Set();
+      countersLoadedSchoolRef.current = null;
+      setStudentIdCounters([]);
       setLoadedClassIds([]);
       if (!ds) {
         setWorkspaceNotice({
@@ -2142,7 +2309,11 @@ function SmartReportApp() {
         totalStudentCount={totalStudentCount}
         loadedClassIds={loadedClassIds}
         loadingClassId={loadingClassId}
+        studentIdCounters={studentIdCounters}
         onLoadClassData={handleLoadClassData}
+        onAllocateStudentIds={handleAllocateStudentIds}
+        onLoadFullStudentRegistry={handleLoadFullStudentRegistry}
+        onPromoteStudents={handlePromoteStudents}
         historicalRecordsLoaded={historicalLoadedSchoolId === activeDataset.school.id}
         onLoadHistoricalRecords={async () => {
           const schId = activeDataset.school.id;

@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getCountFromServer,
   getDoc,
   getDocs,
@@ -9,10 +10,15 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
@@ -84,6 +90,7 @@ import type {
   SoftwareRelease,
   StaffInvitationPublicRecord,
   Student,
+  StudentIdCounter,
   Subject,
   SubjectTeacherAssignment,
   SystemOwnerProfile,
@@ -111,6 +118,12 @@ import {
   shouldTreatMissingDocAsDeleted,
 } from '../utils/syncState';
 import { makeUniqueId, sha256Hex } from '../utils/security';
+import {
+  buildStudentIdCounterId,
+  formatPermanentStudentId,
+  normalizeSectionCodeForStudentId,
+} from '../utils/academicEngine';
+import { partitionPromotionBatches } from '../utils/studentRegistry';
 
 const SCHOOL_PAGE_LIMIT = 150;
 
@@ -1144,6 +1157,364 @@ export async function fetchStudentsByClassIds(
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, `${root}/students`);
   }
+}
+
+/**
+ * Fetches existing Student ID counters for a school so registration previews can reflect
+ * real atomic sequence positions without scanning the entire students collection.
+ */
+export async function fetchStudentIdCounters(
+  env: PlatformEnvironment,
+  schoolId: string
+): Promise<StudentIdCounter[]> {
+  const root = schoolRootPath(env, schoolId);
+  try {
+    const snap = await getDocs(
+      query(collection(db, `${root}/student_id_counters`), limit(200))
+    );
+    return snap.docs.map((d) => d.data() as StudentIdCounter);
+  } catch (error) {
+    console.warn('Unable to load student_id_counters:', error);
+    return [];
+  }
+}
+
+/**
+ * Atomically allocates a contiguous range of sequential serial numbers for a specific
+ * `(sectionCode, admissionYear)` counter document using a Firestore transaction.
+ * Guarantees uniqueness across simultaneous registrations and never reuses numbers.
+ */
+export async function allocateStudentIdRange(params: {
+  env: PlatformEnvironment;
+  schoolId: string;
+  schoolCode: string;
+  sectionCode: string;
+  admissionYear: number;
+  count: number;
+  actorUid: string;
+  seedFloor?: number;
+}): Promise<{
+  counterId: string;
+  startSeq: number;
+  endSeq: number;
+  serials: number[];
+  studentNumbers: string[];
+}> {
+  const count = Math.floor(params.count);
+  if (!Number.isFinite(count) || count < 1 || count > 5000) {
+    throw new Error('Student ID allocation count must be between 1 and 5,000.');
+  }
+  const normalizedSection = normalizeSectionCodeForStudentId(params.sectionCode);
+  const year = Math.floor(params.admissionYear);
+  const counterId = buildStudentIdCounterId(normalizedSection, year);
+  const root = schoolRootPath(params.env, params.schoolId);
+  const counterPath = `${root}/student_id_counters/${counterId}`;
+  const counterRef = doc(db, `${root}/student_id_counters`, counterId);
+  const seedFloor = Math.max(0, Math.floor(params.seedFloor ?? 0));
+
+  try {
+    const result = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(counterRef);
+      const currentLastSeq = snap.exists()
+        ? Math.max(0, Math.floor(Number((snap.data() as Partial<StudentIdCounter>).lastSeq ?? 0)))
+        : 0;
+      const effectiveBase = Math.max(currentLastSeq, seedFloor);
+      const nextLastSeq = effectiveBase + count;
+      const now = new Date().toISOString();
+
+      const payload: StudentIdCounter = {
+        id: counterId,
+        schoolId: params.schoolId,
+        sectionCode: normalizedSection,
+        admissionYear: year,
+        lastSeq: nextLastSeq,
+        updatedAt: now,
+        updatedByUid: params.actorUid,
+      };
+
+      if (snap.exists()) {
+        tx.update(counterRef, stripUndefined({
+          lastSeq: nextLastSeq,
+          updatedAt: now,
+          updatedByUid: params.actorUid,
+        }));
+      } else {
+        tx.set(counterRef, stripUndefined(payload));
+      }
+
+      return {
+        startSeq: effectiveBase + 1,
+        endSeq: nextLastSeq,
+      };
+    });
+
+    const serials: number[] = [];
+    const studentNumbers: string[] = [];
+    for (let seq = result.startSeq; seq <= result.endSeq; seq += 1) {
+      serials.push(seq);
+      studentNumbers.push(
+        formatPermanentStudentId({
+          schoolCode: params.schoolCode,
+          sectionCode: normalizedSection,
+          admissionYear: year,
+          serial: seq,
+        })
+      );
+    }
+
+    return {
+      counterId,
+      startSeq: result.startSeq,
+      endSeq: result.endSeq,
+      serials,
+      studentNumbers,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, counterPath);
+  }
+}
+
+/**
+ * Explicitly loads the full school-wide students registry in deterministic cursor-paginated
+ * chunks of 500 (ordered by documentId) for the Principal's Master Students Registry.
+ * Supports live progress reporting and cooperative cancellation to protect Spark daily quota.
+ */
+export async function fetchAllSchoolStudentsPaged(params: {
+  env: PlatformEnvironment;
+  schoolId: string;
+  pageSize?: number;
+  maxDocs?: number;
+  onProgress?: (loaded: number) => void;
+  shouldCancel?: () => boolean;
+}): Promise<{ students: Student[]; cancelled: boolean; truncated: boolean }> {
+  const root = schoolRootPath(params.env, params.schoolId);
+  const pageSize = Math.max(50, Math.min(500, Math.floor(params.pageSize ?? 500)));
+  const maxDocs = Math.max(pageSize, Math.floor(params.maxDocs ?? 15000));
+  const collected: Student[] = [];
+  let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+  let cancelled = false;
+  let truncated = false;
+
+  try {
+    while (collected.length < maxDocs) {
+      if (params.shouldCancel?.()) {
+        cancelled = true;
+        break;
+      }
+      const q: Query<DocumentData> = lastDoc
+        ? query(
+            collection(db, `${root}/students`),
+            orderBy(documentId()),
+            startAfter(lastDoc),
+            limit(pageSize)
+          )
+        : query(
+            collection(db, `${root}/students`),
+            orderBy(documentId()),
+            limit(pageSize)
+          );
+      const snap = await getDocs(q);
+      if (snap.empty) break;
+      for (const d of snap.docs) {
+        collected.push(d.data() as Student);
+      }
+      lastDoc = snap.docs[snap.docs.length - 1];
+      params.onProgress?.(collected.length);
+      if (snap.docs.length < pageSize) break;
+      if (collected.length >= maxDocs) {
+        truncated = true;
+        break;
+      }
+    }
+
+    collected.sort((a, b) =>
+      (a.fullName ?? '').trim().localeCompare((b.fullName ?? '').trim(), undefined, {
+        sensitivity: 'base',
+      })
+    );
+    return { students: collected, cancelled, truncated };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `${root}/students`);
+  }
+}
+
+export interface BulkPromotionExecutionResult {
+  operationId: string;
+  movedStudents: Student[];
+  skippedAlreadyInDestinationIds: string[];
+  failedStudents: Student[];
+  batchesCompleted: number;
+  batchesTotal: number;
+  auditLogIds: string[];
+  promotedAt: string;
+  errorMessage?: string;
+}
+
+/**
+ * Executes a recoverable, duplicate-safe bulk student promotion / class transfer in safe
+ * 380-document Firestore writeBatches.
+ * - Updates ONLY `classId`, `updatedAt`, `lastPromotedAt`, `lastPromotedByUid`.
+ * - Never modifies permanent `studentNumber` or any historical admission metadata.
+ * - Skips students already located in `destinationClassId` for safe retry.
+ * - Writes immutable `audit_logs` records for completed operations and partial failures.
+ */
+export async function executeBulkStudentPromotion(params: {
+  env: PlatformEnvironment;
+  schoolId: string;
+  sourceClassId: string;
+  sourceClassName: string;
+  destinationClassId: string;
+  destinationClassName: string;
+  studentsToMove: Student[];
+  totalInSource: number;
+  remainingInSource: number;
+  actorUid: string;
+  actorName: string;
+  actorRole: string;
+  reason?: string;
+  operationId?: string;
+  onProgress?: (progress: {
+    batchesCompleted: number;
+    batchesTotal: number;
+    movedCount: number;
+    totalToMove: number;
+  }) => void;
+}): Promise<BulkPromotionExecutionResult> {
+  const root = schoolRootPath(params.env, params.schoolId);
+  const operationId = params.operationId || makeUniqueId('promo');
+  const promotedAt = new Date().toISOString();
+
+  const deduped = new Map<string, Student>();
+  for (const stu of params.studentsToMove) {
+    if (stu?.id) deduped.set(stu.id, stu);
+  }
+  const uniqueStudents = Array.from(deduped.values());
+  const skippedAlreadyInDestinationIds: string[] = [];
+  const pendingStudents: Student[] = [];
+
+  for (const stu of uniqueStudents) {
+    if (stu.classId === params.destinationClassId) {
+      skippedAlreadyInDestinationIds.push(stu.id);
+    } else if (stu.classId === params.sourceClassId) {
+      pendingStudents.push(stu);
+    }
+  }
+
+  const chunks = partitionPromotionBatches(pendingStudents, 380);
+  const movedStudents: Student[] = [];
+  const failedStudents: Student[] = [];
+  const auditLogIds: string[] = [];
+  let batchesCompleted = 0;
+  let errorMessage: string | undefined;
+
+  const formatSampleNumbers = (list: Student[], cap = 12): string => {
+    const slice = list.slice(0, cap).map((s) => s.studentNumber).join(', ');
+    return list.length > cap ? `${slice} (+${list.length - cap} more)` : slice;
+  };
+
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i];
+    const batchAuditId = makeUniqueId('aud');
+    const batch = writeBatch(db);
+
+    for (const stu of chunk) {
+      const ref = doc(db, `${root}/students`, stu.id);
+      batch.update(
+        ref,
+        stripUndefined({
+          classId: params.destinationClassId,
+          updatedAt: promotedAt,
+          lastPromotedAt: promotedAt,
+          lastPromotedByUid: params.actorUid,
+        })
+      );
+    }
+
+    const batchAudit: AuditLogEntry = {
+      id: batchAuditId,
+      scope: 'school',
+      environment: params.env,
+      schoolId: params.schoolId,
+      actorUid: params.actorUid,
+      actorName: params.actorName,
+      actorRole: params.actorRole,
+      action:
+        chunks.length > 1
+          ? `Bulk Student Promotion (Batch ${i + 1}/${chunks.length})`
+          : 'Bulk Student Promotion',
+      targetType: 'student_promotion',
+      targetId: operationId,
+      previousValue: `${params.sourceClassName} (${params.totalInSource} total)`,
+      newValue: `${params.destinationClassName} (${chunk.length} moved, ${params.remainingInSource} remaining in source)`,
+      reason: `${params.reason?.trim() ? `${params.reason.trim()} — ` : ''}Students: ${formatSampleNumbers(chunk)}`,
+      timestamp: promotedAt,
+    };
+    batch.set(doc(db, `${root}/audit_logs`, batchAuditId), stripUndefined(batchAudit));
+
+    try {
+      await batch.commit();
+      batchesCompleted += 1;
+      auditLogIds.push(batchAuditId);
+      for (const stu of chunk) {
+        movedStudents.push({
+          ...stu,
+          classId: params.destinationClassId,
+          updatedAt: promotedAt,
+          lastPromotedAt: promotedAt,
+          lastPromotedByUid: params.actorUid,
+        });
+      }
+      params.onProgress?.({
+        batchesCompleted,
+        batchesTotal: chunks.length,
+        movedCount: movedStudents.length,
+        totalToMove: pendingStudents.length,
+      });
+    } catch (error) {
+      const rawMsg = error instanceof Error ? error.message : 'Batch commit failed.';
+      errorMessage = rawMsg;
+      for (let j = i; j < chunks.length; j += 1) {
+        failedStudents.push(...chunks[j]);
+      }
+      // Best-effort immutable audit record documenting the partial failure for safe recovery.
+      const failAuditId = makeUniqueId('aud');
+      const failAudit: AuditLogEntry = {
+        id: failAuditId,
+        scope: 'school',
+        environment: params.env,
+        schoolId: params.schoolId,
+        actorUid: params.actorUid,
+        actorName: params.actorName,
+        actorRole: params.actorRole,
+        action: 'Bulk Student Promotion (Partial Failure)',
+        targetType: 'student_promotion',
+        targetId: operationId,
+        previousValue: `${params.sourceClassName} -> ${params.destinationClassName}`,
+        newValue: `${movedStudents.length} moved, ${failedStudents.length} pending retry (${batchesCompleted}/${chunks.length} batches)`,
+        reason: `Error: ${rawMsg.slice(0, 220)}. Pending: ${formatSampleNumbers(failedStudents, 8)}`,
+        timestamp: new Date().toISOString(),
+      };
+      try {
+        await setDoc(doc(db, `${root}/audit_logs`, failAuditId), stripUndefined(failAudit));
+        auditLogIds.push(failAuditId);
+      } catch {
+        // Ignore secondary audit failure if offline / permission denied
+      }
+      break;
+    }
+  }
+
+  return {
+    operationId,
+    movedStudents,
+    skippedAlreadyInDestinationIds,
+    failedStudents,
+    batchesCompleted,
+    batchesTotal: chunks.length,
+    auditLogIds,
+    promotedAt,
+    errorMessage,
+  };
 }
 
 /**
