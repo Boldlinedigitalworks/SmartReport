@@ -59,7 +59,7 @@ export function AcademicStructurePanel(props: {
   onSaveDepartment: (dept: Department, previous?: Department) => Promise<void> | void;
   onDeleteDepartment: (dept: Department) => Promise<void> | void;
   onSaveArm: (arm: AcademicArm, previous?: AcademicArm) => Promise<void> | void;
-  onDeleteArm: (arm: AcademicArm) => Promise<void> | void;
+  onDeleteArm: (arm: AcademicArm) => Promise<boolean | void> | boolean | void;
   onSaveSubject: (subject: Subject, previous?: Subject) => Promise<void> | void;
   onSaveSubjectsBulk: (subjects: Subject[]) => Promise<void> | void;
   onSaveClassSubjects: (cls: SchoolClass, previousSubjectIds: string[]) => Promise<void> | void;
@@ -319,7 +319,11 @@ export function AcademicStructurePanel(props: {
     setDeletingArm(true);
     setError('');
     try {
-      await props.onDeleteArm(pendingDeleteArm);
+      const ok = await props.onDeleteArm(pendingDeleteArm);
+      if (ok === false) {
+        setPendingDeleteArm(null);
+        return;
+      }
       if (editingArmId === pendingDeleteArm.id) {
         setEditingArmId(null);
       }

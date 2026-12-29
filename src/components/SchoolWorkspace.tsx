@@ -2651,7 +2651,7 @@ export function SchoolWorkspace({
     );
   };
 
-  const handleDeleteArm = (arm: AcademicArm) => {
+  const handleDeleteArm = async (arm: AcademicArm): Promise<boolean> => {
     const nextArms = dataset.arms.filter((a) => a.id !== arm.id);
     const activeArmNames = nextArms.filter((a) => a.isActive !== false).map((a) => a.name);
     const aud = makeAudit(
@@ -2662,7 +2662,7 @@ export function SchoolWorkspace({
       `${arm.code} — ${arm.name} (${arm.isActive !== false ? 'Active' : 'Inactive'})`,
       'Deleted'
     );
-    onMutateDataset(
+    const result = await onMutateDataset(
       {
         ...dataset,
         school: { ...dataset.school, configuredArms: activeArmNames, updatedAt: aud.timestamp },
@@ -2671,8 +2671,10 @@ export function SchoolWorkspace({
       },
       [{ sub: 'audit_logs', doc: aud }],
       { configuredArms: activeArmNames },
-      [{ sub: 'arms', id: arm.id }]
+      [{ sub: 'arms', id: arm.id }],
+      { commitBeforeOptimistic: true }
     );
+    return result !== false;
   };
 
   const handleArchiveClass = async (classId: string, reason: string): Promise<boolean> => {
