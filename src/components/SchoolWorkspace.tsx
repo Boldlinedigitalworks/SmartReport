@@ -2651,6 +2651,30 @@ export function SchoolWorkspace({
     );
   };
 
+  const handleDeleteArm = (arm: AcademicArm) => {
+    const nextArms = dataset.arms.filter((a) => a.id !== arm.id);
+    const activeArmNames = nextArms.filter((a) => a.isActive !== false).map((a) => a.name);
+    const aud = makeAudit(
+      'Deleted Unused Arm / Level',
+      'arm',
+      arm.id,
+      `${arm.code} — ${arm.name}`,
+      `${arm.code} — ${arm.name} (${arm.isActive !== false ? 'Active' : 'Inactive'})`,
+      'Deleted'
+    );
+    onMutateDataset(
+      {
+        ...dataset,
+        school: { ...dataset.school, configuredArms: activeArmNames, updatedAt: aud.timestamp },
+        arms: nextArms,
+        auditLogs: [aud, ...dataset.auditLogs],
+      },
+      [{ sub: 'audit_logs', doc: aud }],
+      { configuredArms: activeArmNames },
+      [{ sub: 'arms', id: arm.id }]
+    );
+  };
+
   const handleArchiveClass = async (classId: string, reason: string): Promise<boolean> => {
     const plan = planSafeClassArchival(
       dataset,
@@ -3762,6 +3786,7 @@ export function SchoolWorkspace({
               onSaveDepartment={handleSaveDepartment}
               onDeleteDepartment={handleDeleteDepartment}
               onSaveArm={handleSaveArm}
+              onDeleteArm={handleDeleteArm}
               onSaveSubject={handleSaveSubject}
               onSaveSubjectsBulk={handleSaveSubjectsBulk}
               onSaveClassSubjects={handleSaveClassSubjects}
@@ -3777,6 +3802,7 @@ export function SchoolWorkspace({
               onSaveDepartment={handleSaveDepartment}
               onDeleteDepartment={handleDeleteDepartment}
               onSaveArm={handleSaveArm}
+              onDeleteArm={handleDeleteArm}
               onSaveSubject={handleSaveSubject}
               onSaveSubjectsBulk={handleSaveSubjectsBulk}
               onSaveClassSubjects={handleSaveClassSubjects}
@@ -3793,6 +3819,7 @@ export function SchoolWorkspace({
                 onSaveDepartment={handleSaveDepartment}
                 onDeleteDepartment={handleDeleteDepartment}
                 onSaveArm={handleSaveArm}
+                onDeleteArm={handleDeleteArm}
                 onSaveSubject={handleSaveSubject}
                 onSaveSubjectsBulk={handleSaveSubjectsBulk}
                 onSaveClassSubjects={handleSaveClassSubjects}
@@ -3825,6 +3852,7 @@ export function SchoolWorkspace({
                     onSaveDepartment={handleSaveDepartment}
                     onDeleteDepartment={handleDeleteDepartment}
                     onSaveArm={handleSaveArm}
+                    onDeleteArm={handleDeleteArm}
                     onSaveSubject={handleSaveSubject}
                     onSaveSubjectsBulk={handleSaveSubjectsBulk}
                     onSaveClassSubjects={handleSaveClassSubjects}

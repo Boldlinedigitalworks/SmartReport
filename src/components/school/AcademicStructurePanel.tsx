@@ -59,6 +59,7 @@ export function AcademicStructurePanel(props: {
   onSaveDepartment: (dept: Department, previous?: Department) => Promise<void> | void;
   onDeleteDepartment: (dept: Department) => Promise<void> | void;
   onSaveArm: (arm: AcademicArm, previous?: AcademicArm) => Promise<void> | void;
+  onDeleteArm: (arm: AcademicArm) => Promise<void> | void;
   onSaveSubject: (subject: Subject, previous?: Subject) => Promise<void> | void;
   onSaveSubjectsBulk: (subjects: Subject[]) => Promise<void> | void;
   onSaveClassSubjects: (cls: SchoolClass, previousSubjectIds: string[]) => Promise<void> | void;
@@ -97,6 +98,8 @@ export function AcademicStructurePanel(props: {
   const [editingArmId, setEditingArmId] = useState<string | null>(null);
   const [editArmName, setEditArmName] = useState('');
   const [editArmCode, setEditArmCode] = useState('');
+  const [pendingDeleteArm, setPendingDeleteArm] = useState<AcademicArm | null>(null);
+  const [deletingArm, setDeletingArm] = useState(false);
 
   // C. All Subjects — Central Subject Catalogue
   const [subCode, setSubCode] = useState('');
@@ -293,10 +296,38 @@ export function AcademicStructurePanel(props: {
     flash(`Updated arm/level "${name}" (${code}).`);
   };
 
-  const handleToggleArmActive = async (arm: AcademicArm) => {
-    const nextActive = !isEntityActive(arm);
-    await props.onSaveArm({ ...arm, isActive: nextActive, updatedAt: new Date().toISOString() }, arm);
-    flash(`${arm.name} marked ${nextActive ? 'Active' : 'Inactive'}.`);
+  const handleRequestDeleteArm = (arm: AcademicArm) => {
+    setError('');
+    const usingClasses = props.dataset.classes.filter(
+      (c) => c.armId === arm.id || (!c.armId && c.arm === arm.name)
+    );
+    const deps = getHistoricalDependencies(props.dataset, 'arm', arm.id);
+    if (usingClasses.length > 0 || deps.hasDependencies) {
+      const reasons = deps.hasDependencies
+        ? deps.reasons.join(', ')
+        : `${usingClasses.length} class(es) using this arm`;
+      setError(
+        `Cannot delete "${arm.name}" (${arm.code}) because it is currently used by ${reasons}. Remove or reassign those classes first to preserve historical records.`
+      );
+      return;
+    }
+    setPendingDeleteArm(arm);
+  };
+
+  const handleConfirmDeleteArm = async () => {
+    if (!pendingDeleteArm) return;
+    setDeletingArm(true);
+    setError('');
+    try {
+      await props.onDeleteArm(pendingDeleteArm);
+      if (editingArmId === pendingDeleteArm.id) {
+        setEditingArmId(null);
+      }
+      flash(`Deleted arm/level "${pendingDeleteArm.name}" (${pendingDeleteArm.code}).`);
+      setPendingDeleteArm(null);
+    } finally {
+      setDeletingArm(false);
+    }
   };
 
   // --- Handlers: C. Central Subject Catalogue ---
@@ -867,10 +898,12 @@ export function AcademicStructurePanel(props: {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => void handleToggleArmActive(arm)}
-                                className="font-semibold text-slate-600 hover:underline"
+                                onClick={() => handleRequestDeleteArm(arm)}
+                                className="inline-flex items-center gap-1 font-semibold text-red-600 hover:text-red-700 hover:underline"
+                                aria-label={`Delete ${arm.name}`}
                               >
-                                {active ? 'Deactivate' : 'Activate'}
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                Delete
                               </button>
                             </>
                           )}
@@ -1468,6 +1501,49 @@ export function AcademicStructurePanel(props: {
         onConfirmDiscard={cfgGuard.handleConfirmDiscard}
         onContinueEditing={cfgGuard.handleContinueEditing}
       />
+
+      {pendingDeleteArm && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-arm-modal-title"
+        >
+          <div className="bg-white rounded-xl border border-slate-200 shadow-xl max-w-md w-full p-5 space-y-4">
+            <div className="space-y-1">
+              <h3 id="delete-arm-modal-title" className="text-base font-bold text-slate-950">
+                Delete Arm / Level?
+              </h3>
+              <p className="text-xs text-slate-600">
+                Are you sure you want to permanently delete{' '}
+                <strong className="text-slate-900">
+                  {pendingDeleteArm.name} ({pendingDeleteArm.code})
+                </strong>{' '}
+                from your reusable school-wide arms/levels? This action cannot be undone.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={deletingArm}
+                onClick={() => setPendingDeleteArm(null)}
+                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingArm}
+                onClick={() => void handleConfirmDeleteArm()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                {deletingArm ? 'Deleting...' : 'Delete Arm / Level'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

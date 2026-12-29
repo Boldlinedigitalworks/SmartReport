@@ -769,7 +769,7 @@ service cloud.firestore {
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow create, update: if isValidEnv(env) && isValidId(armId) && isValidScopedDoc(incoming(), schoolId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments') || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
-        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(armId);
+        allow delete: if (isPlatformOwner() || isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments') || hasSchoolPermission(env, schoolId, 'manage_classes_subjects')) && isValidEnv(env) && isValidId(armId);
       }
 
       // Classes (permanent IDs; reusable abbreviations across Sections allowed; optional classLevel & dynamic streamArm)
