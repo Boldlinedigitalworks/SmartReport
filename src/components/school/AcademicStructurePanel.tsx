@@ -23,6 +23,7 @@ import {
   sortSubjectsByPriority,
 } from '../../utils/academicEngine';
 import {
+  formatClassHierarchyLabel,
   getClassesUsingSubject,
   getHistoricalDependencies,
   isDuplicateArm,
@@ -30,6 +31,7 @@ import {
   isDuplicateSubject,
   isEntityActive,
   normalizeCode,
+  resolveClassParts,
 } from '../../utils/academicStructure';
 import { makeUniqueId } from '../../utils/security';
 import { formatCodeUppercase } from '../../utils/formatting';
@@ -663,7 +665,16 @@ export function AcademicStructurePanel(props: {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {sortedDepartments.map((dept) => {
               const active = isEntityActive(dept);
-              const linkedClasses = props.dataset.classes.filter((c) => c.departmentId === dept.id);
+              const linkedClasses = props.dataset.classes.filter(
+                (c) => resolveClassParts(c, props.dataset.departments).departmentId === dept.id
+              );
+              const linkedClassIds = new Set(linkedClasses.map((c) => c.id));
+              const linkedStudentsCount = props.dataset.students.filter((s) =>
+                linkedClassIds.has(s.classId)
+              ).length;
+              const linkedSubjectsCount = props.dataset.subjects.filter((sub) =>
+                subjectBelongsToDept(sub, dept.id)
+              ).length;
               const isEditing = editingDeptId === dept.id;
               return (
                 <div
@@ -757,11 +768,34 @@ export function AcademicStructurePanel(props: {
                       )}
                     </div>
                   )}
-                  <div className="text-xs text-slate-600 pt-2 border-t border-slate-200">
-                    <span className="font-semibold">Classes ({linkedClasses.length}):</span>{' '}
-                    {linkedClasses.length
-                      ? linkedClasses.map((c) => formatClassFullLabel(c.name, c.arm)).join(', ')
-                      : 'None assigned yet'}
+                  <div className="text-xs text-slate-600 pt-2 border-t border-slate-200 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-medium text-slate-700">
+                      <span>
+                        Classes: <strong className="font-mono text-slate-950">{linkedClasses.length}</strong>
+                      </span>
+                      <span>
+                        Students: <strong className="font-mono text-slate-950">{linkedStudentsCount}</strong>
+                      </span>
+                      <span>
+                        Subjects: <strong className="font-mono text-slate-950">{linkedSubjectsCount}</strong>
+                      </span>
+                    </div>
+                    <div>
+                      <span className="font-semibold">Registered Classes:</span>{' '}
+                      {linkedClasses.length
+                        ? linkedClasses
+                            .map((c) => {
+                              const p = resolveClassParts(c, props.dataset.departments);
+                              const armLabel = p.streamArm
+                                ? /^arm\s+/i.test(p.streamArm)
+                                  ? ` / ${p.streamArm}`
+                                  : ` / Arm ${p.streamArm}`
+                                : '';
+                              return `${p.classLevel}${armLabel}${p.code ? ` (${p.code})` : ''}`;
+                            })
+                            .join(', ')
+                        : 'None assigned yet'}
+                    </div>
                   </div>
                 </div>
               );
@@ -864,7 +898,7 @@ export function AcademicStructurePanel(props: {
                       <td className="py-2.5 px-3 text-xs text-slate-600">
                         {usingClasses.length
                           ? usingClasses
-                              .map((c) => formatClassFullLabel(c.name, undefined, c.departmentCode))
+                              .map((c) => formatClassHierarchyLabel(c, props.dataset.departments))
                               .join(', ')
                           : 'Not yet assigned'}
                       </td>

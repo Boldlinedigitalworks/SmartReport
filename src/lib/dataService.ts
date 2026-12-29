@@ -107,6 +107,7 @@ import {
   DEFAULT_REMARK_BANDS,
   mergePlatformSettingsDefaults,
 } from '../utils/defaults';
+import { resolveSchoolArms } from '../utils/academicStructure';
 import { ROLE_TEMPLATE_PERMISSIONS } from '../utils/permissions';
 import { buildTargetedNotification } from '../utils/notifications';
 import { resolveActivationRecoveryAction } from '../utils/activationRecovery';
@@ -1029,22 +1030,18 @@ export async function loadSchoolDataset(
       (a.fullName ?? '').trim().localeCompare((b.fullName ?? '').trim(), undefined, { sensitivity: 'base' })
     );
 
-    const arms: AcademicArm[] =
-      armsRaw.length > 0
-        ? armsRaw
-        : (school.configuredArms?.length ? school.configuredArms : DEFAULT_CLASS_ARMS).map((label) => ({
-            id: `arm_${label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
-            schoolId: school.id,
-            name: label.trim(),
-            code: label.trim().toUpperCase().replace(/\s+/g, ''),
-            isActive: true,
-            createdAt: school.createdAt,
-          }));
+    const { arms, configuredArms } = resolveSchoolArms({
+      armsRaw,
+      configuredArms: school.configuredArms,
+      schoolId: school.id,
+      schoolCreatedAt: school.createdAt,
+      defaultArms: DEFAULT_CLASS_ARMS,
+    });
 
     return {
       school: {
         ...school,
-        configuredArms: school.configuredArms?.length ? school.configuredArms : [...DEFAULT_CLASS_ARMS],
+        configuredArms,
       },
       members,
       invitations,
@@ -1656,7 +1653,7 @@ export function subscribeToSchoolDataset(
           {
             school: {
               ...school,
-              configuredArms: school.configuredArms?.length
+              configuredArms: Array.isArray(school.configuredArms)
                 ? school.configuredArms
                 : [...DEFAULT_CLASS_ARMS],
             },

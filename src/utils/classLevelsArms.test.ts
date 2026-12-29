@@ -10,6 +10,7 @@ import {
   isDuplicateClass,
   parseArmLabels,
   resolveClassParts,
+  resolveSchoolArms,
   validateAddArmToLevel,
 } from './academicStructure';
 import {
@@ -380,3 +381,61 @@ test('cross-arm promotion (SS 1A -> SS 2B) updates only current classId and pres
   assert.equal(promoted.admissionClassId, 'cls-sci-ss1-a');
   assert.equal(promoted.admissionClassName, 'Science / SS 1 / Arm A (SS1)');
 });
+
+test('resolveSchoolArms honors empty configuredArms [] and never resurrects default arms after deletion', () => {
+  const defaults = ['JSS 1', 'JSS 2', 'JSS 3', 'SS 1', 'SS 2', 'SS 3'];
+
+  // After deleting all arms, configuredArms is [] — MUST stay empty on refresh
+  const afterDeleteAll = resolveSchoolArms({
+    armsRaw: [],
+    configuredArms: [],
+    schoolId: 's1',
+    schoolCreatedAt: '2024-01-01T00:00:00Z',
+    defaultArms: defaults,
+  });
+  assert.deepEqual(afterDeleteAll.arms, []);
+  assert.deepEqual(afterDeleteAll.configuredArms, []);
+
+  // Partial configuredArms after deleting some default virtual arms
+  const partial = resolveSchoolArms({
+    armsRaw: [],
+    configuredArms: ['SS 1', 'SS 2'],
+    schoolId: 's1',
+    schoolCreatedAt: '2024-01-01T00:00:00Z',
+    defaultArms: defaults,
+  });
+  assert.deepEqual(
+    partial.arms.map((a) => a.name),
+    ['SS 1', 'SS 2']
+  );
+
+  // Legacy school where configuredArms was never set (undefined) still gets defaults
+  const legacy = resolveSchoolArms({
+    armsRaw: [],
+    configuredArms: undefined,
+    schoolId: 's1',
+    schoolCreatedAt: '2024-01-01T00:00:00Z',
+    defaultArms: defaults,
+  });
+  assert.equal(legacy.arms.length, 6);
+  assert.deepEqual(legacy.configuredArms, defaults);
+
+  // When real arms docs exist, they win over configuredArms
+  const realDoc = {
+    id: 'arm-custom',
+    schoolId: 's1',
+    name: 'Model One',
+    code: 'MDL1',
+    isActive: true,
+    createdAt: '2024-01-01T00:00:00Z',
+  };
+  const withRealDocs = resolveSchoolArms({
+    armsRaw: [realDoc],
+    configuredArms: ['Model One'],
+    schoolId: 's1',
+    schoolCreatedAt: '2024-01-01T00:00:00Z',
+    defaultArms: defaults,
+  });
+  assert.deepEqual(withRealDocs.arms, [realDoc]);
+});
+

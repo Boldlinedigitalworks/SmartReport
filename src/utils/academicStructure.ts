@@ -1136,4 +1136,38 @@ export function validateAddArmToLevel(params: {
   return { valid: true, cleanedArm, displayName };
 }
 
+/**
+ * Resolves a school's Arms / Levels list from persisted `arms` subcollection records
+ * or legacy `school.configuredArms`. Crucially, when `school.configuredArms` is an
+ * explicit array (including `[]` after the Principal deletes all arms), it is honored
+ * as-is and NEVER silently replaced with `defaultArms`.
+ */
+export function resolveSchoolArms(params: {
+  armsRaw: AcademicArm[];
+  configuredArms?: string[];
+  schoolId: string;
+  schoolCreatedAt: string;
+  defaultArms: string[];
+}): { arms: AcademicArm[]; configuredArms: string[] } {
+  const configuredArms = Array.isArray(params.configuredArms)
+    ? params.configuredArms
+    : [...params.defaultArms];
 
+  if (params.armsRaw.length > 0) {
+    return { arms: params.armsRaw, configuredArms };
+  }
+
+  const arms: AcademicArm[] = configuredArms
+    .map((label) => label.trim())
+    .filter(Boolean)
+    .map((label) => ({
+      id: `arm_${label.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+      schoolId: params.schoolId,
+      name: label,
+      code: label.toUpperCase().replace(/\s+/g, ''),
+      isActive: true,
+      createdAt: params.schoolCreatedAt,
+    }));
+
+  return { arms, configuredArms };
+}
