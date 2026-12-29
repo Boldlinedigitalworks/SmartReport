@@ -28,10 +28,13 @@ import {
   appendPlatformAuditLog,
   deleteOwnerDirectMessage,
   deleteSchoolDoc,
+  fetchClassAcademicRecords,
   fetchOwnerDirectMessages,
   fetchPlatformAuditLogs,
   fetchPlatformReleases,
   fetchPlatformSettings,
+  fetchSchoolStudentCount,
+  fetchStudentsByClass,
   fetchSystemOwnerProfile,
   getUserSchoolLink,
   listRegistrationRequests,
@@ -198,6 +201,11 @@ function SmartReportApp() {
   const lastAuthUidRef = useRef<string | null>(null);
   const authSeqRef = useRef(0);
   const [historicalLoadedSchoolId, setHistoricalLoadedSchoolId] = useState<string | null>(null);
+  const [totalStudentCount, setTotalStudentCount] = useState<number | null>(null);
+  const [loadedClassIds, setLoadedClassIds] = useState<string[]>([]);
+  const [loadingClassId, setLoadingClassId] = useState<string | null>(null);
+  const loadedClassIdsRef = useRef<Set<string>>(new Set());
+  const inFlightClassLoadRef = useRef<Map<string, Promise<void>>>(new Map());
   const refreshingRef = useRef(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [workspaceNotice, setWorkspaceNotice] = useState<{
@@ -615,6 +623,95 @@ function SmartReportApp() {
     classes: activeDataset?.classes ?? [],
   }).join(',');
   const activeTermId = activeDataset?.school.activeTermId ?? '';
+  // Fetch true school-wide student count via Firestore aggregation (~1 read per 1,000 docs)
+  // so 5,000+ student schools show accurate enrollment and assign globally unique Student IDs.
+  useEffect(() => {
+    loadedClassIdsRef.current = new Set();
+    inFlightClassLoadRef.current = new Map();
+    setLoadedClassIds([]);
+    setLoadingClassId(null);
+    if (viewMode !== 'school' || !activeEnv || !activeSchoolId || !authUid) {
+      setTotalStudentCount(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchSchoolStudentCount(activeEnv, activeSchoolId).then((count) => {
+      if (!cancelled && count !== null) {
+        setTotalStudentCount(count);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, activeEnv, activeSchoolId, authUid]);
+
+  const handleLoadClassData = useCallback(
+    async (classId: string, options?: { force?: boolean }): Promise<void> => {
+      const targetClassId = classId.trim();
+      if (!targetClassId || !activeEnv || !activeSchoolId) return;
+      const cacheKey = `${activeSchoolId}::${targetClassId}`;
+      if (!options?.force && loadedClassIdsRef.current.has(targetClassId)) {
+        return;
+      }
+      const existingPromise = inFlightClassLoadRef.current.get(cacheKey);
+      if (existingPromise) {
+        return existingPromise;
+      }
+      setLoadingClassId(targetClassId);
+      const task = (async () => {
+        try {
+          const [classStudents, classAcademic] = await Promise.all([
+            fetchStudentsByClass(activeEnv, activeSchoolId, targetClassId, 1000),
+            fetchClassAcademicRecords(activeEnv, activeSchoolId, {
+              classId: targetClassId,
+              termId: activeTermId || undefined,
+              canViewUnpublishedReportCards,
+            }),
+          ]);
+          setActiveDataset((prev) => {
+            if (!prev || prev.school.id !== activeSchoolId) return prev;
+            const stuById = new Map(prev.students.map((s) => [s.id, s]));
+            for (const s of classStudents) stuById.set(s.id, s);
+            const mergedStudents = Array.from(stuById.values()).sort((a, b) =>
+              (a.fullName ?? '')
+                .trim()
+                .localeCompare((b.fullName ?? '').trim(), undefined, {
+                  sensitivity: 'base',
+                })
+            );
+            const assessById = new Map(prev.assessments.map((r) => [r.id, r]));
+            for (const r of classAcademic.assessments) assessById.set(r.id, r);
+            const cardsById = new Map(prev.reportCards.map((r) => [r.id, r]));
+            for (const r of classAcademic.reportCards) cardsById.set(r.id, r);
+            const attById = new Map((prev.attendanceRecords ?? []).map((r) => [r.id, r]));
+            for (const r of classAcademic.attendanceRecords) attById.set(r.id, r);
+            return {
+              ...prev,
+              students: mergedStudents,
+              assessments: Array.from(assessById.values()),
+              reportCards: Array.from(cardsById.values()),
+              attendanceRecords: Array.from(attById.values()),
+            };
+          });
+          loadedClassIdsRef.current.add(targetClassId);
+          setLoadedClassIds(Array.from(loadedClassIdsRef.current));
+        } catch (err) {
+          logSafeDiagnostic('class_data_load', err);
+          setWorkspaceNotice({
+            message: 'Unable to load the selected class records right now. Please try again.',
+            kind: 'error',
+          });
+        } finally {
+          inFlightClassLoadRef.current.delete(cacheKey);
+          setLoadingClassId((cur) => (cur === targetClassId ? null : cur));
+        }
+      })();
+      inFlightClassLoadRef.current.set(cacheKey, task);
+      return task;
+    },
+    [activeEnv, activeSchoolId, activeTermId, canViewUnpublishedReportCards]
+  );
+
   useEffect(() => {
     if (viewMode !== 'school' || !activeEnv || !activeSchoolId || !authUid) {
       return;
@@ -1339,13 +1436,28 @@ function SmartReportApp() {
     }>,
     schoolPatch?: Partial<School>,
     deleteOps?: Array<{ sub: string; id: string }>,
-    options?: { commitBeforeOptimistic?: boolean; onError?: (message: string) => void }
+    options?: {
+      commitBeforeOptimistic?: boolean;
+      onError?: (message: string) => void;
+      onProgress?: (done: number, total: number) => void;
+    }
   ): Promise<boolean> => {
     const previousDataset = activeDataset;
     const previousLiveSchools = liveSchools;
+    const previousStudentCount = totalStudentCount;
+
+    const existingStuIds = new Set(previousDataset?.students.map((s) => s.id) ?? []);
+    const addedStudentCount = (persistOps ?? []).filter(
+      (op) => op.sub === 'students' && op.doc.id && !existingStuIds.has(op.doc.id)
+    ).length;
 
     const applyState = () => {
       setActiveDataset(next);
+      if (addedStudentCount > 0) {
+        setTotalStudentCount((cur) =>
+          cur !== null ? cur + addedStudentCount : next.students.length
+        );
+      }
       if (next.school.id) {
         setLiveSchools((prev) =>
           prev.map((s) => (s.id === next.school.id ? next.school : s))
@@ -1369,18 +1481,29 @@ function SmartReportApp() {
         if (persistOps && persistOps.length > 0) {
           const memberOps = persistOps.filter((op) => op.sub === 'members');
           const otherOps = persistOps.filter((op) => op.sub !== 'members');
+          const totalOps = memberOps.length + otherOps.length;
           if (memberOps.length > 0) {
             await persistSchoolDocsBatch(
               next.school.environment,
               next.school.id,
-              memberOps
+              memberOps,
+              {
+                onProgress: options?.onProgress
+                  ? (done) => options.onProgress?.(done, totalOps)
+                  : undefined,
+              }
             );
           }
           if (otherOps.length > 0) {
             await persistSchoolDocsBatch(
               next.school.environment,
               next.school.id,
-              otherOps
+              otherOps,
+              {
+                onProgress: options?.onProgress
+                  ? (done) => options.onProgress?.(memberOps.length + done, totalOps)
+                  : undefined,
+              }
             );
           }
         }
@@ -1405,6 +1528,7 @@ function SmartReportApp() {
         if (!options?.commitBeforeOptimistic) {
           if (previousDataset) setActiveDataset(previousDataset);
           setLiveSchools(previousLiveSchools);
+          setTotalStudentCount(previousStudentCount);
         }
         const message = toUserFriendlyMessage(err, 'general');
         if (options?.onError) {
@@ -1473,7 +1597,7 @@ function SmartReportApp() {
       const ownerViewing =
         Boolean(user.emailVerified) &&
         user.email?.toLowerCase() === PLATFORM_OWNER_EMAIL.toLowerCase();
-      const [settings, ds] = await Promise.all([
+      const [settings, ds, refreshedCount] = await Promise.all([
         fetchPlatformSettings(),
         loadSchoolDataset(
           activeDataset.school.environment,
@@ -1484,8 +1608,15 @@ function SmartReportApp() {
             skipLiveCollections: true,
           }
         ),
+        fetchSchoolStudentCount(
+          activeDataset.school.environment,
+          activeDataset.school.id
+        ),
       ]);
       setPlatformSettings(settings);
+      if (refreshedCount !== null) setTotalStudentCount(refreshedCount);
+      loadedClassIdsRef.current = new Set();
+      setLoadedClassIds([]);
       if (!ds) {
         setWorkspaceNotice({
           message: 'This school workspace could not be found. Please contact your System Owner.',
@@ -2008,6 +2139,10 @@ function SmartReportApp() {
         }}
         onRefresh={handleRefreshSchoolWorkspace}
         isRefreshing={isRefreshing}
+        totalStudentCount={totalStudentCount}
+        loadedClassIds={loadedClassIds}
+        loadingClassId={loadingClassId}
+        onLoadClassData={handleLoadClassData}
         historicalRecordsLoaded={historicalLoadedSchoolId === activeDataset.school.id}
         onLoadHistoricalRecords={async () => {
           const schId = activeDataset.school.id;

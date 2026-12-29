@@ -518,7 +518,8 @@ export function generateNextStudentIds(
   existingStudentNumbers: string[],
   schoolCode: string,
   count = 1,
-  year = new Date().getFullYear()
+  year = new Date().getFullYear(),
+  minStartSeq = 0
 ): string[] {
   const cleanCode = (schoolCode || 'SCH')
     .trim()
@@ -526,7 +527,7 @@ export function generateNextStudentIds(
     .replace(/[^A-Z0-9]/g, '')
     .slice(0, 8) || 'SCH';
   const prefix = `${cleanCode}-${year}-`;
-  let maxSeq = 0;
+  let maxSeq = Number.isFinite(minStartSeq) && minStartSeq > 0 ? Math.floor(minStartSeq) : 0;
 
   for (const raw of existingStudentNumbers) {
     const normalized = raw.trim().toUpperCase();

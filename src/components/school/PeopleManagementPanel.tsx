@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Check, Pencil, QrCode, Upload, UserPlus, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Loader2, Pencil, QrCode, Upload, UserPlus, X } from 'lucide-react';
 import type {
   RoleTemplate,
   SchoolDataset,
@@ -60,6 +60,10 @@ export function StudentsPanel({
   canManage,
   scopedClassIds,
   manageableClassIds,
+  totalSchoolStudents,
+  loadedClassIds,
+  loadingClassId,
+  onLoadClassData,
   maintenance,
   onSaveStudent,
   onBulkSaveStudents,
@@ -69,9 +73,16 @@ export function StudentsPanel({
   canManage: boolean;
   scopedClassIds?: string[];
   manageableClassIds?: string[];
+  totalSchoolStudents?: number | null;
+  loadedClassIds?: string[];
+  loadingClassId?: string | null;
+  onLoadClassData?: (classId: string, options?: { force?: boolean }) => Promise<void>;
   maintenance?: { underMaintenance: boolean; reason: string };
   onSaveStudent: (student: Student) => void;
-  onBulkSaveStudents: (students: Student[]) => void;
+  onBulkSaveStudents: (
+    students: Student[],
+    onProgress?: (done: number, total: number) => void
+  ) => Promise<boolean | void> | void;
   onViewStudentHistory: (studentId: string) => void;
 }) {
   const availableClasses = useMemo(() => {
@@ -118,6 +129,8 @@ export function StudentsPanel({
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [bulkText, setBulkText] = useState('');
   const [bulkClassId, setBulkClassId] = useState(registrableClasses[0]?.id ?? '');
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
   const [pendingDuplicateConfirm, setPendingDuplicateConfirm] = useState<
     | {
         mode: 'single';
@@ -153,22 +166,54 @@ export function StudentsPanel({
     ? bulkClassId
     : registrableClasses[0]?.id ?? '';
 
+  const isLargeSchoolPartial =
+    typeof totalSchoolStudents === 'number' && totalSchoolStudents > dataset.students.length;
+  const loadedClassSet = useMemo(() => new Set(loadedClassIds ?? []), [loadedClassIds]);
+  const studentSeqFloor = Math.max(
+    dataset.students.length,
+    typeof totalSchoolStudents === 'number' ? totalSchoolStudents : 0
+  );
+
+  useEffect(() => {
+    if (!onLoadClassData) return;
+    if (classFilter !== 'all' && !loadedClassSet.has(classFilter)) {
+      void onLoadClassData(classFilter);
+    }
+  }, [classFilter, loadedClassSet, onLoadClassData]);
+
   const existingIds = useMemo(
     () => dataset.students.map((s) => s.studentNumber),
     [dataset.students]
   );
 
   const nextAutoId = useMemo(
-    () => generateNextStudentIds(existingIds, dataset.school.code, 1)[0] ?? '',
-    [existingIds, dataset.school.code]
+    () =>
+      generateNextStudentIds(
+        existingIds,
+        dataset.school.code,
+        1,
+        new Date().getFullYear(),
+        studentSeqFloor
+      )[0] ?? '',
+    [existingIds, dataset.school.code, studentSeqFloor]
   );
 
   const bulkPreview = useMemo(() => {
     const parsed = parseBulkStudentLines(bulkText);
-    const ids = generateNextStudentIds(existingIds, dataset.school.code, parsed.length);
+    const ids = generateNextStudentIds(
+      existingIds,
+      dataset.school.code,
+      parsed.length,
+      new Date().getFullYear(),
+      studentSeqFloor
+    );
     return parsed.map((row, i) => {
       const matchedClass = row.className
-        ? registrableClasses.find((c) => c.name.toLowerCase() === row.className?.toLowerCase())
+        ? registrableClasses.find((c) => {
+            const input = row.className!.toLowerCase();
+            const full = formatClassFullLabel(c.name, c.arm, c.departmentCode).toLowerCase();
+            return c.name.toLowerCase() === input || full === input;
+          })
         : undefined;
       return {
         ...row,
@@ -176,12 +221,17 @@ export function StudentsPanel({
         assignedId: ids[i],
         targetClassId: matchedClass?.id ?? effectiveBulkClassId,
         targetClassName:
-          matchedClass?.name ??
-          registrableClasses.find((c) => c.id === effectiveBulkClassId)?.name ??
-          'Unassigned',
+          matchedClass
+            ? formatClassFullLabel(matchedClass.name, matchedClass.arm, matchedClass.departmentCode)
+            : (() => {
+                const fallback = registrableClasses.find((c) => c.id === effectiveBulkClassId);
+                return fallback
+                  ? formatClassFullLabel(fallback.name, fallback.arm, fallback.departmentCode)
+                  : 'Unassigned';
+              })(),
       };
     });
-  }, [bulkText, existingIds, dataset.school.code, registrableClasses, effectiveBulkClassId, lockedGender]);
+  }, [bulkText, existingIds, dataset.school.code, registrableClasses, effectiveBulkClassId, lockedGender, studentSeqFloor]);
 
   const classLabelById = useMemo(() => {
     const map = new Map<string, string>();
@@ -299,7 +349,13 @@ export function StudentsPanel({
       return;
     }
     const now = new Date().toISOString();
-    const assignedId = generateNextStudentIds(existingIds, dataset.school.code, 1)[0];
+    const assignedId = generateNextStudentIds(
+      existingIds,
+      dataset.school.code,
+      1,
+      new Date().getFullYear(),
+      studentSeqFloor
+    )[0];
     const student: Student = {
       id: makeUniqueId('stu'),
       schoolId: dataset.school.id,
@@ -339,14 +395,27 @@ export function StudentsPanel({
     e.target.value = '';
   };
 
-  const commitBulkStudents = (created: Student[]) => {
-    onBulkSaveStudents(created);
-    setBulkText('');
-    setShowBulkImport(false);
-    setPendingDuplicateConfirm(null);
-    setFeedback(
-      `Imported ${created.length} students with continuous IDs (${created[0].studentNumber} to ${created[created.length - 1].studentNumber}).`
-    );
+  const commitBulkStudents = async (created: Student[]) => {
+    setBulkSaving(true);
+    setBulkProgress({ done: 0, total: created.length + 1 });
+    try {
+      const ok = await onBulkSaveStudents(created, (done, total) => {
+        setBulkProgress({ done, total });
+      });
+      if (ok === false) {
+        setError('Could not complete bulk import. Please check your connection and try again.');
+        return;
+      }
+      setBulkText('');
+      setShowBulkImport(false);
+      setPendingDuplicateConfirm(null);
+      setFeedback(
+        `Imported ${created.length} students with continuous IDs (${created[0].studentNumber} to ${created[created.length - 1].studentNumber}).`
+      );
+    } finally {
+      setBulkSaving(false);
+      setBulkProgress(null);
+    }
   };
 
   const handleBulkImportSubmit = () => {
@@ -417,7 +486,7 @@ export function StudentsPanel({
       return;
     }
 
-    commitBulkStudents(created);
+    void commitBulkStudents(created);
   };
 
   return (
@@ -520,12 +589,20 @@ export function StudentsPanel({
               </div>
               <button
                 type="button"
-                disabled={!bulkPreview.length}
+                disabled={!bulkPreview.length || bulkSaving}
                 onClick={handleBulkImportSubmit}
-                className="w-full py-2 px-4 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-40"
+                className="w-full py-2 px-4 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-40 inline-flex items-center justify-center gap-2"
               >
-                Import {bulkPreview.length || ''} Student{bulkPreview.length === 1 ? '' : 's'}
+                {bulkSaving && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                {bulkSaving && bulkProgress
+                  ? `Saving ${bulkProgress.done} / ${bulkProgress.total}...`
+                  : `Import ${bulkPreview.length || ''} Student${bulkPreview.length === 1 ? '' : 's'}`}
               </button>
+              {bulkPreview.length > 400 && !bulkSaving && (
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  Large imports save automatically in safe batches of 400 students per request.
+                </p>
+              )}
             </div>
           </div>
 
@@ -608,6 +685,28 @@ export function StudentsPanel({
         </form>
       )}
 
+      {isLargeSchoolPartial && (
+        <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950">
+          <p>
+            <strong>{totalSchoolStudents!.toLocaleString()} total students</strong> registered in this school.
+            Showing <strong>{dataset.students.length.toLocaleString()}</strong> loaded records to protect your Firebase daily quota—select a specific class to load its complete roster automatically.
+          </p>
+          {classFilter !== 'all' && onLoadClassData && (
+            <button
+              type="button"
+              disabled={loadingClassId === classFilter}
+              onClick={() => void onLoadClassData(classFilter, { force: true })}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-blue-900 text-white font-semibold hover:bg-blue-800 disabled:opacity-50 shrink-0"
+            >
+              {loadingClassId === classFilter && (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              )}
+              {loadingClassId === classFilter ? 'Loading Class...' : 'Reload Full Class'}
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <input
@@ -630,7 +729,7 @@ export function StudentsPanel({
             }}
             className="px-3 py-1.5 border border-slate-300 rounded-md text-sm bg-white"
           >
-            <option value="all">{scopedClassIds ? 'All Assigned Classes' : 'All Classes'}</option>
+            <option value="all">{scopedClassIds ? 'All Assigned Classes' : 'All Loaded Classes'}</option>
             {availableClasses.map((c) => (
               <option key={c.id} value={c.id}>
                 {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
@@ -651,8 +750,17 @@ export function StudentsPanel({
             <option value="id">Sort by: Student ID</option>
           </select>
         </div>
-        <p className="text-xs text-slate-500 font-mono tabular-nums">
-          {filtered.length} students · Page {page + 1} of {totalPages}
+        <p className="text-xs text-slate-500 font-mono tabular-nums flex items-center gap-2">
+          {loadingClassId && (
+            <span className="inline-flex items-center gap-1 text-blue-800">
+              <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+              Loading class...
+            </span>
+          )}
+          <span>
+            {filtered.length.toLocaleString()} shown
+            {isLargeSchoolPartial ? ` of ${totalSchoolStudents!.toLocaleString()} total` : ' students'} · Page {page + 1} of {totalPages}
+          </span>
         </p>
       </div>
 
@@ -873,18 +981,21 @@ export function StudentsPanel({
               </button>
               <button
                 type="button"
+                disabled={bulkSaving}
                 onClick={() => {
                   if (pendingDuplicateConfirm.mode === 'single') {
                     commitSingleStudent(pendingDuplicateConfirm.student);
                   } else if (pendingDuplicateConfirm.mode === 'edit') {
                     commitStudentRename(pendingDuplicateConfirm.student);
                   } else {
-                    commitBulkStudents(pendingDuplicateConfirm.students);
+                    void commitBulkStudents(pendingDuplicateConfirm.students);
                   }
                 }}
-                className="px-4 py-2 text-xs font-semibold bg-blue-900 text-white rounded-md hover:bg-blue-800"
+                className="px-4 py-2 text-xs font-semibold bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-50"
               >
-                {pendingDuplicateConfirm.mode === 'edit'
+                {bulkSaving && bulkProgress
+                  ? `Saving ${bulkProgress.done} / ${bulkProgress.total}...`
+                  : pendingDuplicateConfirm.mode === 'edit'
                   ? 'Save Name Anyway'
                   : 'Register Anyway (Assign New Unique ID)'}
               </button>

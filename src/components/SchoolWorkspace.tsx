@@ -183,6 +183,10 @@ export function SchoolWorkspace({
   onBackToOwner,
   onRefresh,
   isRefreshing,
+  totalStudentCount,
+  loadedClassIds,
+  loadingClassId,
+  onLoadClassData,
   historicalRecordsLoaded,
   onLoadHistoricalRecords,
   onSignOut,
@@ -202,11 +206,19 @@ export function SchoolWorkspace({
     }>,
     schoolPatch?: Partial<SchoolType>,
     deleteOps?: Array<{ sub: string; id: string }>,
-    options?: { commitBeforeOptimistic?: boolean; onError?: (message: string) => void }
+    options?: {
+      commitBeforeOptimistic?: boolean;
+      onError?: (message: string) => void;
+      onProgress?: (done: number, total: number) => void;
+    }
   ) => Promise<boolean> | void;
   onBackToOwner?: () => void;
   onRefresh?: () => void;
   isRefreshing?: boolean;
+  totalStudentCount?: number | null;
+  loadedClassIds?: string[];
+  loadingClassId?: string | null;
+  onLoadClassData?: (classId: string, options?: { force?: boolean }) => Promise<void>;
   historicalRecordsLoaded?: boolean;
   onLoadHistoricalRecords?: () => Promise<void>;
   onSignOut: () => void;
@@ -3314,6 +3326,41 @@ export function SchoolWorkspace({
             </div>
           )}
 
+          {/* On-Demand Class Loader for Large Schools (5,000+ students) */}
+          {onLoadClassData &&
+            typeof totalStudentCount === 'number' &&
+            totalStudentCount > dataset.students.length &&
+            ['attendance', 'scores', 'class_results', 'results', 'verification', 'report_cards', 'student_history'].includes(section) && (
+              <div className="no-print p-3.5 bg-blue-50 border border-blue-200 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950">
+                <p>
+                  <strong>{totalStudentCount.toLocaleString()} total students</strong> in school ({dataset.students.length.toLocaleString()} loaded). Choose a class to load its full student roster, scores, attendance, and report cards:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Load full class records"
+                    defaultValue=""
+                    disabled={Boolean(loadingClassId)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val) void onLoadClassData(val, { force: true });
+                      e.target.value = '';
+                    }}
+                    className="px-2.5 py-1.5 rounded border border-blue-300 bg-white text-xs text-slate-900 font-medium"
+                  >
+                    <option value="">
+                      {loadingClassId ? 'Loading class records...' : 'Load class records...'}
+                    </option>
+                    {dataset.classes.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                        {loadedClassIds?.includes(c.id) ? ' (Loaded)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
           {/* OVERVIEW / DASHBOARD */}
           {section === 'overview' && (
             <div className="space-y-6">
@@ -4152,6 +4199,10 @@ export function SchoolWorkspace({
               canManage={canManageStudents}
               scopedClassIds={studentScopedClassIds}
               manageableClassIds={studentManageableClassIds}
+              totalSchoolStudents={totalStudentCount}
+              loadedClassIds={loadedClassIds}
+              loadingClassId={loadingClassId}
+              onLoadClassData={onLoadClassData}
               maintenance={platformSettings.maintenanceModules.student_management}
               onSaveStudent={(stu: Student) => {
                 if (!canManageStudents) return;
@@ -4177,25 +4228,41 @@ export function SchoolWorkspace({
                   [{ sub: 'students', doc: stu }, { sub: 'audit_logs', doc: aud }]
                 );
               }}
-              onBulkSaveStudents={(newStudents: Student[]) => {
-                if (!hasPermission(perms, 'manage_students')) return;
+              onBulkSaveStudents={async (newStudents: Student[], onProgress) => {
+                if (!canManageStudents || newStudents.length === 0) return false;
+                const scopedStudentsToSave =
+                  studentManageableClassIds !== undefined
+                    ? newStudents.filter((s) =>
+                        new Set(studentManageableClassIds).has(s.classId)
+                      )
+                    : newStudents;
+                if (scopedStudentsToSave.length === 0) return false;
                 const aud = makeAudit(
                   'Bulk Imported Students',
                   'students',
-                  `${newStudents.length} records`,
-                  `${newStudents[0]?.studentNumber ?? ''} – ${newStudents[newStudents.length - 1]?.studentNumber ?? ''}`
+                  `${scopedStudentsToSave.length} records`,
+                  `${scopedStudentsToSave[0]?.studentNumber ?? ''} – ${scopedStudentsToSave[scopedStudentsToSave.length - 1]?.studentNumber ?? ''}`
                 );
-                onMutateDataset(
+                const byId = new Map(dataset.students.map((s) => [s.id, s]));
+                for (const s of scopedStudentsToSave) byId.set(s.id, s);
+                const res = await onMutateDataset(
                   {
                     ...dataset,
-                    students: [...dataset.students, ...newStudents],
+                    students: Array.from(byId.values()),
                     auditLogs: [aud, ...dataset.auditLogs],
                   },
                   [
-                    ...newStudents.map((s) => ({ sub: 'students', doc: s })),
+                    ...scopedStudentsToSave.map((s) => ({ sub: 'students', doc: s })),
                     { sub: 'audit_logs', doc: aud },
-                  ]
+                  ],
+                  undefined,
+                  undefined,
+                  {
+                    commitBeforeOptimistic: scopedStudentsToSave.length > 100,
+                    onProgress,
+                  }
                 );
+                return res !== false;
               }}
               onViewStudentHistory={(studentId) => {
                 setHistoryStudentId(studentId);

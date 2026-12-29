@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   limit,
@@ -863,17 +864,33 @@ export async function loadSchoolDataset(
       options?.canViewAllCorrections ?? readScopes.canViewAllCorrections;
     const skipLive = Boolean(options?.skipLiveCollections);
 
-    // Fetch classes first only when we need scoped Class Master correction queries
-    const classesPreloaded = !skipLive && !canViewAllCorrections
-      ? await loadSub<SchoolClass>('classes', 100)
-      : null;
+    // Fetch classes first when needed for scoped Class Master / Subject Teacher queries
+    const isSchoolWideStudentViewer =
+      Boolean(options?.isPlatformOwner) ||
+      Boolean(actorMember?.roleTemplates.includes('principal')) ||
+      Boolean(actorMember?.roleTemplates.includes('exam_officer')) ||
+      Boolean(actorMember?.roleTemplates.includes('school_admin')) ||
+      Boolean(actorMember?.permissions.includes('manage_school_profile'));
+    const classesPreloaded =
+      (!skipLive && !canViewAllCorrections) || !isSchoolWideStudentViewer
+        ? await loadSub<SchoolClass>('classes', 200)
+        : null;
     const actorUid = options?.actorUid ?? '';
-    const classMasterClassIds = !skipLive && !canViewAllCorrections && actorUid
+    const classMasterClassIds = !canViewAllCorrections && actorUid
       ? resolveEffectiveClassMasterIds({
           actorUid,
           member: actorMember,
           classes: classesPreloaded ?? [],
         })
+      : [];
+    const scopedStudentClassIds = !isSchoolWideStudentViewer
+      ? Array.from(
+          new Set([
+            ...classMasterClassIds,
+            ...(actorMember?.assignedClassIds ?? []),
+            ...((actorMember?.assignedSubjectAssignments ?? []).map((a) => a.classId)),
+          ])
+        ).filter(Boolean)
       : [];
 
     const [
@@ -909,10 +926,12 @@ export async function loadSchoolDataset(
       loadSub<AcademicTerm>('terms', 60),
       loadSub<Department>('departments', 50).catch(() => []),
       loadSub<AcademicArm>('arms', 60).catch(() => []),
-      classesPreloaded ? Promise.resolve(classesPreloaded) : loadSub<SchoolClass>('classes', 100),
-      loadSub<Subject>('subjects', 100),
-      loadSub<SubjectTeacherAssignment>('subject_assignments', 250).catch(() => []),
-      loadSub<Student>('students', 250),
+      classesPreloaded ? Promise.resolve(classesPreloaded) : loadSub<SchoolClass>('classes', 200),
+      loadSub<Subject>('subjects', 150),
+      loadSub<SubjectTeacherAssignment>('subject_assignments', 500).catch(() => []),
+      !isSchoolWideStudentViewer && scopedStudentClassIds.length > 0
+        ? fetchStudentsByClassIds(env, schoolId, scopedStudentClassIds, 1000).catch(() => [])
+        : loadSub<Student>('students', 500),
       loadSub<ExamScheduleItem>('exam_schedules', 150).catch(() => []),
       loadSub<TimetableConfig>('timetable_configs', 30).catch(() => []),
       skipLive
@@ -1050,6 +1069,141 @@ export async function loadSchoolDataset(
  * Only invoked when a user explicitly opens Student Academic History, keeping
  * normal login and daily workflow reads strictly scoped to the active term.
  */
+/**
+ * Returns the exact total student count using Firestore aggregation (~1 read per 1,000 docs),
+ * allowing 5,000+ student schools to show accurate enrollment & generate collision-free IDs
+ * without downloading all student records on login.
+ */
+export async function fetchSchoolStudentCount(
+  env: PlatformEnvironment,
+  schoolId: string
+): Promise<number | null> {
+  const root = schoolRootPath(env, schoolId);
+  try {
+    const snap = await getCountFromServer(collection(db, `${root}/students`));
+    return snap.data().count;
+  } catch (error) {
+    console.warn('Unable to read student count via aggregation:', error);
+    return null;
+  }
+}
+
+/**
+ * Loads all students assigned to a single class (zero composite index required).
+ */
+export async function fetchStudentsByClass(
+  env: PlatformEnvironment,
+  schoolId: string,
+  classId: string,
+  maxDocs = 1000
+): Promise<Student[]> {
+  if (!classId.trim()) return [];
+  const root = schoolRootPath(env, schoolId);
+  try {
+    const snap = await getDocs(
+      query(collection(db, `${root}/students`), where('classId', '==', classId), limit(maxDocs))
+    );
+    const list = snap.docs.map((d) => d.data() as Student);
+    list.sort((a, b) =>
+      (a.fullName ?? '').trim().localeCompare((b.fullName ?? '').trim(), undefined, { sensitivity: 'base' })
+    );
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `${root}/students`);
+  }
+}
+
+/**
+ * Loads students across a list of assigned classes using single-field `in` chunks of 30.
+ */
+export async function fetchStudentsByClassIds(
+  env: PlatformEnvironment,
+  schoolId: string,
+  classIds: string[],
+  maxPerChunk = 1000
+): Promise<Student[]> {
+  const uniqueIds = Array.from(new Set(classIds.map((id) => id.trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+  const root = schoolRootPath(env, schoolId);
+  const byId = new Map<string, Student>();
+  try {
+    const CHUNK = 30;
+    for (let i = 0; i < uniqueIds.length; i += CHUNK) {
+      const chunk = uniqueIds.slice(i, i + CHUNK);
+      const snap = await getDocs(
+        query(collection(db, `${root}/students`), where('classId', 'in', chunk), limit(maxPerChunk))
+      );
+      for (const d of snap.docs) {
+        const s = d.data() as Student;
+        byId.set(s.id, s);
+      }
+    }
+    return Array.from(byId.values()).sort((a, b) =>
+      (a.fullName ?? '').trim().localeCompare((b.fullName ?? '').trim(), undefined, { sensitivity: 'base' })
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, `${root}/students`);
+  }
+}
+
+/**
+ * On-demand class-scoped academic record loader (assessments, attendance records, and
+ * role-appropriate report cards) so 5,000+ student schools stay well within Firestore quotas.
+ * Uses strictly single-field `where('classId', '==', classId)` queries (no extra indexes).
+ */
+export async function fetchClassAcademicRecords(
+  env: PlatformEnvironment,
+  schoolId: string,
+  options: {
+    classId: string;
+    termId?: string;
+    canViewUnpublishedReportCards?: boolean;
+  }
+): Promise<{
+  assessments: AssessmentRecord[];
+  reportCards: ReportCardSnapshot[];
+  attendanceRecords: AttendanceRecord[];
+}> {
+  const classId = options.classId.trim();
+  if (!classId) {
+    return { assessments: [], reportCards: [], attendanceRecords: [] };
+  }
+  const root = schoolRootPath(env, schoolId);
+  const canViewAllReportCards = Boolean(options.canViewUnpublishedReportCards);
+  try {
+    const [assessSnap, attSnap, cardsSnap] = await Promise.all([
+      getDocs(
+        query(collection(db, `${root}/assessments`), where('classId', '==', classId), limit(2500))
+      ).catch(() => null),
+      getDocs(
+        query(collection(db, `${root}/attendance_records`), where('classId', '==', classId), limit(2500))
+      ).catch(() => null),
+      canViewAllReportCards
+        ? getDocs(
+            query(collection(db, `${root}/report_cards`), where('classId', '==', classId), limit(1000))
+          ).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const termFilter = options.termId?.trim();
+    const assessments = assessSnap
+      ? assessSnap.docs
+          .map((d) => d.data() as AssessmentRecord)
+          .filter((r) => !termFilter || r.termId === termFilter)
+      : [];
+    const reportCards = cardsSnap
+      ? cardsSnap.docs
+          .map((d) => d.data() as ReportCardSnapshot)
+          .filter((r) => !termFilter || r.termId === termFilter)
+      : [];
+    const attendanceRecords = attSnap
+      ? attSnap.docs.map((d) => d.data() as AttendanceRecord)
+      : [];
+    return { assessments, reportCards, attendanceRecords };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, root);
+  }
+}
+
 export async function loadHistoricalTermRecords(
   env: PlatformEnvironment,
   schoolId: string,
@@ -1064,11 +1218,11 @@ export async function loadHistoricalTermRecords(
   const canViewAllReportCards = Boolean(options?.canViewUnpublishedReportCards);
   try {
     const [assessSnap, cardsSnap] = await Promise.all([
-      getDocs(query(collection(db, `${root}/assessments`), limit(500))),
+      getDocs(query(collection(db, `${root}/assessments`), limit(1000))),
       getDocs(
         canViewAllReportCards
-          ? query(collection(db, `${root}/report_cards`), limit(250))
-          : query(collection(db, `${root}/report_cards`), where('status', '==', 'Published'), limit(250))
+          ? query(collection(db, `${root}/report_cards`), limit(500))
+          : query(collection(db, `${root}/report_cards`), where('status', '==', 'Published'), limit(500))
       ).catch(() => null),
     ]);
     return {
@@ -1212,6 +1366,11 @@ export function subscribeToSchoolDataset(
               ) {
                 return prev;
               }
+              if (rows.length >= 500) {
+                const byId = new Map(prev.assessments.map((r) => [r.id, r]));
+                for (const incoming of rows) byId.set(incoming.id, incoming);
+                return { ...prev, assessments: Array.from(byId.values()) };
+              }
               return {
                 ...prev,
                 assessments: mergeScopedCollectionPatch({
@@ -1257,6 +1416,11 @@ export function subscribeToSchoolDataset(
               ) {
                 return prev;
               }
+              if (rows.length >= 250) {
+                const byId = new Map(prev.reportCards.map((r) => [r.id, r]));
+                for (const incoming of rows) byId.set(incoming.id, incoming);
+                return { ...prev, reportCards: Array.from(byId.values()) };
+              }
               return {
                 ...prev,
                 reportCards: mergeScopedCollectionPatch({
@@ -1282,6 +1446,17 @@ export function subscribeToSchoolDataset(
         (snap) => {
           if (!active) return;
           const reportCards = snap.docs.map((d) => d.data() as ReportCardSnapshot);
+          if (reportCards.length >= 250 && callbacks.onDatasetUpdate) {
+            callbacks.onDatasetUpdate(
+              (prev) => {
+                const byId = new Map(prev.reportCards.map((r) => [r.id, r]));
+                for (const incoming of reportCards) byId.set(incoming.id, incoming);
+                return { ...prev, reportCards: Array.from(byId.values()) };
+              },
+              { fromCache: snap.metadata.fromCache }
+            );
+            return;
+          }
           callbacks.onPatch({ reportCards }, { fromCache: snap.metadata.fromCache });
         },
         safeError
@@ -1587,7 +1762,10 @@ export async function persistSchoolDocsBatch(
     sub: string;
     doc: { id?: string; uid?: string };
     patch?: Record<string, unknown>;
-  }>
+  }>,
+  options?: {
+    onProgress?: (done: number, total: number) => void;
+  }
 ): Promise<void> {
   if (ops.length === 0) return;
   const root = schoolRootPath(env, schoolId);
@@ -1618,6 +1796,7 @@ export async function persistSchoolDocsBatch(
         }
       }
       await batch.commit();
+      options?.onProgress?.(Math.min(ops.length, i + chunk.length), ops.length);
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, activePath);

@@ -227,6 +227,8 @@ test('generateNextStudentIds continues continuously past highest existing ID', (
   const existing = ['KMG-2026-001', 'KMG-2026-005', 'KMG-2026-003'];
   const next = generateNextStudentIds(existing, 'KMG', 3, 2026);
   assert.deepEqual(next, ['KMG-2026-006', 'KMG-2026-007', 'KMG-2026-008']);
+  const largeSchoolNext = generateNextStudentIds(['KMG-2026-040'], 'KMG', 2, 2026, 5000);
+  assert.deepEqual(largeSchoolNext, ['KMG-2026-5001', 'KMG-2026-5002']);
 });
 
 test('generateNextStaffIds generates continuous serial Staff IDs', () => {
