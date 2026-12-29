@@ -198,11 +198,9 @@ export async function fetchPlatformDataSummary(
               }))
             )
             .catch(() => []),
-      prefetched?.platformAuditLogs
-        ? Promise.resolve(prefetched.platformAuditLogs.length)
-        : getCountFromServer(collection(db, 'platform_audit_logs'))
-            .then((snap) => snap.data().count)
-            .catch(() => 0),
+      getCountFromServer(collection(db, 'platform_audit_logs'))
+        .then((snap) => snap.data().count)
+        .catch(() => prefetched?.platformAuditLogs?.length ?? 0),
     ]);
 
   const activeSchools = liveSchoolsList.filter((s) => s.status === 'Active').length;
