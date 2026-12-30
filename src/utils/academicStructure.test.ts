@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyClassMasterReassignment,
   canTeacherAccessClassSubject,
   getClassesUsingSubject,
   getClassMasterClasses,
@@ -393,6 +394,48 @@ test('validateClassMasterAssignment blocks duplicate Class Master per teacher an
   assert.deepEqual(synced.nextMembers.find((m) => m.uid === 'cm-sci')?.classMasterClassIds, []);
   assert.deepEqual(synced.nextMembers.find((m) => m.uid === 'tch-stale')?.classMasterClassIds, []);
   assert.deepEqual(synced.nextMembers.find((m) => m.uid === 'tch-a')?.classMasterClassIds, ['cls-sci-m1']);
+});
+
+test('applyClassMasterReassignment moves a Class Master directly from one class to another while enforcing uniqueness', () => {
+  const sas1 = classes[0];
+  const sas2 = classes[1];
+  const cmArt: SchoolMember = {
+    ...cmSci,
+    uid: 'cm-art',
+    displayName: 'Art Master',
+    classMasterClassIds: [sas2.id],
+  };
+
+  const allowed = validateClassMasterAssignment({
+    classes,
+    members: [cmSci, cmArt],
+    classId: sas2.id,
+    teacherUid: cmSci.uid,
+    allowReassign: true,
+  });
+  assert.equal(allowed.allowed, true);
+
+  // Move cmSci from sas1 to sas2 (replacing cmArt on sas2)
+  const targetUpdated = { ...sas2, classMasterUid: cmSci.uid };
+  const result = applyClassMasterReassignment({
+    classes,
+    members: [cmSci, cmArt],
+    targetClass: targetUpdated,
+    previousMasterUid: sas2.classMasterUid,
+    nowIso: now,
+  });
+
+  // sas1 is cleared; sas2 now points to cmSci
+  assert.equal(result.nextClasses.find((c) => c.id === sas1.id)?.classMasterUid, undefined);
+  assert.equal(result.nextClasses.find((c) => c.id === sas2.id)?.classMasterUid, cmSci.uid);
+  assert.equal(result.clearedClasses.length, 1);
+  assert.equal(result.clearedClasses[0].id, sas1.id);
+  assert.equal(result.movedFromClasses.length, 1);
+  assert.equal(result.movedFromClasses[0].id, sas1.id);
+
+  // cmSci holds only sas2; replaced cmArt holds no class
+  assert.deepEqual(result.nextMembers.find((m) => m.uid === cmSci.uid)?.classMasterClassIds, [sas2.id]);
+  assert.deepEqual(result.nextMembers.find((m) => m.uid === cmArt.uid)?.classMasterClassIds, []);
 });
 
 test('one Subject Teacher can be assigned multiple subjects in the same class and across classes', () => {

@@ -658,8 +658,9 @@ export function validateClassMasterAssignment(params: {
   members: SchoolMember[];
   classId: string;
   teacherUid: string;
+  allowReassign?: boolean;
 }): ClassMasterValidationResult {
-  const { classes, members, classId, teacherUid } = params;
+  const { classes, members, classId, teacherUid, allowReassign = false } = params;
   const targetClass = classes.find((c) => c.id === classId);
   const targetMember = members.find((m) => m.uid === teacherUid);
   const classLabel = targetClass
@@ -670,6 +671,15 @@ export function validateClassMasterAssignment(params: {
   // Rule 1: prevent a different teacher from sharing the Class Master role on the same class
   const currentMaster = getClassMasterForClass(classes, members, classId);
   if (currentMaster && currentMaster.uid !== teacherUid) {
+    if (allowReassign) {
+      return {
+        allowed: true,
+        conflictType: 'class_already_assigned',
+        conflictMember: currentMaster,
+        conflictClass: targetClass,
+        reason: `Saving will replace ${currentMaster.displayName} as Class Master of ${classLabel}.`,
+      };
+    }
     return {
       allowed: false,
       conflictType: 'class_already_assigned',
@@ -679,6 +689,14 @@ export function validateClassMasterAssignment(params: {
     };
   }
   if (targetClass?.classMasterUid && targetClass.classMasterUid !== teacherUid) {
+    if (allowReassign) {
+      return {
+        allowed: true,
+        conflictType: 'class_already_assigned',
+        conflictClass: targetClass,
+        reason: `Saving will replace the current Class Master of ${classLabel}.`,
+      };
+    }
     return {
       allowed: false,
       conflictType: 'class_already_assigned',
@@ -696,6 +714,15 @@ export function validateClassMasterAssignment(params: {
     const otherLabel = otherClass
       ? formatClassFullLabel(otherClass.name, otherClass.arm, otherClass.departmentCode)
       : otherClassIds[0];
+    if (allowReassign) {
+      return {
+        allowed: true,
+        conflictType: 'teacher_already_assigned',
+        conflictClass: otherClass,
+        conflictMember: targetMember,
+        reason: `Saving will move ${teacherLabel} from ${otherLabel} to ${classLabel}.`,
+      };
+    }
     return {
       allowed: false,
       conflictType: 'teacher_already_assigned',
@@ -744,6 +771,65 @@ export function syncClassMasterMembership(
     return updated;
   });
   return { nextMembers, changedMembers };
+}
+
+/**
+ * Atomically reassigns a class's Class Master (e.g. moving a teacher from SAS1 to SAS2
+ * or replacing a class's previous Class Master) while maintaining strict 1-teacher-per-class
+ * and 1-class-per-teacher uniqueness across both `classes` and `members`.
+ */
+export function applyClassMasterReassignment(params: {
+  classes: SchoolClass[];
+  members: SchoolMember[];
+  targetClass: SchoolClass;
+  previousMasterUid?: string;
+  nowIso?: string;
+}): {
+  nextClasses: SchoolClass[];
+  clearedClasses: SchoolClass[];
+  nextMembers: SchoolMember[];
+  changedMembers: SchoolMember[];
+  movedFromClasses: SchoolClass[];
+} {
+  const {
+    classes,
+    members,
+    targetClass,
+    previousMasterUid,
+    nowIso = new Date().toISOString(),
+  } = params;
+  const nextMasterUid = targetClass.classMasterUid;
+  const clearedClasses: SchoolClass[] = [];
+  const movedFromClasses: SchoolClass[] = [];
+  let targetInserted = false;
+
+  const nextClasses = classes.map((c) => {
+    if (c.id === targetClass.id) {
+      targetInserted = true;
+      return targetClass;
+    }
+    if (nextMasterUid && c.classMasterUid === nextMasterUid) {
+      const cleared: SchoolClass = { ...c, updatedAt: nowIso };
+      delete cleared.classMasterUid;
+      clearedClasses.push(cleared);
+      movedFromClasses.push(c);
+      return cleared;
+    }
+    return c;
+  });
+  if (!targetInserted) {
+    nextClasses.push(targetClass);
+  }
+
+  const { nextMembers, changedMembers } = syncClassMasterMembership(
+    members,
+    targetClass.id,
+    previousMasterUid,
+    nextMasterUid,
+    nowIso
+  );
+
+  return { nextClasses, clearedClasses, nextMembers, changedMembers, movedFromClasses };
 }
 
 /**

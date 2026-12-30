@@ -78,12 +78,12 @@ import {
   resolveGrade,
 } from '../utils/academicEngine';
 import {
+  applyClassMasterReassignment,
   getEffectiveTeacherAssignments,
   makeSubjectAssignmentId,
   planBulkClassSubjectAssignments,
   planPermanentClassDeletion,
   syncClassMasterMembership,
-  validateClassMasterAssignment,
 } from '../utils/academicStructure';
 import { revalidateTimetablesAfterAcademicChange } from '../utils/timetableEngine';
 import { isSafeDataImageUrl, makeUniqueId } from '../utils/security';
@@ -2766,50 +2766,50 @@ export function SchoolWorkspace({
 
   const handleSaveClass = (cls: SchoolClass, previous?: SchoolClass) => {
     const prevRecord = previous ?? dataset.classes.find((c) => c.id === cls.id);
-    if (cls.classMasterUid && cls.classMasterUid !== prevRecord?.classMasterUid) {
-      const check = validateClassMasterAssignment({
-        classes: dataset.classes,
-        members: dataset.members,
-        classId: cls.id,
-        teacherUid: cls.classMasterUid,
-      });
-      if (!check.allowed) {
-        console.warn('[SmartReport] Blocked duplicate Class Master assignment:', check.reason);
-        return;
-      }
-    }
     const now = new Date().toISOString();
-    const { nextMembers, changedMembers } = syncClassMasterMembership(
-      dataset.members,
-      cls.id,
-      prevRecord?.classMasterUid,
-      cls.classMasterUid,
-      now
-    );
+    const {
+      nextClasses,
+      clearedClasses,
+      nextMembers,
+      changedMembers,
+      movedFromClasses,
+    } = applyClassMasterReassignment({
+      classes: dataset.classes,
+      members: dataset.members,
+      targetClass: cls,
+      previousMasterUid: prevRecord?.classMasterUid,
+      nowIso: now,
+    });
     const prevMasterName = prevRecord?.classMasterUid
       ? dataset.members.find((m) => m.uid === prevRecord.classMasterUid)?.displayName ?? prevRecord.classMasterUid
       : 'Unassigned';
     const nextMasterName = cls.classMasterUid
       ? dataset.members.find((m) => m.uid === cls.classMasterUid)?.displayName ?? cls.classMasterUid
       : 'Unassigned';
+    const movedFromNote = movedFromClasses.length > 0
+      ? ` (moved from ${movedFromClasses.map((c) => formatClassFullLabel(c.name, c.arm, c.departmentCode)).join(', ')})`
+      : '';
     const aud = makeAudit(
       prevRecord ? 'Updated Class & Assignment' : 'Created Class',
       'class',
       cls.id,
       formatClassFullLabel(cls.name, cls.arm, cls.departmentCode),
       prevRecord ? `${formatClassFullLabel(prevRecord.name, prevRecord.arm, prevRecord.departmentCode)} · Class Master: ${prevMasterName} · ${prevRecord.isActive !== false ? 'Active' : 'Inactive'}` : undefined,
-      `${formatClassFullLabel(cls.name, cls.arm, cls.departmentCode)} · Class Master: ${nextMasterName} · ${cls.isActive !== false ? 'Active' : 'Inactive'}`
+      `${formatClassFullLabel(cls.name, cls.arm, cls.departmentCode)} · Class Master: ${nextMasterName}${movedFromNote} · ${cls.isActive !== false ? 'Active' : 'Inactive'}`
     );
     const ops: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [
       { sub: 'classes', doc: cls },
+      ...clearedClasses.map((c) => ({ sub: 'classes', doc: c })),
       ...changedMembers.map((m) => ({ sub: 'members', doc: m })),
       { sub: 'audit_logs', doc: aud },
     ];
     let nextNotifications = dataset.notifications;
     if (cls.classMasterUid && cls.classMasterUid !== prevRecord?.classMasterUid) {
       const ntf = makeNotification(
-        'Assigned as Class Master',
-        `You have been assigned as Class Master for ${formatClassFullLabel(cls.name, cls.arm, cls.departmentCode)}.`,
+        movedFromClasses.length > 0 ? 'Class Master Assignment Updated' : 'Assigned as Class Master',
+        movedFromClasses.length > 0
+          ? `Your Class Master assignment has been moved to ${formatClassFullLabel(cls.name, cls.arm, cls.departmentCode)}.`
+          : `You have been assigned as Class Master for ${formatClassFullLabel(cls.name, cls.arm, cls.departmentCode)}.`,
         'staff',
         ['class_master'],
         'departments',
@@ -2821,7 +2821,7 @@ export function SchoolWorkspace({
     onMutateDataset(
       {
         ...dataset,
-        classes: upsertById(dataset.classes, cls),
+        classes: nextClasses,
         members: nextMembers,
         notifications: nextNotifications,
         auditLogs: [aud, ...dataset.auditLogs],
@@ -4124,21 +4124,6 @@ export function SchoolWorkspace({
                   return;
                 }
                 const targetClassMasterId = uniqueClassMasterIds[0];
-                if (
-                  targetClassMasterId &&
-                  !(prev?.classMasterClassIds ?? []).includes(targetClassMasterId)
-                ) {
-                  const check = validateClassMasterAssignment({
-                    classes: dataset.classes,
-                    members: dataset.members,
-                    classId: targetClassMasterId,
-                    teacherUid: member.uid,
-                  });
-                  if (!check.allowed) {
-                    console.warn('[SmartReport] Blocked duplicate Class Master assignment:', check.reason);
-                    return;
-                  }
-                }
 
                 // Reconcile subject_assignments atomically when subjectPairs is supplied (multi-subject allowed)
                 // or when switching a member to Unassigned (no roles).
@@ -4242,9 +4227,25 @@ export function SchoolWorkspace({
                   prev ? `${prev.roleLabel} (${prev.status})` : undefined,
                   `${nextMember.roleLabel} (${nextMember.status})`
                 );
-                const nextMembers = dataset.members.map((m) =>
+                const baseMembers = dataset.members.map((m) =>
                   m.uid === nextMember.uid ? nextMember : m
                 );
+                let nextMembers = baseMembers;
+                const extraChangedMembers: SchoolMember[] = [];
+                if (targetClassMasterId) {
+                  const prevClassOwner = dataset.classes.find((c) => c.id === targetClassMasterId)?.classMasterUid;
+                  const synced = syncClassMasterMembership(
+                    baseMembers,
+                    targetClassMasterId,
+                    prevClassOwner && prevClassOwner !== nextMember.uid ? prevClassOwner : undefined,
+                    nextMember.uid,
+                    aud.timestamp
+                  );
+                  nextMembers = synced.nextMembers;
+                  for (const m of synced.changedMembers) {
+                    if (m.uid !== nextMember.uid) extraChangedMembers.push(m);
+                  }
+                }
                 const nextClassSet = new Set(uniqueClassMasterIds);
                 const changedClasses: SchoolClass[] = [];
                 const nextClasses = dataset.classes.map((c) => {
@@ -4276,6 +4277,7 @@ export function SchoolWorkspace({
                 };
                 const baseOps: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [
                   { sub: 'members', doc: nextMember },
+                  ...extraChangedMembers.map((m) => ({ sub: 'members', doc: m })),
                   ...changedClasses.map((c) => ({ sub: 'classes', doc: c })),
                   ...assignmentOps,
                   { sub: 'audit_logs', doc: aud },

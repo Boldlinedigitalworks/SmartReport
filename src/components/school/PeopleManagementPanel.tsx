@@ -2652,21 +2652,13 @@ export function TeachersAndInvitesPanel({
       }));
       return;
     }
-    // Rule 1: same teacher cannot hold Class Master role for two different classes
-    const stagedOther = editorDraft.classMasterClassIds.find((id) => id !== classId);
-    if (stagedOther) {
-      const otherCls = dataset.classes.find((c) => c.id === stagedOther);
-      setEditorError(
-        `${member.displayName} is already selected as Class Master for ${otherCls ? formatClassWithArm(otherCls.name, otherCls.arm) : stagedOther}. Uncheck that class first — one teacher cannot take the Class Master role twice.`
-      );
-      return;
-    }
-    // Rule 2: two different teachers cannot share Class Master role on the same class
+    setEditorError('');
     const validation = validateClassMasterAssignment({
       classes: dataset.classes,
       members: dataset.members,
       classId,
       teacherUid: member.uid,
+      allowReassign: true,
     });
     if (!validation.allowed) {
       setEditorError(validation.reason ?? 'Cannot assign Class Master due to an existing assignment.');
@@ -2729,6 +2721,7 @@ export function TeachersAndInvitesPanel({
         members: dataset.members,
         classId: uniqueClassMasterIds[0],
         teacherUid: member.uid,
+        allowReassign: true,
       });
       if (!cmCheck.allowed) {
         setEditorError(cmCheck.reason ?? 'Cannot assign Class Master due to a conflict.');
@@ -3538,6 +3531,7 @@ export function TeachersAndInvitesPanel({
               members: dataset.members,
               classId: editClassId,
               teacherUid: editingMember.uid,
+              allowReassign: true,
             })
           : { allowed: true };
         const classMasterOwnerForSelectedClass = editClassId
@@ -3722,23 +3716,10 @@ export function TeachersAndInvitesPanel({
                       ))}
                     </select>
                     {editClassId && (
-                      <label
-                        className={`inline-flex items-center gap-1.5 text-xs ${
-                          !isSelectedClassChecked &&
-                          (!currentClassMasterConflict.allowed ||
-                            (selectedClassMasterId && selectedClassMasterId !== editClassId))
-                            ? 'text-slate-400 cursor-not-allowed'
-                            : 'text-slate-700 cursor-pointer'
-                        }`}
-                      >
+                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
                         <input
                           type="checkbox"
                           checked={isSelectedClassChecked}
-                          disabled={
-                            !isSelectedClassChecked &&
-                            (!currentClassMasterConflict.allowed ||
-                              Boolean(selectedClassMasterId && selectedClassMasterId !== editClassId))
-                          }
                           onChange={() => toggleEditorClassMaster(editingMember, editClassId)}
                         />
                         Class Master for this class
@@ -3754,28 +3735,34 @@ export function TeachersAndInvitesPanel({
                   <>
                     {classMasterOwnerForSelectedClass &&
                       classMasterOwnerForSelectedClass.uid !== editingMember.uid && (
-                        <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
-                          This class already has <strong>{classMasterOwnerForSelectedClass.displayName}</strong> as Class Master. Two teachers cannot share the same class. Unassign them first to reassign.
+                        <p className="text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded px-3 py-1.5">
+                          This class currently has <strong>{classMasterOwnerForSelectedClass.displayName}</strong> as Class Master. Checking the box and saving will reassign this class to {editingMember.displayName}.
                         </p>
                       )}
                     {selectedClassMasterId && selectedClassMasterId !== editClassId && (
-                      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
-                        {editingMember.displayName} is already Class Master of{' '}
+                      <p className="text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded px-3 py-1.5">
+                        {editingMember.displayName} is currently Class Master of{' '}
                         <strong>
                           {(() => {
                             const c = dataset.classes.find((cls) => cls.id === selectedClassMasterId);
                             return c ? formatClassWithArm(c.name, c.arm) : selectedClassMasterId;
                           })()}
                         </strong>
-                        . One teacher cannot hold the Class Master role twice.
+                        . Checking this box and saving will move them to this class automatically.
                       </p>
                     )}
                     {!selectedClassMasterId && otherClassesHeld.length > 0 && (
-                      <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
-                        {editingMember.displayName} currently holds Class Master role on another class. Save unassigning that class first before assigning a new one.
+                      <p className="text-xs text-blue-900 bg-blue-50 border border-blue-200 rounded px-3 py-1.5">
+                        {editingMember.displayName} currently holds Class Master role on another class. Checking this box and saving will move them to this class automatically.
                       </p>
                     )}
                   </>
+                )}
+
+                {editClassId && isSelectedClassChecked && (otherClassesHeld.length > 0 || (classMasterOwnerForSelectedClass && classMasterOwnerForSelectedClass.uid !== editingMember.uid)) && (
+                  <p className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded px-3 py-1.5">
+                    {currentClassMasterConflict.reason ?? `Saving will update ${editingMember.displayName}'s Class Master assignment to this class.`}
+                  </p>
                 )}
 
                 {editClassId && (() => {

@@ -910,6 +910,7 @@ export function ClassesAndSubjectsPanel({
         members: dataset.members,
         classId: cls.id,
         teacherUid: draft.classMasterUid,
+        allowReassign: true,
       });
       if (!cmCheck.allowed) {
         setFormError(cmCheck.reason ?? 'Cannot assign Class Master due to an existing assignment.');
@@ -1738,16 +1739,12 @@ export function ClassesAndSubjectsPanel({
                             <option value="">Unassigned</option>
                             {sortedMembers.map((m) => {
                               const otherLabel = getOtherClassMasterLabel(m.uid, cls.id);
-                              const blockedByCurrent = Boolean(
-                                cls.classMasterUid && cls.classMasterUid !== m.uid && editClassMasterUid !== ''
-                              );
                               return (
                                 <option
                                   key={m.uid}
                                   value={m.uid}
-                                  disabled={Boolean(otherLabel) || (blockedByCurrent && editClassMasterUid === cls.classMasterUid)}
                                 >
-                                  {m.displayName} ({m.staffId}){otherLabel ? ` — Class Master of ${otherLabel}` : ''}
+                                  {m.displayName} ({m.staffId}){otherLabel ? ` — currently ${otherLabel} (will move here)` : ''}
                                 </option>
                               );
                             })}
@@ -2082,12 +2079,14 @@ export function ClassesAndSubjectsPanel({
                             value={effectiveDraft.classMasterUid}
                             onChange={(e) => {
                               const nextUid = e.target.value;
+                              setFormError('');
                               if (nextUid && nextUid !== cls.classMasterUid) {
                                 const check = validateClassMasterAssignment({
                                   classes: dataset.classes,
                                   members: dataset.members,
                                   classId: cls.id,
                                   teacherUid: nextUid,
+                                  allowReassign: true,
                                 });
                                 if (!check.allowed) {
                                   setFormError(check.reason ?? 'Cannot assign Class Master due to an existing assignment.');
@@ -2101,16 +2100,12 @@ export function ClassesAndSubjectsPanel({
                             <option value="">Unassigned (No Class Master)</option>
                             {sortedMembers.map((m) => {
                               const otherLabel = getOtherClassMasterLabel(m.uid, cls.id);
-                              const blockedByCurrent = Boolean(
-                                cls.classMasterUid && cls.classMasterUid !== m.uid && effectiveDraft.classMasterUid !== ''
-                              );
                               return (
                                 <option
                                   key={m.uid}
                                   value={m.uid}
-                                  disabled={Boolean(otherLabel) || (blockedByCurrent && effectiveDraft.classMasterUid === cls.classMasterUid)}
                                 >
-                                  {m.displayName} ({m.staffId}){otherLabel ? ` — Class Master of ${otherLabel}` : ''}
+                                  {m.displayName} ({m.staffId}){otherLabel ? ` — currently ${otherLabel} (will move here)` : ''}
                                 </option>
                               );
                             })}
