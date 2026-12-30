@@ -142,6 +142,7 @@ export function isDuplicateClass(
 
   for (const cls of classes) {
     if (excludeId && cls.id === excludeId) continue;
+    if (cls.isArchived) continue;
     const clsDeptKey = (cls.departmentId ?? '').trim();
     const clsTrackKey = (cls.sectionDepartmentId ?? '').trim();
     // Same Section AND same nested Department is required for a conflict.
@@ -347,6 +348,80 @@ export function planSafeClassArchival(
   return {
     impact,
     archivedClass,
+    updatedAssignments,
+    updatedMembers,
+    auditSummary: summaryParts.join(' · '),
+  };
+}
+
+export interface PermanentClassDeletionPlan {
+  impact: HistoricalDependencyReport;
+  targetClass: SchoolClass;
+  updatedAssignments: SubjectTeacherAssignment[];
+  updatedMembers: SchoolMember[];
+  auditSummary: string;
+}
+
+/**
+ * Plans permanent removal of a class record (rather than archiving) so the
+ * class name/level/arm can be recreated cleanly, while preparing safe cleanup
+ * of active subject assignments and staff member class links.
+ */
+export function planPermanentClassDeletion(
+  dataset: Pick<
+    SchoolDataset,
+    'classes' | 'members' | 'students' | 'assessments' | 'reportCards' | 'subjectAssignments'
+  > &
+    Partial<Pick<SchoolDataset, 'examSchedules' | 'timetables'>>,
+  classId: string,
+  actor: { uid: string; displayName: string },
+  reason: string,
+  now = new Date().toISOString()
+): PermanentClassDeletionPlan | null {
+  const target = dataset.classes.find((c) => c.id === classId);
+  if (!target) return null;
+
+  const impact = getHistoricalDependencies(dataset, 'class', classId);
+  const trimmedReason = reason.trim() || 'Permanently deleted from All Classes management';
+
+  const updatedAssignments = dataset.subjectAssignments
+    .filter((a) => a.classId === classId && a.isActive)
+    .map((a) => ({
+      ...a,
+      isActive: false,
+      revokedAt: now,
+      revokedByUid: actor.uid,
+      revokedByName: actor.displayName,
+      revokedReason: `Class deleted: ${trimmedReason}`,
+      updatedAt: now,
+    }));
+
+  const updatedMembers = dataset.members
+    .filter(
+      (m) =>
+        (m.classMasterClassIds ?? []).includes(classId) ||
+        m.assignedClassIds.includes(classId)
+    )
+    .map((m) => ({
+      ...m,
+      classMasterClassIds: (m.classMasterClassIds ?? []).filter((id) => id !== classId),
+      assignedClassIds: m.assignedClassIds.filter((id) => id !== classId),
+      updatedAt: now,
+    }));
+
+  const summaryParts = [
+    `Students linked: ${impact.studentCount}`,
+    `Assessments linked: ${impact.assessmentCount}`,
+    `Report cards linked: ${impact.reportCardCount}`,
+    `Subject assignments deactivated: ${updatedAssignments.length}`,
+    `Timetables referencing class: ${impact.timetableCount ?? 0}`,
+    `Exam schedules referencing class: ${impact.examScheduleCount ?? 0}`,
+    `Reason: ${trimmedReason}`,
+  ];
+
+  return {
+    impact,
+    targetClass: target,
     updatedAssignments,
     updatedMembers,
     auditSummary: summaryParts.join(' · '),

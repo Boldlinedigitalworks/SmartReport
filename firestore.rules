@@ -801,7 +801,13 @@ service cloud.firestore {
           && incoming().id == existing().id
           && incoming().schoolId == existing().schoolId
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
-        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(classId);
+        allow delete: if isValidEnv(env) && isValidId(classId)
+          && (
+            isPlatformOwner()
+            || isSchoolAdmin(env, schoolId)
+            || hasSchoolPermission(env, schoolId, 'manage_classes_subjects')
+            || isClassMasterForClass(env, schoolId, classId)
+          );
       }
 
       // Subjects (Central Catalogue)

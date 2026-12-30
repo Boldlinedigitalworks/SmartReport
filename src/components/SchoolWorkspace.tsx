@@ -81,7 +81,7 @@ import {
   getEffectiveTeacherAssignments,
   makeSubjectAssignmentId,
   planBulkClassSubjectAssignments,
-  planSafeClassArchival,
+  planPermanentClassDeletion,
   syncClassMasterMembership,
   validateClassMasterAssignment,
 } from '../utils/academicStructure';
@@ -2688,40 +2688,64 @@ export function SchoolWorkspace({
     return result !== false;
   };
 
-  const handleArchiveClass = async (classId: string, reason: string): Promise<boolean> => {
-    const plan = planSafeClassArchival(
+  const handleDeleteClass = async (classId: string, reason: string): Promise<boolean> => {
+    const prevCls = dataset.classes.find((c) => c.id === classId);
+    if (!prevCls) return false;
+    const canManageClasses =
+      isPrincipalOrOwnerRole || hasPermission(perms, 'manage_classes_subjects');
+    const isAssignedClassMaster =
+      isClassMasterRole &&
+      ((currentMember.classMasterClassIds ?? []).includes(classId) ||
+        prevCls.classMasterUid === currentMember.uid);
+    if (!canManageClasses && !isAssignedClassMaster) {
+      return false;
+    }
+
+    const plan = planPermanentClassDeletion(
       dataset,
       classId,
       { uid: currentMember.uid, displayName: currentMember.displayName },
       reason
     );
     if (!plan) return false;
-    const prevCls = dataset.classes.find((c) => c.id === classId);
-    const label = prevCls
-      ? formatClassFullLabel(prevCls.name, prevCls.arm, prevCls.departmentCode)
-      : classId;
+
+    const label = formatClassFullLabel(prevCls.name, prevCls.arm, prevCls.departmentCode);
+    const canManageMembers =
+      isPrincipalOrOwnerRole || hasPermission(perms, 'manage_permissions');
+    const canDeactivateAssignments =
+      canManageClasses ||
+      (isAssignedClassMaster && dataset.school.allowClassMasterSubjectAssignment !== false);
+
     const aud = makeAudit(
-      'Archived Class',
+      'Deleted Class',
       'class',
       classId,
       label,
-      prevCls ? `${label} · ${prevCls.isActive !== false ? 'Active' : 'Inactive'}` : undefined,
-      `Archived · ${plan.auditSummary}`
+      `${label} · ${prevCls.isActive !== false ? 'Active' : 'Inactive'}`,
+      `Permanently deleted · ${plan.auditSummary}`
     );
 
-    const nextClasses = upsertById(dataset.classes, plan.archivedClass);
+    const nextClasses = dataset.classes.filter((c) => c.id !== classId);
     let nextAssignments = [...dataset.subjectAssignments];
-    for (const a of plan.updatedAssignments) {
-      nextAssignments = upsertById(nextAssignments, a);
+    if (canDeactivateAssignments) {
+      for (const a of plan.updatedAssignments) {
+        nextAssignments = upsertById(nextAssignments, a);
+      }
     }
     let nextMembers = [...dataset.members];
-    for (const m of plan.updatedMembers) {
-      nextMembers = nextMembers.map((cur) => (cur.uid === m.uid ? m : cur));
+    if (canManageMembers) {
+      for (const m of plan.updatedMembers) {
+        nextMembers = nextMembers.map((cur) => (cur.uid === m.uid ? m : cur));
+      }
     }
+
     const ops: Array<{ sub: string; doc: { id?: string; uid?: string } }> = [
-      { sub: 'classes', doc: plan.archivedClass },
-      ...plan.updatedAssignments.map((a) => ({ sub: 'subject_assignments', doc: a })),
-      ...plan.updatedMembers.map((m) => ({ sub: 'members', doc: m })),
+      ...(canDeactivateAssignments
+        ? plan.updatedAssignments.map((a) => ({ sub: 'subject_assignments', doc: a }))
+        : []),
+      ...(canManageMembers
+        ? plan.updatedMembers.map((m) => ({ sub: 'members', doc: m }))
+        : []),
       { sub: 'audit_logs', doc: aud },
     ];
     const ok = await onMutateDataset(
@@ -2734,7 +2758,7 @@ export function SchoolWorkspace({
       },
       ops,
       undefined,
-      undefined,
+      [{ sub: 'classes', id: classId }],
       { commitBeforeOptimistic: true }
     );
     return ok !== false;
@@ -3874,7 +3898,13 @@ export function SchoolWorkspace({
               }
               onSaveClass={handleSaveClass}
               onSaveClassesBulk={handleSaveClassesBulk}
-              onArchiveClass={isPrincipalOrOwnerRole ? handleArchiveClass : undefined}
+              onDeleteClass={
+                isPrincipalOrOwnerRole ||
+                hasPermission(perms, 'manage_classes_subjects') ||
+                isClassMasterRole
+                  ? handleDeleteClass
+                  : undefined
+              }
               onRevokeAssignment={isPrincipalOrOwnerRole || hasPermission(perms, 'manage_classes_subjects') ? handleRevokeSubjectAssignment : undefined}
             />
           )}

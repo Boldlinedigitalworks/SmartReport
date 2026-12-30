@@ -13,6 +13,7 @@ import {
   isDuplicateSubject,
   makeSubjectAssignmentId,
   planBulkClassSubjectAssignments,
+  planPermanentClassDeletion,
   planSafeClassArchival,
   syncClassMasterMembership,
   validateClassMasterAssignment,
@@ -601,4 +602,61 @@ test('planSafeClassArchival preserves students, assessments, and report cards wh
   );
   assert.equal(plan.auditSummary.includes('Students preserved: 1'), true);
   assert.equal(plan.auditSummary.includes('Assessments preserved: 1'), true);
+});
+
+test('planPermanentClassDeletion unlinks assignments and members and isDuplicateClass ignores archived classes', () => {
+  const testNow = '2026-12-30T10:00:00Z';
+  const targetCls = classes.find((c) => c.id === 'cls-sci-m1')!;
+  const activeAssign: SubjectTeacherAssignment = {
+    id: makeSubjectAssignmentId('cls-sci-m1', 'sub-eng', teacherA.uid),
+    schoolId: 'sch-1',
+    classId: 'cls-sci-m1',
+    subjectId: 'sub-eng',
+    teacherUid: teacherA.uid,
+    teacherName: teacherA.displayName,
+    isActive: true,
+    assignedByUid: cmSci.uid,
+    assignedByName: cmSci.displayName,
+    assignedAt: testNow,
+    updatedAt: testNow,
+  };
+  const plan = planPermanentClassDeletion(
+    {
+      classes,
+      members: [{ ...cmSci, classMasterClassIds: ['cls-sci-m1'], assignedClassIds: ['cls-sci-m1'] }, teacherA],
+      students: [],
+      assessments: [],
+      reportCards: [],
+      subjectAssignments: [activeAssign],
+    },
+    'cls-sci-m1',
+    { uid: cmSci.uid, displayName: cmSci.displayName },
+    'Recreating class with same name',
+    testNow
+  );
+
+  assert.ok(plan);
+  assert.equal(plan.targetClass.id, 'cls-sci-m1');
+  assert.equal(plan.updatedAssignments.length, 1);
+  assert.equal(plan.updatedAssignments[0].isActive, false);
+  assert.equal(plan.updatedAssignments[0].revokedReason, 'Class deleted: Recreating class with same name');
+  assert.deepEqual(
+    plan.updatedMembers.find((m) => m.uid === cmSci.uid)?.classMasterClassIds,
+    []
+  );
+  assert.deepEqual(
+    plan.updatedMembers.find((m) => m.uid === cmSci.uid)?.assignedClassIds,
+    []
+  );
+
+  // Legacy archived class must not block recreating the same class name.
+  const dup = isDuplicateClass(
+    [{ ...targetCls, isArchived: true }],
+    targetCls.name,
+    targetCls.code,
+    targetCls.departmentId,
+    targetCls.armId,
+    targetCls.arm
+  );
+  assert.equal(dup.duplicate, false);
 });

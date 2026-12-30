@@ -693,7 +693,7 @@ export function ClassesAndSubjectsPanel({
   departmentsArmsNode,
   onSaveClass,
   onSaveClassesBulk,
-  onArchiveClass,
+  onDeleteClass,
   onRevokeAssignment,
 }: {
   dataset: SchoolDataset;
@@ -704,7 +704,7 @@ export function ClassesAndSubjectsPanel({
   departmentsArmsNode?: React.ReactNode;
   onSaveClass: (cls: SchoolClass, previous?: SchoolClass) => void;
   onSaveClassesBulk?: (classes: SchoolClass[]) => void;
-  onArchiveClass?: (classId: string, reason: string) => Promise<boolean> | boolean | void;
+  onDeleteClass?: (classId: string, reason: string) => Promise<boolean> | boolean | void;
   onRevokeAssignment?: (assignmentId: string, reason: string) => void;
 }) {
   const activeDepartments = useMemo(
@@ -743,6 +743,16 @@ export function ClassesAndSubjectsPanel({
   const [archiveReason, setArchiveReason] = useState('');
   const [archiveConfirmText, setArchiveConfirmText] = useState('');
   const [isArchiving, setIsArchiving] = useState(false);
+
+  const canDeleteClass = (cls: SchoolClass): boolean => {
+    if (!onDeleteClass) return false;
+    if (canManage || isPrincipalOrOwner) return true;
+    return (
+      isClassMaster &&
+      ((actor.classMasterClassIds ?? []).includes(cls.id) ||
+        cls.classMasterUid === actor.uid)
+    );
+  };
   interface ClassEditDraft {
     name: string;
     code: string;
@@ -1826,22 +1836,39 @@ export function ClassesAndSubjectsPanel({
                         ) : (
                           <div className="inline-flex items-center gap-3">
                             {cls.isArchived ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const restored: SchoolClass = {
-                                    ...cls,
-                                    isActive: true,
-                                    isArchived: false,
-                                    updatedAt: new Date().toISOString(),
-                                  };
-                                  onSaveClass(restored, cls);
-                                  setFormFeedback(`Restored class "${cls.name}" to active classes.`);
-                                }}
-                                className="font-semibold text-emerald-700 hover:underline"
-                              >
-                                Restore
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const restored: SchoolClass = {
+                                      ...cls,
+                                      isActive: true,
+                                      isArchived: false,
+                                      updatedAt: new Date().toISOString(),
+                                    };
+                                    onSaveClass(restored, cls);
+                                    setFormFeedback(`Restored class "${cls.name}" to active classes.`);
+                                  }}
+                                  className="font-semibold text-emerald-700 hover:underline"
+                                >
+                                  Restore
+                                </button>
+                                {canDeleteClass(cls) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setArchiveTarget(cls);
+                                      setArchiveStep(1);
+                                      setArchiveReason('');
+                                      setArchiveConfirmText('');
+                                      setFormError('');
+                                    }}
+                                    className="font-semibold text-red-700 hover:underline"
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </>
                             ) : (
                               <>
                                 {canManage && isPrincipalOrOwner && (
@@ -1898,7 +1925,7 @@ export function ClassesAndSubjectsPanel({
                                     {cls.isActive === false ? 'Activate' : 'Deactivate'}
                                   </button>
                                 )}
-                                {canManage && isPrincipalOrOwner && onArchiveClass && (
+                                {canDeleteClass(cls) && (
                                   <button
                                     type="button"
                                     onClick={() => {
@@ -2363,7 +2390,7 @@ export function ClassesAndSubjectsPanel({
               <div>
                 <h2 id="archive-class-title" className="text-lg font-bold text-slate-950">
                   {archiveStep === 1
-                    ? `Delete / Archive Class: ${archiveTarget.name}`
+                    ? `Permanently Delete Class: ${archiveTarget.name}`
                     : `Final Confirmation: ${archiveTarget.name}`}
                 </h2>
                 <p className="text-xs text-slate-600 mt-1">
@@ -2375,22 +2402,25 @@ export function ClassesAndSubjectsPanel({
 
               {archiveStep === 1 ? (
                 <div className="space-y-3 text-sm text-slate-700">
-                  <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 space-y-1">
-                    <p className="font-semibold">Historical records are safely preserved.</p>
+                  <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900 space-y-1">
+                    <p className="font-semibold">This class will be permanently deleted (not archived).</p>
                     <p>
-                      To protect academic history, this class will be <strong>safely archived and deactivated</strong> rather than permanently destroying student records, assessments, or report cards.
+                      Once removed, you can immediately recreate a new class with the same name.
+                      {(impact.studentCount > 0 || impact.assessmentCount > 0 || impact.reportCardCount > 0)
+                        ? ' Existing student, assessment, and report card records remain stored separately and are not erased automatically.'
+                        : ''}
                     </p>
                   </div>
                   <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1.5">
                     <p className="font-semibold text-slate-900">Impact Summary</p>
                     <ul className="space-y-1 text-slate-700">
-                      <li>• Students linked (preserved): <strong>{impact.studentCount}</strong></li>
+                      <li>• Students linked: <strong>{impact.studentCount}</strong></li>
                       <li>• Active subject assignments (deactivated): <strong>{dataset.subjectAssignments.filter((a) => a.classId === archiveTarget.id && a.isActive).length}</strong></li>
                       <li>• Class Master assigned (unlinked): <strong>{master ? `${master.displayName} (${master.staffId})` : 'None'}</strong></li>
-                      <li>• Assessment records (preserved): <strong>{impact.assessmentCount}</strong></li>
-                      <li>• Report card snapshots (preserved): <strong>{impact.reportCardCount}</strong></li>
-                      <li>• Timetable references (preserved): <strong>{impact.timetableCount ?? 0}</strong></li>
-                      <li>• Exam schedules (preserved): <strong>{impact.examScheduleCount ?? 0}</strong></li>
+                      <li>• Assessment records linked: <strong>{impact.assessmentCount}</strong></li>
+                      <li>• Report card snapshots linked: <strong>{impact.reportCardCount}</strong></li>
+                      <li>• Timetable references: <strong>{impact.timetableCount ?? 0}</strong></li>
+                      <li>• Exam schedules: <strong>{impact.examScheduleCount ?? 0}</strong></li>
                     </ul>
                   </div>
                   <div>
@@ -2401,7 +2431,7 @@ export function ClassesAndSubjectsPanel({
                       id="archive-class-reason"
                       value={archiveReason}
                       onChange={(e) => setArchiveReason(e.target.value)}
-                      placeholder="e.g. Merged into JSS 1A or discontinued for this session"
+                      placeholder="e.g. Recreating class with updated structure or removed by mistake"
                       className="w-full px-3 py-2 border border-slate-300 rounded text-sm"
                     />
                   </div>
@@ -2425,7 +2455,7 @@ export function ClassesAndSubjectsPanel({
               ) : (
                 <div className="space-y-3 text-sm text-slate-700">
                   <p className="text-xs text-slate-700">
-                    Type <strong className="font-mono text-slate-950">{requiredToken}</strong> below to confirm archiving <strong>{archiveTarget.name}</strong>. This action is logged in Audit &amp; History. You can still view or restore the class from the <strong>Archived</strong> filter later.
+                    Type <strong className="font-mono text-slate-950">{requiredToken}</strong> below to permanently delete <strong>{archiveTarget.name}</strong>. This action cannot be undone, is logged in Audit &amp; History, and allows recreating a class with the same name right away.
                   </p>
                   <input
                     aria-label="Confirm class code or name"
@@ -2455,15 +2485,15 @@ export function ClassesAndSubjectsPanel({
                       type="button"
                       disabled={!confirmedMatch || isArchiving}
                       onClick={async () => {
-                        if (!onArchiveClass) return;
+                        if (!onDeleteClass) return;
                         setIsArchiving(true);
                         try {
-                          const ok = await onArchiveClass(archiveTarget.id, archiveReason);
+                          const ok = await onDeleteClass(archiveTarget.id, archiveReason);
                           if (ok !== false) {
-                            setFormFeedback(`Class "${archiveTarget.name}" was safely archived. Historical records remain preserved.`);
+                            setFormFeedback(`Class "${archiveTarget.name}" was permanently deleted. You can now recreate a class with the same name.`);
                             setArchiveTarget(null);
                           } else {
-                            setFormError(`Could not archive class "${archiveTarget.name}". Please try again.`);
+                            setFormError(`Could not delete class "${archiveTarget.name}". Please ensure you have permission and try again.`);
                           }
                         } finally {
                           setIsArchiving(false);
@@ -2471,7 +2501,7 @@ export function ClassesAndSubjectsPanel({
                       }}
                       className="px-4 py-2 text-xs font-semibold bg-red-700 text-white rounded hover:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      {isArchiving ? 'Archiving...' : 'Confirm Archive Class'}
+                      {isArchiving ? 'Deleting...' : 'Confirm Permanent Delete'}
                     </button>
                   </div>
                 </div>
