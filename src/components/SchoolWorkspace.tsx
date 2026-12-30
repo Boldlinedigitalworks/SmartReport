@@ -3307,10 +3307,10 @@ export function SchoolWorkspace({
       hasPermission(perms, 'assign_subject_teachers'));
 
   return (
-    <div className="print-shell min-h-screen bg-slate-50 flex">
+    <div className="print-shell min-h-[100dvh] w-full max-w-full bg-slate-50 flex">
       {/* Sidebar */}
       <aside
-        className={`no-print fixed inset-y-0 left-0 z-40 w-64 bg-[#0F2A44] text-slate-100 flex flex-col transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+        className={`no-print safe-top safe-bottom fixed inset-y-0 left-0 z-40 w-64 bg-[#0F2A44] text-slate-100 flex flex-col transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -3421,7 +3421,7 @@ export function SchoolWorkspace({
           onSignOut={onSignOut}
         />
 
-        <main className="print-main flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
+        <main className="print-main safe-bottom flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto space-y-6">
 
           {/* Temporary Common Staff Onboarding Warning */}
           {currentMember.isCommonStaff && (

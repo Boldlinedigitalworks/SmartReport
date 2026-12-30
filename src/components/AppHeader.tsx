@@ -58,8 +58,9 @@ export function AppHeader({
       : 'bg-slate-100 text-slate-700 border-slate-200';
 
   return (
-    <header className="sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-3 sm:px-5 flex items-center justify-between gap-3 shrink-0 print:hidden">
-      <div className="flex items-center gap-2.5 min-w-0">
+    <header className="sticky top-0 z-30 safe-top bg-white border-b border-slate-200 shrink-0 print:hidden">
+      <div className="h-14 px-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-3 min-w-0">
+      <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
         {onOpenMobileMenu && (
           <button
             type="button"
@@ -71,7 +72,7 @@ export function AppHeader({
           </button>
         )}
 
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
           {isSafeDataImageUrl(brandLogoUrl) ||
           (brandLogoUrl && brandLogoUrl.startsWith('/') && !brandLogoUrl.startsWith('//')) ? (
             <img
@@ -84,9 +85,9 @@ export function AppHeader({
               <ShieldCheck className="w-4 h-4 text-emerald-400" />
             </div>
           )}
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-bold text-slate-900 truncate max-w-[160px] sm:max-w-[240px]">
+              <span className="text-xs sm:text-sm font-bold text-slate-900 truncate">
                 {currentModuleTitle}
               </span>
               {badgeText && (
@@ -113,7 +114,7 @@ export function AppHeader({
             type="button"
             onClick={onRefresh}
             disabled={isRefreshing}
-            className="inline-flex items-center gap-1.5 px-2.5 h-9 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-60 disabled:cursor-not-allowed transition-colors shrink-0"
+            className="inline-flex items-center justify-center gap-1.5 w-9 sm:w-auto sm:px-2.5 h-9 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 disabled:opacity-60 disabled:cursor-not-allowed transition-colors shrink-0"
             title="Refresh"
             aria-label="Refresh"
           >
@@ -121,7 +122,7 @@ export function AppHeader({
               className={`w-3.5 h-3.5 shrink-0 ${isRefreshing ? 'animate-spin text-blue-900' : ''}`}
               aria-hidden="true"
             />
-            <span>Refresh</span>
+            <span className="hidden sm:inline">Refresh</span>
           </button>
         )}
 
@@ -201,6 +202,7 @@ export function AppHeader({
           <LogOut className="w-3.5 h-3.5" />
           <span className="hidden md:inline">Sign Out</span>
         </button>
+      </div>
       </div>
     </header>
   );

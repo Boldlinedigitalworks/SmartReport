@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Upload } from 'lucide-react';
 import type {
   AcademicSession,
@@ -19,7 +19,11 @@ import {
   validateGradeBands,
   validateRemarkBands,
 } from '../../utils/academicEngine';
-import { DEFAULT_CLASS_ARMS } from '../../utils/defaults';
+import {
+  DEFAULT_CLASS_ARMS,
+  DEFAULT_GRADE_BANDS,
+  DEFAULT_REMARK_BANDS,
+} from '../../utils/defaults';
 import {
   buildClassDisplayName,
   formatClassHierarchyLabel,
@@ -2549,14 +2553,52 @@ export function AcademicConfigPanel({
   const [ovrCa2, setOvrCa2] = useState('15');
   const [ovrExam, setOvrExam] = useState('70');
 
+  const savedGradeConfig = dataset.gradingConfigs[0];
+  const savedRemarkConfig = dataset.remarkConfigs[0];
+  const hasSavedGrades = Boolean(savedGradeConfig?.bands?.length);
+  const hasSavedRemarks = Boolean(savedRemarkConfig?.bands?.length);
+
   const [gradeBands, setGradeBands] = useState<GradeBand[]>(
-    dataset.gradingConfigs[0]?.bands ?? []
+    hasSavedGrades && savedGradeConfig ? savedGradeConfig.bands : DEFAULT_GRADE_BANDS
   );
   const [remarkBands, setRemarkBands] = useState<RemarkBand[]>(
-    dataset.remarkConfigs[0]?.bands ?? []
+    hasSavedRemarks && savedRemarkConfig ? savedRemarkConfig.bands : DEFAULT_REMARK_BANDS
   );
+  const [gradesDirty, setGradesDirty] = useState(false);
+  const [remarksDirty, setRemarksDirty] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState('');
+
+  useEffect(() => {
+    if (gradesDirty) return;
+    setGradeBands(
+      savedGradeConfig?.bands?.length ? savedGradeConfig.bands : DEFAULT_GRADE_BANDS
+    );
+  }, [savedGradeConfig?.id, savedGradeConfig?.updatedAt, savedGradeConfig?.bands, gradesDirty]);
+
+  useEffect(() => {
+    if (remarksDirty) return;
+    setRemarkBands(
+      savedRemarkConfig?.bands?.length ? savedRemarkConfig.bands : DEFAULT_REMARK_BANDS
+    );
+  }, [savedRemarkConfig?.id, savedRemarkConfig?.updatedAt, savedRemarkConfig?.bands, remarksDirty]);
+
+  const totalCa = (Number(maxCa1) || 0) + (Number(maxCa2) || 0);
+  const totalPossible = totalCa + (Number(maxExam) || 0);
+
+  const formatBandRange = (minPct: number, maxPct: number) => {
+    if (totalPossible > 0 && totalPossible !== 100) {
+      const minMarks = Math.round(((minPct * totalPossible) / 100) * 10) / 10;
+      const maxMarks = Math.round(((maxPct * totalPossible) / 100) * 10) / 10;
+      return `${minPct}–${maxPct}% (${minMarks}–${maxMarks} / ${totalPossible})`;
+    }
+    return `${minPct}–${maxPct}%`;
+  };
+
+  const scrollToSection = (sectionId: string) => {
+    if (typeof document === 'undefined') return;
+    document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
 
   const flash = (msg: string) => {
     setError('');
@@ -2586,9 +2628,9 @@ export function AcademicConfigPanel({
       />
 
       {/* Assessment Weights */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+      <section className="bg-white border border-slate-200 rounded-lg p-4 sm:p-5 space-y-4">
         <h2 className="text-base font-semibold text-slate-950">CA 1, CA 2 &amp; Examination Maximum Marks</h2>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 items-end">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
           <div>
             <label htmlFor="cfg-ca1" className="block text-xs font-medium text-slate-700 mb-1">Max CA 1</label>
             <input id="cfg-ca1" type="number" min={1} max={100} disabled={!canConfigure} value={maxCa1} onChange={(e) => setMaxCa1(e.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded text-sm font-mono" />
@@ -2625,30 +2667,125 @@ export function AcademicConfigPanel({
                 });
                 flash('Default assessment configuration saved.');
               }}
-              className="py-2 px-4 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800"
+              className="w-full sm:w-auto py-2 px-4 text-sm font-medium bg-blue-900 text-white rounded-md hover:bg-blue-800"
             >
               Save Default
             </button>
           )}
         </div>
 
-        <p className="text-xs text-slate-500">
-          C.A = {Number(maxCa1) + Number(maxCa2)} · Total Possible = {Number(maxCa1) + Number(maxCa2) + Number(maxExam)}
+        <p className="text-xs text-slate-600">
+          C.A = <span className="font-mono font-semibold text-slate-900">{totalCa}</span> · Total Possible = <span className="font-mono font-semibold text-slate-900">{totalPossible}</span>
         </p>
 
+        {/* Suggested Remarks Note (Grades & Overall Remarks) */}
+        <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-blue-950">
+                Suggested Remarks Guide (Grades &amp; Overall Remarks)
+              </h3>
+              <p className="text-xs text-blue-900/90 mt-0.5">
+                Every student&apos;s CA 1 + CA 2 + Exam total ({totalPossible > 0 ? `out of ${totalPossible}` : 'percentage-based'}) is automatically matched to these suggested subject grade remarks and overall report-card remarks.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => scrollToSection('grade-remarks-section')}
+                className="px-2.5 py-1 text-[11px] font-medium bg-white text-blue-900 border border-blue-200 rounded hover:bg-blue-100"
+              >
+                Edit Grade Remarks
+              </button>
+              <button
+                type="button"
+                onClick={() => scrollToSection('overall-remarks-section')}
+                className="px-2.5 py-1 text-[11px] font-medium bg-white text-blue-900 border border-blue-200 rounded hover:bg-blue-100"
+              >
+                Edit Overall Remarks
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-semibold text-slate-800">
+              Grade Remarks (A–F) — per subject
+              {!hasSavedGrades && (
+                <span className="ml-1.5 font-normal text-amber-800">(Suggested defaults — save below to apply school-wide)</span>
+              )}
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {gradeBands.map((b, idx) => (
+                <div
+                  key={`guide-grd-${b.label || idx}`}
+                  className="bg-white border border-blue-100 rounded px-2.5 py-2 text-xs flex flex-col gap-0.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold font-mono text-blue-950">Grade {b.label}</span>
+                    <span className="text-[11px] font-mono text-slate-500">
+                      {formatBandRange(b.minScore, b.maxScore)}
+                    </span>
+                  </div>
+                  <p className="text-slate-700">{b.remark?.trim() || b.description}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5 pt-1 border-t border-blue-200/70">
+            <p className="text-[11px] font-semibold text-slate-800">
+              Overall Remarks — Class Master &amp; Principal (by overall average)
+              {!hasSavedRemarks && (
+                <span className="ml-1.5 font-normal text-amber-800">(Suggested defaults — save below to apply school-wide)</span>
+              )}
+            </p>
+            <div className="space-y-1.5">
+              {remarkBands.map((b, idx) => (
+                <div
+                  key={`guide-rmk-${idx}`}
+                  className="bg-white border border-blue-100 rounded px-2.5 py-2 text-xs grid grid-cols-1 md:grid-cols-12 gap-1.5 md:gap-3"
+                >
+                  <div className="md:col-span-3 font-mono font-semibold text-blue-950">
+                    {b.minAverage}–{b.maxAverage}% avg
+                  </div>
+                  <div className="md:col-span-4 text-slate-700">
+                    <span className="font-semibold text-slate-900">Class Master:</span> {b.teacherRemark}
+                  </div>
+                  <div className="md:col-span-5 text-slate-700">
+                    <span className="font-semibold text-slate-900">Principal:</span> {b.principalRemark}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
         {canConfigure && (
-          <div className="pt-4 border-t border-slate-200 space-y-2">
+          <div className="pt-4 border-t border-slate-200 space-y-2.5">
             <p className="text-xs font-semibold text-slate-700">Optional Subject-Level Override</p>
-            <div className="flex flex-wrap items-end gap-2">
-              <select value={ovrSubjectId} onChange={(e) => setOvrSubjectId(e.target.value)} className="px-3 py-1.5 border border-slate-300 rounded text-xs bg-white">
+            <div className="grid grid-cols-3 sm:flex sm:flex-wrap sm:items-end gap-2">
+              <select
+                value={ovrSubjectId}
+                onChange={(e) => setOvrSubjectId(e.target.value)}
+                className="col-span-3 sm:w-auto px-3 py-2 sm:py-1.5 border border-slate-300 rounded text-xs bg-white min-w-0"
+              >
                 <option value="">Select subject...</option>
                 {dataset.subjects.map((s) => (
                   <option key={s.id} value={s.id}>{s.code} | {s.name}</option>
                 ))}
               </select>
-              <input type="number" aria-label="Override CA 1" value={ovrCa1} onChange={(e) => setOvrCa1(e.target.value)} className="w-20 px-2 py-1.5 border border-slate-300 rounded text-xs font-mono" />
-              <input type="number" aria-label="Override CA 2" value={ovrCa2} onChange={(e) => setOvrCa2(e.target.value)} className="w-20 px-2 py-1.5 border border-slate-300 rounded text-xs font-mono" />
-              <input type="number" aria-label="Override Exam" value={ovrExam} onChange={(e) => setOvrExam(e.target.value)} className="w-20 px-2 py-1.5 border border-slate-300 rounded text-xs font-mono" />
+              <div>
+                <label htmlFor="ovr-ca1" className="block sm:sr-only text-[11px] text-slate-600 mb-0.5">CA 1</label>
+                <input id="ovr-ca1" type="number" aria-label="Override CA 1" value={ovrCa1} onChange={(e) => setOvrCa1(e.target.value)} className="w-full sm:w-20 px-2 py-2 sm:py-1.5 border border-slate-300 rounded text-xs font-mono" />
+              </div>
+              <div>
+                <label htmlFor="ovr-ca2" className="block sm:sr-only text-[11px] text-slate-600 mb-0.5">CA 2</label>
+                <input id="ovr-ca2" type="number" aria-label="Override CA 2" value={ovrCa2} onChange={(e) => setOvrCa2(e.target.value)} className="w-full sm:w-20 px-2 py-2 sm:py-1.5 border border-slate-300 rounded text-xs font-mono" />
+              </div>
+              <div>
+                <label htmlFor="ovr-exam" className="block sm:sr-only text-[11px] text-slate-600 mb-0.5">Exam</label>
+                <input id="ovr-exam" type="number" aria-label="Override Exam" value={ovrExam} onChange={(e) => setOvrExam(e.target.value)} className="w-full sm:w-20 px-2 py-2 sm:py-1.5 border border-slate-300 rounded text-xs font-mono" />
+              </div>
               <button
                 type="button"
                 disabled={!ovrSubjectId}
@@ -2669,7 +2806,7 @@ export function AcademicConfigPanel({
                   });
                   flash(`Saved override for ${sub.name}.`);
                 }}
-                className="px-3 py-1.5 text-xs font-medium bg-slate-900 text-white rounded disabled:opacity-40"
+                className="col-span-3 sm:col-span-1 px-3 py-2 sm:py-1.5 text-xs font-medium bg-slate-900 text-white rounded disabled:opacity-40"
               >
                 Save Override
               </button>
@@ -2690,25 +2827,46 @@ export function AcademicConfigPanel({
       </section>
 
       {/* Grading Scale */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-semibold text-slate-950">Grading Boundaries (0–100)</h2>
+      <section className="bg-white border border-slate-200 rounded-lg p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-950">Grading Boundaries (0–100)</h2>
+            {!hasSavedGrades && (
+              <p className="text-xs text-amber-800 mt-0.5">
+                Showing suggested defaults — click Validate &amp; Save Grades to apply school-wide.
+              </p>
+            )}
+          </div>
           {canConfigure && (
-            <button
-              type="button"
-              onClick={() => {
-                const check = validateGradeBands(gradeBands);
-                if (!check.valid) {
-                  setError(check.error ?? 'Invalid grading configuration.');
-                  return;
-                }
-                onSaveGrading(gradeBands);
-                flash('Grading boundaries saved.');
-              }}
-              className="px-3 py-1.5 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
-            >
-              Validate &amp; Save Grades
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setGradeBands(DEFAULT_GRADE_BANDS.map((b) => ({ ...b })));
+                  setGradesDirty(true);
+                  flash('Suggested grade boundaries loaded. Click Validate & Save Grades to apply.');
+                }}
+                className="px-3 py-1.5 text-xs font-medium border border-slate-300 text-slate-700 bg-white rounded hover:bg-slate-50"
+              >
+                Load Suggested Defaults
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const check = validateGradeBands(gradeBands);
+                  if (!check.valid) {
+                    setError(check.error ?? 'Invalid grading configuration.');
+                    return;
+                  }
+                  onSaveGrading(gradeBands);
+                  setGradesDirty(false);
+                  flash('Grading boundaries saved.');
+                }}
+                className="px-3 py-1.5 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
+              >
+                Validate &amp; Save Grades
+              </button>
+            </div>
           )}
         </div>
         <div className="overflow-x-auto">
@@ -2725,16 +2883,16 @@ export function AcademicConfigPanel({
               {gradeBands.map((b, idx) => (
                 <tr key={idx}>
                   <td className="py-2 pr-3">
-                    <input disabled={!canConfigure} value={b.label} onChange={(e) => setGradeBands((prev) => prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x)))} className="w-16 px-2 py-1 border border-slate-300 rounded font-mono text-sm" />
+                    <input disabled={!canConfigure} value={b.label} onChange={(e) => { setGradesDirty(true); setGradeBands((prev) => prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x))); }} className="w-16 px-2 py-1 border border-slate-300 rounded font-mono text-sm" />
                   </td>
                   <td className="py-2 pr-3">
-                    <input disabled={!canConfigure} type="number" value={b.minScore} onChange={(e) => setGradeBands((prev) => prev.map((x, i) => (i === idx ? { ...x, minScore: Number(e.target.value) } : x)))} className="w-20 px-2 py-1 border border-slate-300 rounded font-mono text-sm" />
+                    <input disabled={!canConfigure} type="number" value={b.minScore} onChange={(e) => { setGradesDirty(true); setGradeBands((prev) => prev.map((x, i) => (i === idx ? { ...x, minScore: Number(e.target.value) } : x))); }} className="w-20 px-2 py-1 border border-slate-300 rounded font-mono text-sm" />
                   </td>
                   <td className="py-2 pr-3">
-                    <input disabled={!canConfigure} type="number" value={b.maxScore} onChange={(e) => setGradeBands((prev) => prev.map((x, i) => (i === idx ? { ...x, maxScore: Number(e.target.value) } : x)))} className="w-20 px-2 py-1 border border-slate-300 rounded font-mono text-sm" />
+                    <input disabled={!canConfigure} type="number" value={b.maxScore} onChange={(e) => { setGradesDirty(true); setGradeBands((prev) => prev.map((x, i) => (i === idx ? { ...x, maxScore: Number(e.target.value) } : x))); }} className="w-20 px-2 py-1 border border-slate-300 rounded font-mono text-sm" />
                   </td>
                   <td className="py-2">
-                    <input disabled={!canConfigure} value={b.description} onChange={(e) => setGradeBands((prev) => prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x)))} className="w-full min-w-44 px-2 py-1 border border-slate-300 rounded text-sm" />
+                    <input disabled={!canConfigure} value={b.description} onChange={(e) => { setGradesDirty(true); setGradeBands((prev) => prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x))); }} className="w-full min-w-44 px-2 py-1 border border-slate-300 rounded text-sm" />
                   </td>
                 </tr>
               ))}
@@ -2744,35 +2902,58 @@ export function AcademicConfigPanel({
       </section>
 
       {/* Grade Remarks (A–F) — per subject */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+      <section id="grade-remarks-section" className="bg-white border border-slate-200 rounded-lg p-4 sm:p-5 space-y-4 scroll-mt-20">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-950">Grade Remarks (A–F)</h2>
             <p className="text-xs text-slate-600 mt-0.5">
               Displayed beside every subject&apos;s grade on the report card. Applies school-wide while preserving historical report-card snapshots. Separate from Class Master and Principal overall remarks below.
             </p>
+            {!hasSavedGrades && (
+              <p className="text-xs text-amber-800 mt-1">
+                Showing suggested defaults — click Save Grade Remarks to apply school-wide.
+              </p>
+            )}
           </div>
           {canConfigure && (
-            <button
-              type="button"
-              onClick={() => {
-                const normalized = gradeBands.map((b) => ({
-                  ...b,
-                  remark: (b.remark?.trim() || b.description).trim(),
-                }));
-                const check = validateGradeBands(normalized);
-                if (!check.valid) {
-                  setError(check.error ?? 'Invalid grading configuration.');
-                  return;
-                }
-                setGradeBands(normalized);
-                onSaveGrading(normalized);
-                flash('Grade remarks (A–F) saved school-wide.');
-              }}
-              className="px-3 py-1.5 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
-            >
-              Save Grade Remarks
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setGradeBands((prev) =>
+                    prev.length === DEFAULT_GRADE_BANDS.length
+                      ? prev.map((b, i) => ({ ...b, remark: DEFAULT_GRADE_BANDS[i].remark }))
+                      : DEFAULT_GRADE_BANDS.map((b) => ({ ...b }))
+                  );
+                  setGradesDirty(true);
+                  flash('Suggested grade remarks loaded. Click Save Grade Remarks to apply.');
+                }}
+                className="px-3 py-1.5 text-xs font-medium border border-slate-300 text-slate-700 bg-white rounded hover:bg-slate-50"
+              >
+                Load Suggested Defaults
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const normalized = gradeBands.map((b) => ({
+                    ...b,
+                    remark: (b.remark?.trim() || b.description).trim(),
+                  }));
+                  const check = validateGradeBands(normalized);
+                  if (!check.valid) {
+                    setError(check.error ?? 'Invalid grading configuration.');
+                    return;
+                  }
+                  setGradeBands(normalized);
+                  onSaveGrading(normalized);
+                  setGradesDirty(false);
+                  flash('Grade remarks (A–F) saved school-wide.');
+                }}
+                className="px-3 py-1.5 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
+              >
+                Save Grade Remarks
+              </button>
+            </div>
           )}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -2790,11 +2971,12 @@ export function AcademicConfigPanel({
                 id={`grd-rmk-${idx}`}
                 disabled={!canConfigure}
                 value={b.remark ?? b.description}
-                onChange={(e) =>
+                onChange={(e) => {
+                  setGradesDirty(true);
                   setGradeBands((prev) =>
                     prev.map((x, i) => (i === idx ? { ...x, remark: e.target.value } : x))
-                  )
-                }
+                  );
+                }}
                 placeholder={`Remark for grade ${b.label}`}
                 className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs bg-white"
               />
@@ -2804,45 +2986,65 @@ export function AcademicConfigPanel({
       </section>
 
       {/* Overall Average Remarks Scale (Class Master & Principal) */}
-      <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+      <section id="overall-remarks-section" className="bg-white border border-slate-200 rounded-lg p-4 sm:p-5 space-y-4 scroll-mt-20">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-950">Overall Remarks (Class Master &amp; Principal)</h2>
             <p className="text-xs text-slate-600 mt-0.5">
               One overall remark each for Class Master and Principal based on the student&apos;s overall average across all subjects.
             </p>
+            {!hasSavedRemarks && (
+              <p className="text-xs text-amber-800 mt-1">
+                Showing suggested defaults — click Validate &amp; Save Remarks to apply school-wide.
+              </p>
+            )}
           </div>
           {canConfigure && (
-            <button
-              type="button"
-              onClick={() => {
-                const check = validateRemarkBands(remarkBands);
-                if (!check.valid) {
-                  setError(check.error ?? 'Invalid remark ranges.');
-                  return;
-                }
-                onSaveRemarks(remarkBands);
-                flash('Remark templates saved.');
-              }}
-              className="px-3 py-1.5 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
-            >
-              Validate &amp; Save Remarks
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setRemarkBands(DEFAULT_REMARK_BANDS.map((b) => ({ ...b })));
+                  setRemarksDirty(true);
+                  flash('Suggested overall remarks loaded. Click Validate & Save Remarks to apply.');
+                }}
+                className="px-3 py-1.5 text-xs font-medium border border-slate-300 text-slate-700 bg-white rounded hover:bg-slate-50"
+              >
+                Load Suggested Defaults
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const check = validateRemarkBands(remarkBands);
+                  if (!check.valid) {
+                    setError(check.error ?? 'Invalid remark ranges.');
+                    return;
+                  }
+                  onSaveRemarks(remarkBands);
+                  setRemarksDirty(false);
+                  flash('Remark templates saved.');
+                }}
+                className="px-3 py-1.5 text-xs font-medium bg-blue-900 text-white rounded hover:bg-blue-800"
+              >
+                Validate &amp; Save Remarks
+              </button>
+            </div>
           )}
         </div>
         <div className="space-y-3">
           {remarkBands.map((b, idx) => (
             <div key={idx} className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center border-b border-slate-100 pb-3">
               <div className="md:col-span-2 flex items-center gap-1 font-mono text-xs">
-                <input disabled={!canConfigure} type="number" value={b.minAverage} onChange={(e) => setRemarkBands((prev) => prev.map((x, i) => (i === idx ? { ...x, minAverage: Number(e.target.value) } : x)))} className="w-14 px-1.5 py-1 border border-slate-300 rounded" />
+                <input disabled={!canConfigure} type="number" value={b.minAverage} onChange={(e) => { setRemarksDirty(true); setRemarkBands((prev) => prev.map((x, i) => (i === idx ? { ...x, minAverage: Number(e.target.value) } : x))); }} className="w-16 md:w-14 px-1.5 py-1.5 md:py-1 border border-slate-300 rounded" />
                 <span>–</span>
-                <input disabled={!canConfigure} type="number" value={b.maxAverage} onChange={(e) => setRemarkBands((prev) => prev.map((x, i) => (i === idx ? { ...x, maxAverage: Number(e.target.value) } : x)))} className="w-14 px-1.5 py-1 border border-slate-300 rounded" />
+                <input disabled={!canConfigure} type="number" value={b.maxAverage} onChange={(e) => { setRemarksDirty(true); setRemarkBands((prev) => prev.map((x, i) => (i === idx ? { ...x, maxAverage: Number(e.target.value) } : x))); }} className="w-16 md:w-14 px-1.5 py-1.5 md:py-1 border border-slate-300 rounded" />
+                <span className="text-slate-500 md:hidden">% avg</span>
               </div>
               <div className="md:col-span-5">
-                <input disabled={!canConfigure} value={b.teacherRemark} onChange={(e) => setRemarkBands((prev) => prev.map((x, i) => (i === idx ? { ...x, teacherRemark: e.target.value } : x)))} placeholder="Teacher's Remark" className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs" />
+                <input disabled={!canConfigure} value={b.teacherRemark} onChange={(e) => { setRemarksDirty(true); setRemarkBands((prev) => prev.map((x, i) => (i === idx ? { ...x, teacherRemark: e.target.value } : x))); }} placeholder="Class Master's Remark" className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs" />
               </div>
               <div className="md:col-span-5">
-                <input disabled={!canConfigure} value={b.principalRemark} onChange={(e) => setRemarkBands((prev) => prev.map((x, i) => (i === idx ? { ...x, principalRemark: e.target.value } : x)))} placeholder="Principal's Remark" className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs" />
+                <input disabled={!canConfigure} value={b.principalRemark} onChange={(e) => { setRemarksDirty(true); setRemarkBands((prev) => prev.map((x, i) => (i === idx ? { ...x, principalRemark: e.target.value } : x))); }} placeholder="Principal's Remark" className="w-full px-2.5 py-1.5 border border-slate-300 rounded text-xs" />
               </div>
             </div>
           ))}

@@ -692,10 +692,10 @@ export function PlatformOwnerView({
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
+    <div className="min-h-[100dvh] w-full max-w-full bg-slate-50 flex">
       {/* Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 w-64 bg-slate-950 text-slate-100 flex flex-col transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+        className={`safe-top safe-bottom fixed inset-y-0 left-0 z-40 w-64 bg-slate-950 text-slate-100 flex flex-col transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
           mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -812,17 +812,17 @@ export function PlatformOwnerView({
           kind="error"
           duration="6s"
           onDismiss={() => setErrorNotice('')}
-          className="mx-6 mt-4 rounded-md"
+          className="mx-4 sm:mx-6 mt-4 rounded-md"
         />
         <ActionNotice
           message={feedback}
           kind="success"
           duration="4s"
           onDismiss={() => setFeedback('')}
-          className="mx-6 mt-4 rounded-md"
+          className="mx-4 sm:mx-6 mt-4 rounded-md"
         />
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full space-y-6">
+        <main className="safe-bottom flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full space-y-6">
           {/* === DASHBOARD === */}
           {section === 'overview' && (
             <>
