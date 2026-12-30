@@ -42,6 +42,8 @@ import {
   normalizeSectionCodeForStudentId,
   normalizeStudentNameForDuplicateCheck,
   parseBulkStudentLines,
+  parsePermanentStudentId,
+  planStudentIdAllocation,
   validateAdmissionMetadata,
 } from '../../utils/academicEngine';
 import { generateSecureToken, makeUniqueId, sha256Hex } from '../../utils/security';
@@ -368,9 +370,11 @@ export function StudentsPanel({
     [dataset.students]
   );
 
-  const getLocalSeqBase = (sectionCode: string, year: number): number => {
+  const getLocalPreviewPlan = (sectionCode: string, year: number, count: number) => {
     const cleanSection = normalizeSectionCodeForStudentId(sectionCode);
-    if (!cleanSection || !Number.isFinite(year) || year < 1950 || year > 2100) return 0;
+    if (!cleanSection || !Number.isFinite(year) || year < 1950 || year > 2100) {
+      return { serials: [] as number[], reusedCount: 0 };
+    }
     const fromExisting = extractMaxSerialForSectionYear(
       existingIds,
       dataset.school.code,
@@ -379,46 +383,66 @@ export function StudentsPanel({
     );
     const counterId = buildStudentIdCounterId(cleanSection, year);
     const counter = studentIdCounters?.find((c) => c.id === counterId);
-    return Math.max(fromExisting, counter?.lastSeq ?? 0);
+    const plan = planStudentIdAllocation({
+      currentLastSeq: counter?.lastSeq ?? 0,
+      seedFloor: fromExisting,
+      releasedSerials: counter?.releasedSerials,
+      count,
+    });
+    return { serials: plan.serials, reusedCount: plan.reusedCount };
   };
 
-  const nextAutoId = useMemo(() => {
-    if (!effectiveAdmissionSectionCode) return 'Configure department first';
+  const singlePreviewPlan = useMemo(() => {
+    if (!effectiveAdmissionSectionCode) return { id: 'Configure department first', reused: false };
     try {
-      const base = getLocalSeqBase(effectiveAdmissionSectionCode, admissionYear);
-      return formatPermanentStudentId({
-        schoolCode: dataset.school.code,
-        sectionCode: effectiveAdmissionSectionCode,
-        admissionYear,
-        serial: base + 1,
-      });
+      const plan = getLocalPreviewPlan(effectiveAdmissionSectionCode, admissionYear, 1);
+      const nextSerial = plan.serials[0];
+      if (!nextSerial) return { id: 'Invalid year/section', reused: false };
+      return {
+        id: formatPermanentStudentId({
+          schoolCode: dataset.school.code,
+          sectionCode: effectiveAdmissionSectionCode,
+          admissionYear,
+          serial: nextSerial,
+        }),
+        reused: plan.reusedCount > 0,
+      };
     } catch {
-      return 'Invalid year/section';
+      return { id: 'Invalid year/section', reused: false };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveAdmissionSectionCode, admissionYear, dataset.school.code, existingIds, studentIdCounters]);
 
-  const nextBulkAutoId = useMemo(() => {
-    if (!effectiveBulkSectionCode) return 'Configure department first';
+  const nextAutoId = singlePreviewPlan.id;
+
+  const bulkPreviewPlan = useMemo(() => {
+    if (!effectiveBulkSectionCode) return { id: 'Configure department first', reused: false };
     try {
-      const base = getLocalSeqBase(effectiveBulkSectionCode, bulkAdmissionYear);
-      return formatPermanentStudentId({
-        schoolCode: dataset.school.code,
-        sectionCode: effectiveBulkSectionCode,
-        admissionYear: bulkAdmissionYear,
-        serial: base + 1,
-      });
+      const plan = getLocalPreviewPlan(effectiveBulkSectionCode, bulkAdmissionYear, 1);
+      const nextSerial = plan.serials[0];
+      if (!nextSerial) return { id: 'Invalid year/section', reused: false };
+      return {
+        id: formatPermanentStudentId({
+          schoolCode: dataset.school.code,
+          sectionCode: effectiveBulkSectionCode,
+          admissionYear: bulkAdmissionYear,
+          serial: nextSerial,
+        }),
+        reused: plan.reusedCount > 0,
+      };
     } catch {
-      return 'Invalid year/section';
+      return { id: 'Invalid year/section', reused: false };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveBulkSectionCode, bulkAdmissionYear, dataset.school.code, existingIds, studentIdCounters]);
 
+  const nextBulkAutoId = bulkPreviewPlan.id;
+
   const bulkPreview = useMemo(() => {
     const parsed = parseBulkStudentLines(bulkText);
-    const base = effectiveBulkSectionCode
-      ? getLocalSeqBase(effectiveBulkSectionCode, bulkAdmissionYear)
-      : 0;
+    const plan = effectiveBulkSectionCode
+      ? getLocalPreviewPlan(effectiveBulkSectionCode, bulkAdmissionYear, parsed.length)
+      : { serials: [] as number[], reusedCount: 0 };
     return parsed.map((row, i) => {
       const matchedClass = row.className
         ? registrableClasses.find((c) => {
@@ -428,13 +452,13 @@ export function StudentsPanel({
           })
         : undefined;
       let assignedId = '—';
-      if (effectiveBulkSectionCode) {
+      if (effectiveBulkSectionCode && plan.serials[i]) {
         try {
           assignedId = formatPermanentStudentId({
             schoolCode: dataset.school.code,
             sectionCode: effectiveBulkSectionCode,
             admissionYear: bulkAdmissionYear,
-            serial: base + i + 1,
+            serial: plan.serials[i],
           });
         } catch {
           assignedId = '—';
@@ -644,7 +668,8 @@ export function StudentsPanel({
       ? formatClassHierarchyLabel(admClassObj, dataset.departments)
       : '';
     const now = new Date().toISOString();
-    const previewSeq = getLocalSeqBase(admCheck.normalizedSectionCode, admCheck.normalizedYear) + 1;
+    const previewSeq =
+      getLocalPreviewPlan(admCheck.normalizedSectionCode, admCheck.normalizedYear, 1).serials[0] ?? 1;
     const previewId = formatPermanentStudentId({
       schoolCode: dataset.school.code,
       sectionCode: admCheck.normalizedSectionCode,
@@ -1065,8 +1090,13 @@ export function StudentsPanel({
               <div className="text-xs text-slate-600">
                 Preview next ID:{' '}
                 <strong className="font-mono text-slate-900">{nextBulkAutoId}</strong>
+                {bulkPreviewPlan.reused && (
+                  <span className="ml-1.5 text-[11px] font-medium text-emerald-700">
+                    (reusing removed ID)
+                  </span>
+                )}
                 <span className="block text-[11px] text-slate-500 mt-0.5">
-                  Final serials allocated atomically on save.
+                  Final serials allocated atomically on save (gaps filled first).
                 </span>
               </div>
               <button
@@ -1138,6 +1168,11 @@ export function StudentsPanel({
             </div>
             <div className="text-xs font-mono font-semibold px-3 py-1.5 rounded bg-slate-50 border border-slate-200 text-blue-950">
               Preview ID: {nextAutoId}
+              {singlePreviewPlan.reused && (
+                <span className="ml-2 font-sans font-medium text-emerald-700">
+                  (fills removed gap)
+                </span>
+              )}
             </div>
           </div>
 
@@ -1801,14 +1836,25 @@ export function StudentsPanel({
                   <strong>{currentClass?.name ?? 'this class'}</strong>. This action cannot be undone.
                 </p>
               </div>
-              {(linkedAssessments > 0 || linkedReports > 0) && (
+              {(linkedAssessments > 0 || linkedReports > 0) ? (
                 <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950">
                   <strong>Historical records found:</strong> {linkedAssessments} assessment record(s)
                   and {linkedReports} report card snapshot(s) exist for this student. Those historical
-                  snapshots will remain archived. If the student is simply repeating or switching
-                  classes, consider using <strong>Repeat / Move</strong> instead.
+                  snapshots will remain archived, and their Student ID will <strong>not</strong> be
+                  reused to protect academic record integrity. If the student is simply repeating or
+                  switching classes, consider using <strong>Repeat / Move</strong> instead.
                 </div>
-              )}
+              ) : (() => {
+                const parsedId = parsePermanentStudentId(pendingDeleteStudent.studentNumber);
+                return parsedId ? (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-950">
+                    No assessments or report cards exist yet. Student ID{' '}
+                    <span className="font-mono font-semibold">{pendingDeleteStudent.studentNumber}</span>{' '}
+                    will be released and automatically assigned to the next new student registered in{' '}
+                    <strong>{parsedId.sectionCode} ({parsedId.admissionYear})</strong> so there is no gap.
+                  </div>
+                ) : null;
+              })()}
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
                 <button
                   type="button"

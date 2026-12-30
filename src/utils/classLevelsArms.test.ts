@@ -24,6 +24,11 @@ import {
   getRegistryFilterOptions,
   validatePromotionRequest,
 } from './studentRegistry';
+import {
+  enqueueReleasedStudentSerial,
+  parsePermanentStudentId,
+  planStudentIdAllocation,
+} from './academicEngine';
 
 const departments: Department[] = [
   { id: 'd-sci', schoolId: 's1', name: 'Science', code: 'SCI', isActive: true, createdAt: '2024-01-01T00:00:00Z' },
@@ -714,6 +719,71 @@ test('Class Master can repeat a student from SS 2 back to SS 1 while preserving 
   assert.equal(repeated.admissionYear, 2024);
   assert.equal(repeated.admissionClassId, 'cls-sci-ss1-a');
 });
+
+test('gap-free Student ID reuse parses IDs, enqueues freed serials sorted ascending, and refills gaps before advancing lastSeq', () => {
+  // Canonical ID parsing
+  assert.deepEqual(parsePermanentStudentId('GGASS-SCI-2026-005'), {
+    schoolCode: 'GGASS',
+    sectionCode: 'SCI',
+    admissionYear: 2026,
+    serial: 5,
+  });
+  assert.deepEqual(parsePermanentStudentId('school-art-2025-1002'), {
+    schoolCode: 'SCHOOL',
+    sectionCode: 'ART',
+    admissionYear: 2025,
+    serial: 1002,
+  });
+  assert.equal(parsePermanentStudentId('LEGACY-01'), null);
+
+  // Removing student #12 then #5 keeps queue sorted ascending and deduplicated
+  const q1 = enqueueReleasedStudentSerial({ existingReleased: [], serial: 12, currentLastSeq: 104 });
+  const q2 = enqueueReleasedStudentSerial({ existingReleased: q1, serial: 5, currentLastSeq: 104 });
+  const q3 = enqueueReleasedStudentSerial({ existingReleased: q2, serial: 5, currentLastSeq: 104 });
+  assert.deepEqual(q3, [5, 12]);
+
+  // Rejects out-of-range serials
+  assert.deepEqual(
+    enqueueReleasedStudentSerial({ existingReleased: q3, serial: 105, currentLastSeq: 104 }),
+    [5, 12]
+  );
+
+  // Single registration fills smallest gap (005) without advancing lastSeq (104)
+  const single = planStudentIdAllocation({
+    currentLastSeq: 104,
+    seedFloor: 104,
+    releasedSerials: q3,
+    count: 1,
+  });
+  assert.deepEqual(single.serials, [5]);
+  assert.deepEqual(single.remainingReleasedSerials, [12]);
+  assert.equal(single.nextLastSeq, 104);
+  assert.equal(single.reusedCount, 1);
+
+  // Bulk registration of 3 fills remaining gap (12) then continues seamlessly (105, 106)
+  const bulk = planStudentIdAllocation({
+    currentLastSeq: single.nextLastSeq,
+    seedFloor: 104,
+    releasedSerials: single.remainingReleasedSerials,
+    count: 3,
+  });
+  assert.deepEqual(bulk.serials, [12, 105, 106]);
+  assert.deepEqual(bulk.remainingReleasedSerials, []);
+  assert.equal(bulk.nextLastSeq, 106);
+  assert.equal(bulk.reusedCount, 1);
+
+  // Deleting the highest student (#104) reuses #104 instead of jumping to #105
+  const topRemoved = planStudentIdAllocation({
+    currentLastSeq: 104,
+    seedFloor: 103,
+    releasedSerials: [104],
+    count: 1,
+  });
+  assert.deepEqual(topRemoved.serials, [104]);
+  assert.equal(topRemoved.nextLastSeq, 104);
+  assert.deepEqual(topRemoved.remainingReleasedSerials, []);
+});
+
 
 
 

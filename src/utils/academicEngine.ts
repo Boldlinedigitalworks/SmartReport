@@ -643,6 +643,116 @@ export function extractMaxSerialForSectionYear(
   return maxSeq;
 }
 
+export interface ParsedPermanentStudentId {
+  schoolCode: string;
+  sectionCode: string;
+  admissionYear: number;
+  serial: number;
+}
+
+/**
+ * Parses a permanent Student ID of the form `SCHOOL-SECTION-YEAR-SERIAL`.
+ * Returns null for legacy or custom IDs that do not match the canonical format.
+ */
+export function parsePermanentStudentId(studentNumber: string): ParsedPermanentStudentId | null {
+  const normalized = (studentNumber ?? '').trim().toUpperCase();
+  const match = /^([A-Z0-9_-]+)-([A-Z0-9]+)-(\d{4})-(\d+)$/.exec(normalized);
+  if (!match) return null;
+  const admissionYear = Number.parseInt(match[3], 10);
+  const serial = Number.parseInt(match[4], 10);
+  if (!Number.isFinite(admissionYear) || admissionYear < 1950 || admissionYear > 2100) {
+    return null;
+  }
+  if (!Number.isFinite(serial) || serial < 1) {
+    return null;
+  }
+  return {
+    schoolCode: match[1],
+    sectionCode: match[2],
+    admissionYear,
+    serial,
+  };
+}
+
+/**
+ * Normalizes a counter's releasedSerials queue: keeps unique positive integer serials
+ * within `[1, maxSeq]` sorted in ascending order so the smallest gap is always filled first.
+ */
+export function normalizeReleasedSerials(raw: unknown, maxSeq: number): number[] {
+  if (!Array.isArray(raw)) return [];
+  const cap = Math.max(0, Math.floor(maxSeq));
+  const seen = new Set<number>();
+  for (const item of raw) {
+    const n = Math.floor(Number(item));
+    if (Number.isFinite(n) && n >= 1 && n <= cap) {
+      seen.add(n);
+    }
+  }
+  return Array.from(seen).sort((a, b) => a - b);
+}
+
+/**
+ * Plans a gap-filling Student ID allocation for a `(sectionCode, admissionYear)` counter.
+ * Reuses freed serials in ascending order FIRST before advancing `lastSeq`.
+ */
+export function planStudentIdAllocation(params: {
+  currentLastSeq: number;
+  seedFloor?: number;
+  releasedSerials?: unknown;
+  count: number;
+}): {
+  effectiveBase: number;
+  nextLastSeq: number;
+  serials: number[];
+  remainingReleasedSerials: number[];
+  reusedCount: number;
+} {
+  const count = Math.max(0, Math.floor(params.count));
+  const currentLastSeq = Math.max(0, Math.floor(params.currentLastSeq));
+  const seedFloor = Math.max(0, Math.floor(params.seedFloor ?? 0));
+  const effectiveBase = Math.max(currentLastSeq, seedFloor);
+  const queue = normalizeReleasedSerials(params.releasedSerials, effectiveBase);
+
+  const reused = queue.slice(0, count);
+  const remainingReleasedSerials = queue.slice(reused.length);
+  const freshNeeded = Math.max(0, count - reused.length);
+  const fresh: number[] = [];
+  for (let i = 1; i <= freshNeeded; i += 1) {
+    fresh.push(effectiveBase + i);
+  }
+
+  return {
+    effectiveBase,
+    nextLastSeq: effectiveBase + freshNeeded,
+    serials: [...reused, ...fresh],
+    remainingReleasedSerials,
+    reusedCount: reused.length,
+  };
+}
+
+/**
+ * Adds a freed Student ID serial to the ascending `releasedSerials` queue (capped at `maxQueue`).
+ */
+export function enqueueReleasedStudentSerial(params: {
+  existingReleased?: unknown;
+  serial: number;
+  currentLastSeq: number;
+  maxQueue?: number;
+}): number[] {
+  const maxQueue = Math.max(1, Math.floor(params.maxQueue ?? 500));
+  const cap = Math.max(0, Math.floor(params.currentLastSeq));
+  const cleanSerial = Math.floor(params.serial);
+  const existing = normalizeReleasedSerials(params.existingReleased, cap);
+  if (!Number.isFinite(cleanSerial) || cleanSerial < 1 || cleanSerial > cap) {
+    return existing.slice(0, maxQueue);
+  }
+  const merged = new Set(existing);
+  merged.add(cleanSerial);
+  return Array.from(merged)
+    .sort((a, b) => a - b)
+    .slice(0, maxQueue);
+}
+
 export interface AdmissionMetadataValidationInput {
   admissionDate?: string;
   admissionYear: number;

@@ -43,6 +43,7 @@ import {
   getUserSchoolLink,
   listRegistrationRequests,
   listSchoolsInEnv,
+  releaseStudentIdSerial,
   type BulkPromotionExecutionResult,
   loadHistoricalTermRecords,
   loadSchoolDataset,
@@ -776,7 +777,8 @@ function SmartReportApp() {
           schoolId: activeDataset.school.id,
           sectionCode: params.sectionCode.trim().toUpperCase(),
           admissionYear: params.admissionYear,
-          lastSeq: alloc.endSeq,
+          lastSeq: alloc.lastSeq,
+          releasedSerials: alloc.releasedSerials,
           updatedAt: now,
           updatedByUid: firebaseUser.uid,
         };
@@ -784,6 +786,34 @@ function SmartReportApp() {
         return [...rest, nextCounter];
       });
       return alloc;
+    },
+    [activeDataset, firebaseUser]
+  );
+
+  const handleReleaseStudentId = useCallback(
+    async (params: {
+      sectionCode: string;
+      admissionYear: number;
+      serial: number;
+      seedFloor?: number;
+    }) => {
+      if (!activeDataset || !firebaseUser) return null;
+      const updated = await releaseStudentIdSerial({
+        env: activeDataset.school.environment,
+        schoolId: activeDataset.school.id,
+        sectionCode: params.sectionCode,
+        admissionYear: params.admissionYear,
+        serial: params.serial,
+        actorUid: firebaseUser.uid,
+        seedFloor: params.seedFloor,
+      });
+      if (updated) {
+        setStudentIdCounters((prev) => {
+          const rest = prev.filter((c) => c.id !== updated.id);
+          return [...rest, updated];
+        });
+      }
+      return updated;
     },
     [activeDataset, firebaseUser]
   );
@@ -2339,6 +2369,7 @@ function SmartReportApp() {
         studentIdCounters={studentIdCounters}
         onLoadClassData={handleLoadClassData}
         onAllocateStudentIds={handleAllocateStudentIds}
+        onReleaseStudentId={handleReleaseStudentId}
         onLoadFullStudentRegistry={handleLoadFullStudentRegistry}
         onPromoteStudents={handlePromoteStudents}
         historicalRecordsLoaded={historicalLoadedSchoolId === activeDataset.school.id}

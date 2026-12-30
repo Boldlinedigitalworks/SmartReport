@@ -72,7 +72,9 @@ import {
 import {
   buildClassResultSummaries,
   canPerformCorrectionStep,
+  extractMaxSerialForSectionYear,
   formatClassFullLabel,
+  parsePermanentStudentId,
   resolveGrade,
 } from '../utils/academicEngine';
 import {
@@ -195,6 +197,7 @@ export function SchoolWorkspace({
   studentIdCounters,
   onLoadClassData,
   onAllocateStudentIds,
+  onReleaseStudentId,
   onLoadFullStudentRegistry,
   onPromoteStudents,
   historicalRecordsLoaded,
@@ -239,9 +242,17 @@ export function SchoolWorkspace({
     counterId: string;
     startSeq: number;
     endSeq: number;
+    lastSeq?: number;
+    releasedSerials?: number[];
     serials: number[];
     studentNumbers: string[];
   }>;
+  onReleaseStudentId?: (params: {
+    sectionCode: string;
+    admissionYear: number;
+    serial: number;
+    seedFloor?: number;
+  }) => Promise<StudentIdCounter | null>;
   onLoadFullStudentRegistry?: (options: {
     onProgress: (loaded: number) => void;
     shouldCancel: () => boolean;
@@ -4450,12 +4461,15 @@ export function SchoolWorkspace({
                       ) {
                         return false;
                       }
+                      const hasHistory =
+                        dataset.assessments.some((a) => a.studentId === stu.id) ||
+                        dataset.reportCards.some((r) => r.studentId === stu.id);
                       const srcClass = dataset.classes.find((c) => c.id === stu.classId);
                       const aud = makeAudit(
                         'Removed Student from Class',
                         'student',
                         stu.studentNumber,
-                        `Removed ${stu.fullName} (${stu.studentNumber}) from ${srcClass?.name ?? stu.classId}`,
+                        `Removed ${stu.fullName} (${stu.studentNumber}) from ${srcClass?.name ?? stu.classId}${hasHistory ? ' (ID retired to protect history)' : ' (ID released for reuse)'}`,
                         `${stu.fullName} (${srcClass?.name ?? stu.classId})`,
                         'Removed'
                       );
@@ -4470,6 +4484,26 @@ export function SchoolWorkspace({
                         [{ sub: 'students', id: stu.id }],
                         { commitBeforeOptimistic: true }
                       );
+                      if (ok !== false && !hasHistory && onReleaseStudentId) {
+                        const parsed = parsePermanentStudentId(stu.studentNumber);
+                        const sectionCode = parsed?.sectionCode ?? stu.admissionSectionCode ?? '';
+                        const admissionYear = parsed?.admissionYear ?? stu.admissionYear ?? 0;
+                        const serial = parsed?.serial ?? stu.studentNumberSeq ?? 0;
+                        if (sectionCode && admissionYear >= 1950 && serial >= 1) {
+                          const seedFloor = extractMaxSerialForSectionYear(
+                            dataset.students.map((s) => s.studentNumber),
+                            dataset.school.code,
+                            sectionCode,
+                            admissionYear
+                          );
+                          await onReleaseStudentId({
+                            sectionCode,
+                            admissionYear,
+                            serial,
+                            seedFloor,
+                          }).catch(() => null);
+                        }
+                      }
                       return ok !== false;
                     }}
                     onMoveStudentToClass={

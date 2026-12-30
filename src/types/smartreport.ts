@@ -460,6 +460,7 @@ export interface StudentIdCounter {
   sectionCode: string;
   admissionYear: number;
   lastSeq: number;
+  releasedSerials?: number[]; // Ascending freed serials from deleted students without history
   updatedAt: string;
   updatedByUid?: string;
 }

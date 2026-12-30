@@ -121,8 +121,10 @@ import {
 import { makeUniqueId, sha256Hex } from '../utils/security';
 import {
   buildStudentIdCounterId,
+  enqueueReleasedStudentSerial,
   formatPermanentStudentId,
   normalizeSectionCodeForStudentId,
+  planStudentIdAllocation,
 } from '../utils/academicEngine';
 import { partitionPromotionBatches } from '../utils/studentRegistry';
 
@@ -1194,6 +1196,8 @@ export async function allocateStudentIdRange(params: {
   counterId: string;
   startSeq: number;
   endSeq: number;
+  lastSeq: number;
+  releasedSerials: number[];
   serials: number[];
   studentNumbers: string[];
 }> {
@@ -1212,60 +1216,142 @@ export async function allocateStudentIdRange(params: {
   try {
     const result = await runTransaction(db, async (tx) => {
       const snap = await tx.get(counterRef);
-      const currentLastSeq = snap.exists()
-        ? Math.max(0, Math.floor(Number((snap.data() as Partial<StudentIdCounter>).lastSeq ?? 0)))
-        : 0;
-      const effectiveBase = Math.max(currentLastSeq, seedFloor);
-      const nextLastSeq = effectiveBase + count;
+      const existingData = snap.exists() ? (snap.data() as Partial<StudentIdCounter>) : undefined;
+      const currentLastSeq = Math.max(0, Math.floor(Number(existingData?.lastSeq ?? 0)));
+      const plan = planStudentIdAllocation({
+        currentLastSeq,
+        seedFloor,
+        releasedSerials: existingData?.releasedSerials,
+        count,
+      });
       const now = new Date().toISOString();
 
-      const payload: StudentIdCounter = {
-        id: counterId,
-        schoolId: params.schoolId,
-        sectionCode: normalizedSection,
-        admissionYear: year,
-        lastSeq: nextLastSeq,
-        updatedAt: now,
-        updatedByUid: params.actorUid,
-      };
-
       if (snap.exists()) {
-        tx.update(counterRef, stripUndefined({
-          lastSeq: nextLastSeq,
+        const updatePayload: Record<string, unknown> = {
+          lastSeq: plan.nextLastSeq,
           updatedAt: now,
           updatedByUid: params.actorUid,
-        }));
+        };
+        if (plan.reusedCount > 0 || Array.isArray(existingData?.releasedSerials)) {
+          updatePayload.releasedSerials = plan.remainingReleasedSerials;
+        }
+        tx.update(counterRef, stripUndefined(updatePayload));
       } else {
+        const payload: StudentIdCounter = {
+          id: counterId,
+          schoolId: params.schoolId,
+          sectionCode: normalizedSection,
+          admissionYear: year,
+          lastSeq: plan.nextLastSeq,
+          releasedSerials: plan.remainingReleasedSerials,
+          updatedAt: now,
+          updatedByUid: params.actorUid,
+        };
         tx.set(counterRef, stripUndefined(payload));
       }
 
       return {
-        startSeq: effectiveBase + 1,
-        endSeq: nextLastSeq,
+        startSeq: plan.serials[0] ?? plan.effectiveBase + 1,
+        endSeq: plan.serials[plan.serials.length - 1] ?? plan.nextLastSeq,
+        lastSeq: plan.nextLastSeq,
+        releasedSerials: plan.remainingReleasedSerials,
+        serials: plan.serials,
       };
     });
 
-    const serials: number[] = [];
-    const studentNumbers: string[] = [];
-    for (let seq = result.startSeq; seq <= result.endSeq; seq += 1) {
-      serials.push(seq);
-      studentNumbers.push(
-        formatPermanentStudentId({
-          schoolCode: params.schoolCode,
-          sectionCode: normalizedSection,
-          admissionYear: year,
-          serial: seq,
-        })
-      );
-    }
+    const studentNumbers = result.serials.map((seq) =>
+      formatPermanentStudentId({
+        schoolCode: params.schoolCode,
+        sectionCode: normalizedSection,
+        admissionYear: year,
+        serial: seq,
+      })
+    );
 
     return {
       counterId,
       startSeq: result.startSeq,
       endSeq: result.endSeq,
-      serials,
+      lastSeq: result.lastSeq,
+      releasedSerials: result.releasedSerials,
+      serials: result.serials,
       studentNumbers,
     };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, counterPath);
+  }
+}
+
+/**
+ * Atomically returns a deleted student's serial number (when they have no historical
+ * assessments or report cards) into the `(sectionCode, admissionYear)` counter's
+ * ascending `releasedSerials` queue so the very next new student fills the gap.
+ */
+export async function releaseStudentIdSerial(params: {
+  env: PlatformEnvironment;
+  schoolId: string;
+  sectionCode: string;
+  admissionYear: number;
+  serial: number;
+  actorUid: string;
+  seedFloor?: number;
+}): Promise<StudentIdCounter | null> {
+  const normalizedSection = normalizeSectionCodeForStudentId(params.sectionCode);
+  const year = Math.floor(params.admissionYear);
+  const serial = Math.floor(params.serial);
+  if (!normalizedSection || !Number.isFinite(year) || year < 1950 || year > 2100) return null;
+  if (!Number.isFinite(serial) || serial < 1) return null;
+
+  const counterId = buildStudentIdCounterId(normalizedSection, year);
+  const root = schoolRootPath(params.env, params.schoolId);
+  const counterPath = `${root}/student_id_counters/${counterId}`;
+  const counterRef = doc(db, `${root}/student_id_counters`, counterId);
+  const seedFloor = Math.max(0, Math.floor(params.seedFloor ?? 0));
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(counterRef);
+      const now = new Date().toISOString();
+
+      if (snap.exists()) {
+        const existingData = snap.data() as StudentIdCounter;
+        const currentLastSeq = Math.max(0, Math.floor(Number(existingData.lastSeq ?? 0)));
+        if (serial > currentLastSeq) return existingData;
+        const nextReleased = enqueueReleasedStudentSerial({
+          existingReleased: existingData.releasedSerials,
+          serial,
+          currentLastSeq,
+        });
+        tx.update(
+          counterRef,
+          stripUndefined({
+            releasedSerials: nextReleased,
+            updatedAt: now,
+            updatedByUid: params.actorUid,
+          })
+        );
+        return {
+          ...existingData,
+          releasedSerials: nextReleased,
+          updatedAt: now,
+          updatedByUid: params.actorUid,
+        };
+      }
+
+      if (seedFloor < serial) return null;
+      const payload: StudentIdCounter = {
+        id: counterId,
+        schoolId: params.schoolId,
+        sectionCode: normalizedSection,
+        admissionYear: year,
+        lastSeq: seedFloor,
+        releasedSerials: [serial],
+        updatedAt: now,
+        updatedByUid: params.actorUid,
+      };
+      tx.set(counterRef, stripUndefined(payload));
+      return payload;
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, counterPath);
   }

@@ -165,6 +165,7 @@
         "sectionCode": { "type": "string", "maxLength": 12, "pattern": "^[A-Z0-9]+$" },
         "admissionYear": { "type": "number" },
         "lastSeq": { "type": "number" },
+        "releasedSerials": { "type": "array" },
         "updatedAt": { "type": "string", "maxLength": 64 },
         "updatedByUid": { "type": "string", "maxLength": 128 }
       },

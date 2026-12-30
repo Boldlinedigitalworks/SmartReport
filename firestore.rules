@@ -406,7 +406,7 @@ service cloud.firestore {
 
     function isValidStudentIdCounter(data, schoolId, counterId) {
       return data.keys().hasAll(['id', 'schoolId', 'sectionCode', 'admissionYear', 'lastSeq', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'schoolId', 'sectionCode', 'admissionYear', 'lastSeq', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'schoolId', 'sectionCode', 'admissionYear', 'lastSeq', 'releasedSerials', 'updatedAt', 'updatedByUid'])
         && counterId.matches('^[A-Z0-9]{1,12}_[0-9]{4}$')
         && data.id == counterId
         && data.schoolId == schoolId
@@ -414,6 +414,7 @@ service cloud.firestore {
         && data.admissionYear is int && data.admissionYear >= 1950 && data.admissionYear <= 2100
         && data.id == data.sectionCode + '_' + string(data.admissionYear)
         && data.lastSeq is int && data.lastSeq >= 0 && data.lastSeq <= 9999999
+        && (!('releasedSerials' in data) || (data.releasedSerials is list && data.releasedSerials.size() <= 500))
         && data.updatedAt is string && data.updatedAt.size() <= 64
         && (!('updatedByUid' in data) || (data.updatedByUid is string && data.updatedByUid.size() <= 128));
     }
@@ -877,13 +878,38 @@ service cloud.firestore {
           && incoming().schoolId == existing().schoolId
           && incoming().sectionCode == existing().sectionCode
           && incoming().admissionYear == existing().admissionYear
-          && incoming().lastSeq > existing().lastSeq
-          && incoming().diff(existing()).affectedKeys().hasOnly(['lastSeq', 'updatedAt', 'updatedByUid'])
           && (
-            hasSchoolPermission(env, schoolId, 'manage_school_profile')
+            // Branch A: Monotonic allocation or consuming freed IDs from releasedSerials
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['lastSeq', 'releasedSerials', 'updatedAt', 'updatedByUid'])
+              && (
+                incoming().lastSeq > existing().lastSeq
+                || (
+                  incoming().lastSeq == existing().lastSeq
+                  && ('releasedSerials' in existing())
+                  && ('releasedSerials' in incoming())
+                  && incoming().releasedSerials.size() < existing().releasedSerials.size()
+                )
+              )
+              && (
+                hasSchoolPermission(env, schoolId, 'manage_school_profile')
+                || (
+                  hasSchoolPermission(env, schoolId, 'manage_students')
+                  && hasSchoolPermission(env, schoolId, 'assign_subject_teachers')
+                )
+              )
+            )
+            // Branch B: Releasing a freed ID serial back into releasedSerials when deleting a student without history
             || (
-              hasSchoolPermission(env, schoolId, 'manage_students')
-              && hasSchoolPermission(env, schoolId, 'assign_subject_teachers')
+              incoming().diff(existing()).affectedKeys().hasOnly(['releasedSerials', 'updatedAt', 'updatedByUid'])
+              && incoming().lastSeq == existing().lastSeq
+              && ('releasedSerials' in incoming())
+              && incoming().releasedSerials is list
+              && incoming().releasedSerials.size() <= 500
+              && (
+                hasSchoolPermission(env, schoolId, 'manage_school_profile')
+                || hasSchoolPermission(env, schoolId, 'manage_students')
+              )
             )
           );
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(counterId);
