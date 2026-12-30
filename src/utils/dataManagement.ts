@@ -17,6 +17,7 @@ export const SCHOOL_SUBCOLLECTIONS = [
   'subjects',
   'subject_assignments',
   'students',
+  'student_id_counters',
   'exam_schedules',
   'timetable_configs',
   'timetables',
@@ -57,6 +58,7 @@ export const INDIVIDUAL_RESET_SUBCOLLECTIONS: Record<
 > = {
   academic: [
     'students',
+    'student_id_counters',
     'assessments',
     'report_cards',
     'corrections',

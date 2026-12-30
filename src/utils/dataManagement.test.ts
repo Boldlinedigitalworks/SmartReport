@@ -116,12 +116,14 @@ test('formatByteSize and buildResetSummaryText format human-readable output', ()
   );
 });
 
-test('SCHOOL_SUBCOLLECTIONS includes attendance registers and records and individual reset scopes map cleanly', () => {
+test('SCHOOL_SUBCOLLECTIONS includes attendance and student_id_counters and individual reset scopes map cleanly', () => {
   assert.equal(SCHOOL_SUBCOLLECTIONS.includes('attendance_registers'), true);
   assert.equal(SCHOOL_SUBCOLLECTIONS.includes('attendance_records'), true);
+  assert.equal(SCHOOL_SUBCOLLECTIONS.includes('student_id_counters'), true);
 
   const acadSubs = resolveResetSubcollections({ academic: true, operational: false, configuration: false });
   assert.equal(acadSubs.includes('students'), true);
+  assert.equal(acadSubs.includes('student_id_counters'), true);
   assert.equal(acadSubs.includes('attendance_registers'), true);
   assert.equal(acadSubs.includes('attendance_records'), true);
   assert.equal(acadSubs.includes('members'), false);
@@ -141,6 +143,7 @@ test('SCHOOL_SUBCOLLECTIONS includes attendance registers and records and indivi
   assert.equal(cfgSubs.includes('classes'), true);
   assert.equal(cfgSubs.includes('grading_configs'), true);
   assert.equal(cfgSubs.includes('students'), false);
+  assert.equal(cfgSubs.includes('student_id_counters'), false);
 });
 
 test('Individual Live School reset enforces exact ownership, verified matching backup, and exact school name confirmation', () => {

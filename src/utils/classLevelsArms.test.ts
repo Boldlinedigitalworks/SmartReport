@@ -669,4 +669,51 @@ test('supports nested School -> Section -> Department -> Class -> Optional Arm w
   assert.equal(activeDest.valid, true);
 });
 
+test('Class Master can repeat a student from SS 2 back to SS 1 while preserving permanent ID and admission info', () => {
+  const stuInSS2 = makeStudent({
+    id: 'stu-repeat',
+    studentNumber: 'GGASS-SCI-2024-042',
+    classId: 'cls-sci-ss2-b',
+    admissionSectionCode: 'SCI',
+    admissionYear: 2024,
+    admissionClassId: 'cls-sci-ss1-a',
+    admissionClassName: 'Science / SS 1 / Arm A (SS1)',
+  });
+
+  // Class Master assigned to SS 2B is authorized to move a student back to SS 1A
+  const allowed = validatePromotionRequest({
+    sourceClassId: 'cls-sci-ss2-b',
+    destinationClassId: 'cls-sci-ss1-a',
+    selectedStudentIds: [stuInSS2.id],
+    classes: baseClasses,
+    isSchoolWideManager: false,
+    authorizedSourceClassIds: ['cls-sci-ss2-b'],
+  });
+  assert.equal(allowed.valid, true);
+
+  // Class Master NOT assigned to SS 2B cannot move them out
+  const blocked = validatePromotionRequest({
+    sourceClassId: 'cls-sci-ss2-b',
+    destinationClassId: 'cls-sci-ss1-a',
+    selectedStudentIds: [stuInSS2.id],
+    classes: baseClasses,
+    isSchoolWideManager: false,
+    authorizedSourceClassIds: ['cls-sci-m1-a'],
+  });
+  assert.equal(blocked.valid, false);
+
+  const repeated = applyPromotionPatchToStudent(
+    stuInSS2,
+    'cls-sci-ss1-a',
+    '2026-12-30T01:30:00Z',
+    'uid-class-master'
+  );
+  assert.equal(repeated.classId, 'cls-sci-ss1-a');
+  assert.equal(repeated.studentNumber, 'GGASS-SCI-2024-042');
+  assert.equal(repeated.admissionSectionCode, 'SCI');
+  assert.equal(repeated.admissionYear, 2024);
+  assert.equal(repeated.admissionClassId, 'cls-sci-ss1-a');
+});
+
+
 

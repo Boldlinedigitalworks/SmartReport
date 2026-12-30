@@ -851,7 +851,8 @@ service cloud.firestore {
       }
 
       // Atomic Student ID serial counters scoped per (admissionSectionCode, admissionYear).
-      // Strictly monotonic: counters can only increase and can never be deleted or reset.
+      // Strictly monotonic for school staff: updates can only increase.
+      // Only the Platform Owner may delete counters as part of a controlled data reset.
       match /student_id_counters/{counterId} {
         allow get: if isValidEnv(env) && isValidId(counterId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (
@@ -885,7 +886,7 @@ service cloud.firestore {
               && hasSchoolPermission(env, schoolId, 'assign_subject_teachers')
             )
           );
-        allow delete: if false;
+        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(counterId);
       }
 
       // Students: permanent Student ID and admission metadata are immutable server-side after creation.
@@ -942,7 +943,16 @@ service cloud.firestore {
               && (!('lastPromotedByUid' in incoming()) || incoming().lastPromotedByUid == request.auth.uid)
             )
           );
-        allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(studentId);
+        allow delete: if isValidEnv(env) && isValidId(studentId)
+          && (!isModuleUnderMaintenance('student_management') || isPlatformOwner())
+          && (
+            isPlatformOwner()
+            || hasSchoolPermission(env, schoolId, 'manage_school_profile')
+            || (
+              hasSchoolPermission(env, schoolId, 'manage_students')
+              && isClassMasterForClass(env, schoolId, existing().classId)
+            )
+          );
       }
 
       // Examination Schedules (Exam Officer manages)

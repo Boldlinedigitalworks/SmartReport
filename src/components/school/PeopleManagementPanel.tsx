@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Loader2, Pencil, QrCode, Upload, UserPlus, X } from 'lucide-react';
+import { ArrowLeftRight, Check, Loader2, Pencil, QrCode, Trash2, Upload, UserPlus, X } from 'lucide-react';
 import type {
   RoleTemplate,
   SchoolDataset,
@@ -76,6 +76,8 @@ export function StudentsPanel({
   maintenance,
   onSaveStudent,
   onBulkSaveStudents,
+  onDeleteStudent,
+  onMoveStudentToClass,
   onViewStudentHistory,
   onOpenPromotion,
 }: {
@@ -105,6 +107,12 @@ export function StudentsPanel({
   onBulkSaveStudents: (
     students: Student[],
     onProgress?: (done: number, total: number) => void
+  ) => Promise<boolean | void> | void;
+  onDeleteStudent?: (student: Student) => Promise<boolean | void> | void;
+  onMoveStudentToClass?: (
+    student: Student,
+    destinationClassId: string,
+    reason: string
   ) => Promise<boolean | void> | void;
   onViewStudentHistory: (studentId: string) => void;
   onOpenPromotion?: () => void;
@@ -149,6 +157,19 @@ export function StudentsPanel({
   // Inline student name editing state
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [editingStudentName, setEditingStudentName] = useState('');
+
+  // Single-student Repeat / Move Class and Remove confirmation state
+  const [moveTargetStudent, setMoveTargetStudent] = useState<Student | null>(null);
+  const [moveDestClassId, setMoveDestClassId] = useState('');
+  const [moveReason, setMoveReason] = useState('Repeated / returned to previous class');
+  const [movingStudent, setMovingStudent] = useState(false);
+  const [pendingDeleteStudent, setPendingDeleteStudent] = useState<Student | null>(null);
+  const [deletingStudent, setDeletingStudent] = useState(false);
+
+  const activeDestinationClasses = useMemo(
+    () => dataset.classes.filter((c) => !c.isArchived && c.isActive !== false),
+    [dataset.classes]
+  );
 
   // Bulk import state
   const [showBulkImport, setShowBulkImport] = useState(false);
@@ -1573,6 +1594,36 @@ export function StudentsPanel({
                               Edit Name
                             </button>
                           )}
+                          {canEditThisStudent &&
+                            onMoveStudentToClass &&
+                            activeDestinationClasses.some((c) => c.id !== stu.classId) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMoveTargetStudent(stu);
+                                  setMoveDestClassId('');
+                                  setMoveReason('Repeated / returned to previous class');
+                                  setError('');
+                                }}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-amber-800 hover:text-amber-950 hover:underline"
+                              >
+                                <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
+                                Repeat / Move
+                              </button>
+                            )}
+                          {canEditThisStudent && onDeleteStudent && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPendingDeleteStudent(stu);
+                                setError('');
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-red-700 hover:text-red-900 hover:underline"
+                            >
+                              <Trash2 className="w-3 h-3" aria-hidden="true" />
+                              Remove
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => onViewStudentHistory(stu.id)}
@@ -1601,6 +1652,209 @@ export function StudentsPanel({
           </button>
         </div>
       )}
+
+      {moveTargetStudent && onMoveStudentToClass && (() => {
+        const destOptions = activeDestinationClasses.filter(
+          (c) => c.id !== moveTargetStudent.classId
+        );
+        const currentClass = dataset.classes.find((c) => c.id === moveTargetStudent.classId);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="move-student-title"
+            className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          >
+            <div className="bg-white border border-slate-300 rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+              <div>
+                <h3 id="move-student-title" className="text-base font-bold text-slate-950">
+                  Repeat / Move Student to Another Class
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  Move <strong>{moveTargetStudent.fullName}</strong> (
+                  <span className="font-mono">{moveTargetStudent.studentNumber}</span>) from{' '}
+                  <strong>
+                    {currentClass
+                      ? formatClassHierarchyLabel(currentClass, dataset.departments)
+                      : 'current class'}
+                  </strong>{' '}
+                  to another active class (for example, returning a repeating student from SS 2 back to SS 1).
+                  Their permanent Student ID and academic history stay unchanged.
+                </p>
+              </div>
+              <div className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="single-move-dest"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Destination Class
+                  </label>
+                  <select
+                    id="single-move-dest"
+                    value={moveDestClassId}
+                    onChange={(e) => setMoveDestClassId(e.target.value)}
+                    disabled={movingStudent}
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm bg-white"
+                  >
+                    <option value="">Select destination class...</option>
+                    {destOptions.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {formatClassHierarchyLabel(c, dataset.departments)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label
+                    htmlFor="single-move-reason"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Note / Reason (optional)
+                  </label>
+                  <input
+                    id="single-move-reason"
+                    type="text"
+                    value={moveReason}
+                    onChange={(e) => setMoveReason(e.target.value)}
+                    disabled={movingStudent}
+                    placeholder="e.g. Repeated SS 1 — did not promote to SS 2"
+                    className="w-full px-3 py-2 border border-slate-300 rounded-md text-sm"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  disabled={movingStudent}
+                  onClick={() => setMoveTargetStudent(null)}
+                  className="px-3.5 py-2 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={movingStudent || !moveDestClassId}
+                  onClick={async () => {
+                    if (!moveDestClassId || movingStudent) return;
+                    setMovingStudent(true);
+                    setError('');
+                    try {
+                      const ok = await onMoveStudentToClass(
+                        moveTargetStudent,
+                        moveDestClassId,
+                        moveReason.trim() || 'Repeated / moved to another class'
+                      );
+                      if (ok !== false) {
+                        const dest = destOptions.find((c) => c.id === moveDestClassId);
+                        setFeedback(
+                          `Moved ${moveTargetStudent.fullName} (${moveTargetStudent.studentNumber}) to ${
+                            dest ? formatClassHierarchyLabel(dest, dataset.departments) : 'the selected class'
+                          }. Permanent Student ID preserved.`
+                        );
+                        setMoveTargetStudent(null);
+                      }
+                    } catch (err) {
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Could not move student to the selected class.'
+                      );
+                    } finally {
+                      setMovingStudent(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-blue-900 text-white rounded-md hover:bg-blue-800 disabled:opacity-50"
+                >
+                  {movingStudent && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                  Confirm Move
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {pendingDeleteStudent && onDeleteStudent && (() => {
+        const linkedAssessments = dataset.assessments.filter(
+          (a) => a.studentId === pendingDeleteStudent.id
+        ).length;
+        const linkedReports = dataset.reportCards.filter(
+          (r) => r.studentId === pendingDeleteStudent.id
+        ).length;
+        const currentClass = dataset.classes.find((c) => c.id === pendingDeleteStudent.classId);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-student-title"
+            className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+          >
+            <div className="bg-white border border-slate-300 rounded-xl shadow-xl max-w-md w-full p-6 space-y-4">
+              <div>
+                <h3 id="delete-student-title" className="text-base font-bold text-red-800">
+                  Remove Student from Class?
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  This will permanently delete <strong>{pendingDeleteStudent.fullName}</strong> (
+                  <span className="font-mono">{pendingDeleteStudent.studentNumber}</span>) from{' '}
+                  <strong>{currentClass?.name ?? 'this class'}</strong>. This action cannot be undone.
+                </p>
+              </div>
+              {(linkedAssessments > 0 || linkedReports > 0) && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950">
+                  <strong>Historical records found:</strong> {linkedAssessments} assessment record(s)
+                  and {linkedReports} report card snapshot(s) exist for this student. Those historical
+                  snapshots will remain archived. If the student is simply repeating or switching
+                  classes, consider using <strong>Repeat / Move</strong> instead.
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  disabled={deletingStudent}
+                  onClick={() => setPendingDeleteStudent(null)}
+                  className="px-3.5 py-2 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingStudent}
+                  onClick={async () => {
+                    if (deletingStudent) return;
+                    setDeletingStudent(true);
+                    setError('');
+                    try {
+                      const ok = await onDeleteStudent(pendingDeleteStudent);
+                      if (ok !== false) {
+                        setFeedback(
+                          `Removed ${pendingDeleteStudent.fullName} (${pendingDeleteStudent.studentNumber}) from ${
+                            currentClass?.name ?? 'the class'
+                          }.`
+                        );
+                        setPendingDeleteStudent(null);
+                      }
+                    } catch (err) {
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : 'Could not remove student. Please try again.'
+                      );
+                    } finally {
+                      setDeletingStudent(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-red-700 text-white rounded-md hover:bg-red-800 disabled:opacity-50"
+                >
+                  {deletingStudent && <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />}
+                  Confirm Remove
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {pendingDuplicateConfirm && (
         <div

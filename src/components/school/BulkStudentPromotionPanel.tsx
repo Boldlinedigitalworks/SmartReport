@@ -283,13 +283,13 @@ export function BulkStudentPromotionPanel({
   if (sourceClasses.length === 0) {
     return (
       <div className="space-y-4">
-        <h2 className="text-xl font-bold text-slate-950">Bulk Student Promotion & Transfer</h2>
+        <h2 className="text-xl font-bold text-slate-950">Student Promotion, Repeat &amp; Transfer</h2>
         <div
           role="alert"
           className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900"
         >
           No authorized source classes are assigned to your account ({currentMember.displayName}).
-          Class Masters can promote students only from their assigned Class Master class(es).
+          Class Masters can promote, repeat, or transfer students only from their assigned Class Master class(es).
         </div>
       </div>
     );
@@ -298,11 +298,11 @@ export function BulkStudentPromotionPanel({
   return (
     <div className="space-y-5">
       <div>
-        <h2 className="text-xl font-bold text-slate-950">Bulk Student Promotion & Transfer</h2>
+        <h2 className="text-xl font-bold text-slate-950">Student Promotion, Repeat &amp; Transfer</h2>
         <p className="text-sm text-slate-600 mt-0.5">
           {isSchoolWideManager
-            ? 'Move selected students between any active classes school-wide. Only Current Class is updated.'
-            : 'Promote or transfer selected students strictly out of your assigned Class Master class(es) into any valid active class.'}
+            ? 'Move selected students between any active classes school-wide (promote forward or repeat/return to a previous class). Only Current Class is updated.'
+            : 'Promote, repeat (return to a previous class such as SS 1), or transfer selected students out of your assigned Class Master class(es) into any valid active class.'}
         </p>
       </div>
 

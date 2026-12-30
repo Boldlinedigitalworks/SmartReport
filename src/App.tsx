@@ -1623,12 +1623,16 @@ function SmartReportApp() {
     const addedStudentCount = (persistOps ?? []).filter(
       (op) => op.sub === 'students' && op.doc.id && !existingStuIds.has(op.doc.id)
     ).length;
+    const removedStudentCount = (deleteOps ?? []).filter(
+      (op) => op.sub === 'students' && existingStuIds.has(op.id)
+    ).length;
 
     const applyState = () => {
       setActiveDataset(next);
-      if (addedStudentCount > 0) {
+      const netStudentDelta = addedStudentCount - removedStudentCount;
+      if (netStudentDelta !== 0) {
         setTotalStudentCount((cur) =>
-          cur !== null ? cur + addedStudentCount : next.students.length
+          cur !== null ? Math.max(0, cur + netStudentDelta) : next.students.length
         );
       }
       if (next.school.id) {

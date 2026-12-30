@@ -4442,6 +4442,66 @@ export function SchoolWorkspace({
                     maintenance={platformSettings.maintenanceModules.student_management}
                     onSaveStudent={handleSafeSaveStudent}
                     onBulkSaveStudents={handleSafeBulkSave}
+                    onDeleteStudent={async (stu) => {
+                      if (!canManageStudents) return false;
+                      if (
+                        studentManageableClassIds !== undefined &&
+                        !new Set(studentManageableClassIds).has(stu.classId)
+                      ) {
+                        return false;
+                      }
+                      const srcClass = dataset.classes.find((c) => c.id === stu.classId);
+                      const aud = makeAudit(
+                        'Removed Student from Class',
+                        'student',
+                        stu.studentNumber,
+                        `Removed ${stu.fullName} (${stu.studentNumber}) from ${srcClass?.name ?? stu.classId}`,
+                        `${stu.fullName} (${srcClass?.name ?? stu.classId})`,
+                        'Removed'
+                      );
+                      const ok = await onMutateDataset(
+                        {
+                          ...dataset,
+                          students: dataset.students.filter((s) => s.id !== stu.id),
+                          auditLogs: [aud, ...dataset.auditLogs],
+                        },
+                        [{ sub: 'audit_logs', doc: aud }],
+                        undefined,
+                        [{ sub: 'students', id: stu.id }],
+                        { commitBeforeOptimistic: true }
+                      );
+                      return ok !== false;
+                    }}
+                    onMoveStudentToClass={
+                      onPromoteStudents
+                        ? async (stu, destinationClassId, reason) => {
+                            if (!canManageStudents) return false;
+                            if (
+                              studentManageableClassIds !== undefined &&
+                              !new Set(studentManageableClassIds).has(stu.classId)
+                            ) {
+                              return false;
+                            }
+                            const totalInSource = dataset.students.filter(
+                              (s) => s.classId === stu.classId
+                            ).length;
+                            const res = await onPromoteStudents({
+                              sourceClassId: stu.classId,
+                              destinationClassId,
+                              studentsToMove: [stu],
+                              totalInSource,
+                              remainingInSource: Math.max(0, totalInSource - 1),
+                              reason,
+                            });
+                            if (res.failedStudents.length > 0) {
+                              throw new Error(
+                                res.errorMessage ?? 'Could not move student. Please try again.'
+                              );
+                            }
+                            return true;
+                          }
+                        : undefined
+                    }
                     onViewStudentHistory={(studentId) => {
                       setHistoryStudentId(studentId);
                       setSection('student_history');
