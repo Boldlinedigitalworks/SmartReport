@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildResetSummaryText,
+  computeLivePlatformActivities,
   formatByteSize,
   isDocOwnedBySchool,
   isExplicitlyFlaggedTestRecord,
@@ -209,5 +210,49 @@ test('Individual Live School reset enforces exact ownership, verified matching b
     }).valid,
     true
   );
+});
+
+test('computeLivePlatformActivities sums only real live operational activities and ignores database audit logs', () => {
+  // Freshly set up school with 0 students/assessments/report cards shows 0 · 0
+  const emptyLive = computeLivePlatformActivities({
+    schools: [
+      {
+        assessments: 0,
+        reportCards: 0,
+        attendanceRegisters: 0,
+        corrections: 0,
+        timetables: 0,
+        examSchedules: 0,
+      },
+    ],
+    pendingRegistrations: 0,
+    unreadMessages: 0,
+  });
+  assert.deepEqual(emptyLive, {
+    schoolActivities: 0,
+    platformActivities: 0,
+    totalActivities: 0,
+  });
+
+  // Active usage counts real records only
+  const activeLive = computeLivePlatformActivities({
+    schools: [
+      {
+        assessments: 12,
+        reportCards: 4,
+        attendanceRegisters: 3,
+        corrections: 1,
+        timetables: 1,
+        examSchedules: 2,
+      },
+    ],
+    pendingRegistrations: 2,
+    unreadMessages: 1,
+  });
+  assert.deepEqual(activeLive, {
+    schoolActivities: 23,
+    platformActivities: 3,
+    totalActivities: 26,
+  });
 });
 

@@ -206,3 +206,46 @@ export function buildResetSummaryText(params: {
   }
   return `${base} System initialized cleanly for Live Schools only.`;
 }
+
+export interface LiveSchoolActivityCounts {
+  assessments: number;
+  reportCards: number;
+  attendanceRegisters: number;
+  corrections: number;
+  timetables: number;
+  examSchedules: number;
+}
+
+/**
+ * Sums real live SmartReport operational activities across schools and platform queues.
+ * Deliberately excludes database audit logs (`audit_logs` / `platform_audit_logs`) so the
+ * System Activities metric reflects actual live app activity rather than raw DB log entries.
+ */
+export function computeLivePlatformActivities(params: {
+  schools: LiveSchoolActivityCounts[];
+  pendingRegistrations: number;
+  unreadMessages: number;
+}): {
+  schoolActivities: number;
+  platformActivities: number;
+  totalActivities: number;
+} {
+  let schoolActivities = 0;
+  for (const s of params.schools) {
+    schoolActivities +=
+      Math.max(0, Math.floor(s.assessments)) +
+      Math.max(0, Math.floor(s.reportCards)) +
+      Math.max(0, Math.floor(s.attendanceRegisters)) +
+      Math.max(0, Math.floor(s.corrections)) +
+      Math.max(0, Math.floor(s.timetables)) +
+      Math.max(0, Math.floor(s.examSchedules));
+  }
+  const platformActivities =
+    Math.max(0, Math.floor(params.pendingRegistrations)) +
+    Math.max(0, Math.floor(params.unreadMessages));
+  return {
+    schoolActivities,
+    platformActivities,
+    totalActivities: schoolActivities + platformActivities,
+  };
+}

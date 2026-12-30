@@ -15,6 +15,7 @@ import {
 import { db, testConnection } from './firebase';
 import {
   buildResetSummaryText,
+  computeLivePlatformActivities,
   isDocOwnedBySchool,
   isExplicitlyFlaggedTestRecord,
   resolveResetSubcollections,
@@ -23,6 +24,7 @@ import {
   TEST_DATA_SCANNABLE_SUBCOLLECTIONS,
   validateIndividualResetPreconditions,
   type IndividualResetScope,
+  type LiveSchoolActivityCounts,
 } from '../utils/dataManagement';
 import { makeUniqueId, sha256Hex } from '../utils/security';
 
@@ -38,6 +40,9 @@ export interface PlatformDataSummary {
   totalStudents: number;
   totalSchoolActivities: number;
   totalPlatformActivities: number;
+  liveSchoolActivityCount: number;
+  livePlatformActivityCount: number;
+  unreadMessages: number;
   legacyTestingSchools: number;
   dbConnected: boolean;
   dbCheckedAt: string;
@@ -47,6 +52,7 @@ export interface PlatformDataSummary {
       activeStaff: number;
       students: number;
       activities: number;
+      liveActivities: number;
     }
   >;
 }
@@ -174,7 +180,7 @@ export async function fetchPlatformDataSummary(
   const conn = await testConnection();
   const dbConnected = Boolean(conn.ok);
 
-  const [liveSchoolsList, legacyTestingCount, regList, platformActivitiesCount] =
+  const [liveSchoolsList, legacyTestingCount, regList, platformActivitiesCount, unreadMessages] =
     await Promise.all([
       prefetched?.liveSchools
         ? Promise.resolve(prefetched.liveSchools)
@@ -201,6 +207,11 @@ export async function fetchPlatformDataSummary(
       getCountFromServer(collection(db, 'platform_audit_logs'))
         .then((snap) => snap.data().count)
         .catch(() => prefetched?.platformAuditLogs?.length ?? 0),
+      getCountFromServer(
+        query(collection(db, 'platform_messages'), where('status', '==', 'Unread'))
+      )
+        .then((snap) => snap.data().count)
+        .catch(() => 0),
     ]);
 
   const activeSchools = liveSchoolsList.filter((s) => s.status === 'Active').length;
@@ -210,26 +221,65 @@ export async function fetchPlatformDataSummary(
   let totalActiveStaff = 0;
   let totalStudents = 0;
   let totalSchoolActivities = 0;
+  const liveSchoolBreakdowns: LiveSchoolActivityCounts[] = [];
   const perSchoolCounts: PlatformDataSummary['perSchoolCounts'] = {};
+
+  const safeCount = (path: string) =>
+    getCountFromServer(collection(db, path))
+      .then((snap) => snap.data().count)
+      .catch(() => 0);
 
   for (const sch of liveSchoolsList) {
     const root = `environments/live/schools/${sch.id}`;
-    const [activeStaff, students, activities] = await Promise.all([
+    const [
+      activeStaff,
+      students,
+      activities,
+      assessments,
+      reportCards,
+      attendanceRegisters,
+      corrections,
+      timetables,
+      examSchedules,
+    ] = await Promise.all([
       getCountFromServer(query(collection(db, `${root}/members`), where('status', '==', 'Active')))
         .then((snap) => snap.data().count)
         .catch(() => 0),
-      getCountFromServer(collection(db, `${root}/students`))
-        .then((snap) => snap.data().count)
-        .catch(() => 0),
-      getCountFromServer(collection(db, `${root}/audit_logs`))
-        .then((snap) => snap.data().count)
-        .catch(() => 0),
+      safeCount(`${root}/students`),
+      safeCount(`${root}/audit_logs`),
+      safeCount(`${root}/assessments`),
+      safeCount(`${root}/report_cards`),
+      safeCount(`${root}/attendance_registers`),
+      safeCount(`${root}/corrections`),
+      safeCount(`${root}/timetables`),
+      safeCount(`${root}/exam_schedules`),
     ]);
+    const liveActivities =
+      assessments +
+      reportCards +
+      attendanceRegisters +
+      corrections +
+      timetables +
+      examSchedules;
+    liveSchoolBreakdowns.push({
+      assessments,
+      reportCards,
+      attendanceRegisters,
+      corrections,
+      timetables,
+      examSchedules,
+    });
     totalActiveStaff += activeStaff;
     totalStudents += students;
     totalSchoolActivities += activities;
-    perSchoolCounts[sch.id] = { activeStaff, students, activities };
+    perSchoolCounts[sch.id] = { activeStaff, students, activities, liveActivities };
   }
+
+  const liveTotals = computeLivePlatformActivities({
+    schools: liveSchoolBreakdowns,
+    pendingRegistrations,
+    unreadMessages,
+  });
 
   return {
     totalSchools: liveSchoolsList.length,
@@ -241,6 +291,9 @@ export async function fetchPlatformDataSummary(
     totalStudents,
     totalSchoolActivities,
     totalPlatformActivities: platformActivitiesCount,
+    liveSchoolActivityCount: liveTotals.schoolActivities,
+    livePlatformActivityCount: liveTotals.platformActivities,
+    unreadMessages,
     legacyTestingSchools: legacyTestingCount,
     dbConnected,
     dbCheckedAt: now,

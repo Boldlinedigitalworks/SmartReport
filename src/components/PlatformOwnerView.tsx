@@ -1339,7 +1339,7 @@ export function PlatformOwnerView({
                     System Activities &amp; Audit Trail
                   </h1>
                   <p className="text-sm text-slate-600 mt-1">
-                    Immutable platform record of backups, resets, test-data cleanups, registration gate toggles, school actions, maintenance, and releases.
+                    Stored audit history of platform actions (backups, resets, registration gate toggles, school actions, and maintenance). Live SmartReport operational counts are shown on Data Management &rarr; System Activities.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

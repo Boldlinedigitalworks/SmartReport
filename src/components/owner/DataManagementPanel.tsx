@@ -413,8 +413,16 @@ export function DataManagementPanel({
         />
         <StatCard
           label="System Activities"
-          value={summary ? String(summary.totalSchoolActivities + summary.totalPlatformActivities) : '—'}
-          sub={summary ? `${summary.totalSchoolActivities} school · ${summary.totalPlatformActivities} platform` : 'Loading...'}
+          value={
+            summary
+              ? String(summary.liveSchoolActivityCount + summary.livePlatformActivityCount)
+              : '—'
+          }
+          sub={
+            summary
+              ? `${summary.liveSchoolActivityCount} school · ${summary.livePlatformActivityCount} platform`
+              : 'Loading...'
+          }
         />
         <StatCard
           label="Database Status"
@@ -492,16 +500,16 @@ export function DataManagementPanel({
         )}
       </div>
 
-      {/* Clear All System Activities (0 school · 0 platform) */}
+      {/* Clear All Stored Audit Logs (0 school · 0 platform) */}
       <div className="bg-white border border-slate-200 rounded-lg p-6 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1 max-w-2xl">
             <h2 className="text-base font-semibold text-slate-950 flex items-center gap-2">
               <Trash2 className="w-4 h-4 text-slate-700" aria-hidden="true" />
-              Clear All System Activities
+              Clear Database Audit Logs
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Permanently deletes all school-level and platform-level activity logs so the counter resets to <strong>0 school · 0 platform</strong>. Real schools, staff, students, academic results, and report cards are never touched.
+              Permanently deletes stored database audit history entries (separate from live SmartReport activities above). Real schools, staff, students, academic results, and report cards are never touched.
             </p>
           </div>
           <button
@@ -516,12 +524,12 @@ export function DataManagementPanel({
             className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold border border-red-300 bg-white text-red-800 rounded-md hover:bg-red-50 disabled:opacity-40 whitespace-nowrap"
           >
             <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-            {clearingActivities ? 'Clearing...' : 'Clear All Activities'}
+            {clearingActivities ? 'Clearing...' : 'Clear Audit Logs'}
           </button>
         </div>
         {summary && (
           <p className="text-xs text-slate-500">
-            Current activity logs: <strong>{summary.totalSchoolActivities}</strong> school ·{' '}
+            Stored database audit logs: <strong>{summary.totalSchoolActivities}</strong> school ·{' '}
             <strong>{summary.totalPlatformActivities}</strong> platform
           </p>
         )}
