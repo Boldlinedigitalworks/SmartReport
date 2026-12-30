@@ -236,6 +236,61 @@ test('supports unlimited dynamic arms sharing abbreviation within same Section a
   assert.equal(dupArmCheck.field, 'arm');
 });
 
+test('allows same ARM in the same Section/Department for distinct class codes (e.g. SAS1A and SAS2A) or level templates', () => {
+  const existing: SchoolClass[] = [
+    {
+      id: 'cls-sas-1a',
+      schoolId: 'sch-1',
+      name: 'SAS A',
+      classLevel: 'SAS',
+      streamArm: 'A',
+      code: 'SAS1A',
+      departmentId: 'd-sci',
+      departmentCode: 'SCI',
+      sectionDepartmentId: 'tr-sci-sas',
+      arm: 'SS 1',
+      armId: 'arm-ss1',
+      level: 'SS 1',
+      subjectIds: [],
+      isActive: true,
+      createdAt: '2024-01-01T00:00:00Z',
+    },
+  ];
+
+  // Different class abbreviation (SAS2A vs SAS1A) under same Section, Department, and Arm A -> ALLOWED
+  assert.equal(
+    isDuplicateClass(existing, 'SAS A', 'SAS2A', 'd-sci', 'arm-ss1', 'SS 1', undefined, {
+      classLevel: 'SAS',
+      streamArm: 'A',
+      sectionDepartmentId: 'tr-sci-sas',
+      allowSameLevelCode: true,
+    }).duplicate,
+    false
+  );
+
+  // Different level template (SS 2 vs SS 1) under same Section, Department, and Arm A -> ALLOWED
+  assert.equal(
+    isDuplicateClass(existing, 'SAS A', undefined, 'd-sci', 'arm-ss2', 'SS 2', undefined, {
+      classLevel: 'SAS',
+      streamArm: 'A',
+      sectionDepartmentId: 'tr-sci-sas',
+      allowSameLevelCode: true,
+    }).duplicate,
+    false
+  );
+
+  // Exact duplicate (same code SAS1A, same Section, Department, Level, and Arm A) -> REJECTED
+  assert.equal(
+    isDuplicateClass(existing, 'SAS A', 'SAS1A', 'd-sci', 'arm-ss1', 'SS 1', undefined, {
+      classLevel: 'SAS',
+      streamArm: 'A',
+      sectionDepartmentId: 'tr-sci-sas',
+      allowSameLevelCode: true,
+    }).duplicate,
+    true
+  );
+});
+
 test('parseArmLabels handles arbitrary count, trims, and deduplicates case-insensitively', () => {
   assert.deepEqual(
     parseArmLabels(' A, B ; c | Gold\nA\nD , E , F , G , H '),

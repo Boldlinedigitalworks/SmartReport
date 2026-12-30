@@ -151,6 +151,15 @@ export function isDuplicateClass(
 
     const clsLevel = normalizeName(cls.classLevel ?? cls.name);
     const clsStreamArm = normalizeName(cls.streamArm ?? '');
+    const targetCode = normalizeCode(_code ?? '');
+    const clsCode = normalizeCode(cls.code ?? '');
+    const hasDistinctCode =
+      targetCode.length > 0 && clsCode.length > 0 && targetCode !== clsCode;
+    const hasDistinctArmTemplate = Boolean(armId && cls.armId && armId !== cls.armId);
+
+    // Same ARM under the same Section/Department is allowed for distinct classes
+    // (e.g. SAS1A vs SAS2A with distinct abbreviations or distinct level templates).
+    if (hasDistinctCode || hasDistinctArmTemplate) continue;
 
     // If either record uses explicit streamArm/classLevel metadata, compare exact (Section, Department, Class Level, Arm).
     if (options?.classLevel !== undefined || cls.classLevel !== undefined || cls.streamArm !== undefined) {
