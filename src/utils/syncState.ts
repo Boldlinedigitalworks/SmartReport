@@ -34,7 +34,7 @@ export function canStartManualRefresh(params: {
   if (!params.isOnline) {
     return {
       allowed: false,
-      reason: 'You are currently offline. Showing your last loaded records until your connection returns.',
+      reason: 'You are currently offline. Please reconnect to refresh your records.',
     };
   }
   return { allowed: true };

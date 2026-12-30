@@ -365,7 +365,7 @@ export function DataManagementPanel({
         <div>
           <h1 className="text-2xl font-bold text-slate-950">Data Management &amp; System Reset</h1>
           <p className="text-sm text-slate-600 mt-1">
-            Inspect live database counts, download a recoverable backup, run explicit test-data cleanup, or perform a controlled reset for clean Live Schools operation.
+            Inspect live system counts, download a recoverable backup, run explicit test-data cleanup, or perform a controlled reset for clean Live Schools operation.
           </p>
         </div>
         <button
@@ -425,9 +425,9 @@ export function DataManagementPanel({
           }
         />
         <StatCard
-          label="Database Status"
+          label="Service Status"
           value={summary ? (summary.dbConnected ? 'Connected' : 'Offline') : 'Checking...'}
-          sub={summary?.dbCheckedAt ? `Checked ${new Date(summary.dbCheckedAt).toLocaleTimeString()}` : 'Firebase Spark'}
+          sub={summary?.dbCheckedAt ? `Checked ${new Date(summary.dbCheckedAt).toLocaleTimeString()}` : 'Checking status...'}
           tone={summary ? (summary.dbConnected ? 'emerald' : 'red') : 'slate'}
         />
         <StatCard
@@ -453,7 +453,7 @@ export function DataManagementPanel({
           <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="text-xs text-amber-950 space-y-1">
             <p className="font-semibold">
-              {summary.legacyTestingSchools} legacy Test Environment school record(s) still exist in the database.
+              {summary.legacyTestingSchools} legacy Test Environment school record(s) still exist.
             </p>
             <p>
               The Test Environment UI and creation rules have been permanently removed. Download a backup below and run the Controlled System Reset to clear all legacy test records safely.
@@ -468,10 +468,10 @@ export function DataManagementPanel({
           <div className="space-y-1 max-w-2xl">
             <h2 className="text-base font-semibold text-slate-950 flex items-center gap-2">
               <Database className="w-4 h-4 text-blue-900" aria-hidden="true" />
-              Step 1 — Export Recoverable Backup (JSON)
+              Step 1 — Export Recoverable Backup
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Downloads a complete local snapshot of all Live Schools, legacy Test Environment schools, all 24 academic and operational subcollections, registration requests, staff invitation/activation records, platform settings, releases, and audit logs. Zero cloud storage cost.
+              Downloads a complete backup of all Live Schools, legacy Test Environment schools, academic and operational records, registration requests, staff invitations, platform settings, releases, and activity logs.
             </p>
           </div>
           <button
@@ -491,10 +491,10 @@ export function DataManagementPanel({
               Backup verified and downloaded: <span className="font-mono">{lastBackupResult.filename}</span> ({formatByteSize(lastBackupResult.totalBytes)})
             </p>
             <p className="text-emerald-900">
-              Captured {lastBackupResult.counts.liveSchools} live school(s), {lastBackupResult.counts.legacyTestingSchools} legacy test school(s), {lastBackupResult.counts.totalSubcollectionDocs} subcollection document(s), {lastBackupResult.counts.registrations} registration(s), and {lastBackupResult.counts.platformAuditLogs} platform audit log(s).
+              Captured {lastBackupResult.counts.liveSchools} live school(s), {lastBackupResult.counts.legacyTestingSchools} legacy test school(s), {lastBackupResult.counts.totalSubcollectionDocs} school record(s), {lastBackupResult.counts.registrations} registration(s), and {lastBackupResult.counts.platformAuditLogs} platform log(s).
             </p>
             <p className="font-mono text-[11px] text-emerald-800 break-all">
-              SHA-256: {lastBackupResult.checksumHex}
+              Verification ID: {lastBackupResult.checksumHex.slice(0, 16)}…
             </p>
           </div>
         )}
@@ -506,10 +506,10 @@ export function DataManagementPanel({
           <div className="space-y-1 max-w-2xl">
             <h2 className="text-base font-semibold text-slate-950 flex items-center gap-2">
               <Trash2 className="w-4 h-4 text-slate-700" aria-hidden="true" />
-              Clear Database Audit Logs
+              Clear Stored Audit Logs
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Permanently deletes stored database audit history entries (separate from live SmartReport activities above). Real schools, staff, students, academic results, and report cards are never touched.
+              Permanently deletes stored audit history entries (separate from live SmartReport activities above). Real schools, staff, students, academic results, and report cards are never touched.
             </p>
           </div>
           <button
@@ -529,7 +529,7 @@ export function DataManagementPanel({
         </div>
         {summary && (
           <p className="text-xs text-slate-500">
-            Stored database audit logs: <strong>{summary.totalSchoolActivities}</strong> school ·{' '}
+            Stored audit logs: <strong>{summary.totalSchoolActivities}</strong> school ·{' '}
             <strong>{summary.totalPlatformActivities}</strong> platform
           </p>
         )}
@@ -544,7 +544,7 @@ export function DataManagementPanel({
               Clear Test Data from Live Schools (Explicit Flags Only)
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Scans Live Schools strictly for records explicitly tagged as test data (<span className="font-mono">isTestData = true</span>, <span className="font-mono">testBatchId</span>, or <span className="font-mono">testSessionId</span>). Real records are never guessed by name, email, or date, and unmarked records are always excluded.
+              Scans Live Schools strictly for records explicitly marked as test data. Real records are never guessed by name, email, or date, and unmarked records are always excluded.
             </p>
           </div>
           <button
@@ -653,7 +653,7 @@ export function DataManagementPanel({
               Individual Live School Reset (Single School Only)
             </h2>
             <p className="text-xs text-slate-700 leading-relaxed">
-              Reset selected data categories for one specific Live School without affecting any other school. Every deleted record is checked for an exact <span className="font-mono">schoolId</span> match. The school&apos;s identity and registration document (name, logo, code, contact details, status, and creation metadata) are strictly preserved by default.
+              Reset selected data categories for one specific Live School without affecting any other school. Only records belonging strictly to the selected school are affected, and the school&apos;s identity and registration details (name, logo, code, contact details, status, and creation date) are preserved by default.
             </p>
           </div>
         </div>
@@ -770,7 +770,7 @@ export function DataManagementPanel({
               <div className="border border-slate-200 rounded-md p-4 bg-slate-50 space-y-2.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="font-semibold text-slate-900">
-                    Preview for {schoolPreview.schoolName} ({schoolPreview.totalDocs} total scoped doc(s) across school)
+                    Preview for {schoolPreview.schoolName} ({schoolPreview.totalDocs} total scoped record(s))
                   </p>
                   <span className="text-slate-500">
                     Scanned {new Date(schoolPreview.scannedAt).toLocaleTimeString()}
@@ -795,7 +795,7 @@ export function DataManagementPanel({
                     ))}
                 </div>
                 {schoolPreview.totalDocs === 0 && (
-                  <p className="text-emerald-800">No subcollection or linked operational documents currently exist for this school.</p>
+                  <p className="text-emerald-800">No academic or operational records currently exist for this school.</p>
                 )}
               </div>
             )}
@@ -807,10 +807,10 @@ export function DataManagementPanel({
                   Verified school backup ready: <span className="font-mono">{schoolBackup.filename}</span> ({formatByteSize(schoolBackup.totalBytes)})
                 </p>
                 <p className="text-emerald-900">
-                  Bound to <span className="font-mono">{schoolBackup.schoolId}</span> · {schoolBackup.subcollectionDocCount} subcollection doc(s) · {schoolBackup.linkedTopDocCount} linked top-level doc(s)
+                  Verified for {selectedSchool?.name ?? schoolBackup.schoolId} · {schoolBackup.subcollectionDocCount + schoolBackup.linkedTopDocCount} record(s)
                 </p>
                 <p className="font-mono text-[11px] text-emerald-800 break-all">
-                  SHA-256: {schoolBackup.checksumHex}
+                  Verification ID: {schoolBackup.checksumHex.slice(0, 16)}…
                 </p>
               </div>
             )}
@@ -851,10 +851,10 @@ export function DataManagementPanel({
           >
             <p className="font-semibold">{singleResetResult.summaryText}</p>
             <p className="font-mono text-[11px]">
-              Operation ID: {singleResetResult.operationId} · Status: {singleResetResult.status} · Total Deleted: {singleResetResult.totalDeleted} · Skipped Ambiguous: {singleResetResult.skippedAmbiguousDocs}
+              Operation ID: {singleResetResult.operationId} · Status: {singleResetResult.status} · Total Removed: {singleResetResult.totalDeleted} · Skipped: {singleResetResult.skippedAmbiguousDocs}
             </p>
             <p className="text-[11px]">
-              Recorded permanently in <span className="font-mono">platform_audit_logs</span> with backup checksum <span className="font-mono">{singleResetResult.backupChecksumHex.slice(0, 24)}...</span>
+              Recorded permanently in the platform audit trail (Verification ID: <span className="font-mono">{singleResetResult.backupChecksumHex.slice(0, 16)}…</span>).
             </p>
             {singleResetResult.errors.length > 0 && (
               <ul className="list-disc pl-5 space-y-0.5 text-red-800">
@@ -897,27 +897,27 @@ export function DataManagementPanel({
           <div className="bg-red-50 border border-red-200 rounded-md p-3.5 space-y-1.5">
             <p className="font-semibold text-red-950">Deleted by this reset</p>
             <ul className="list-disc pl-4 text-red-900 space-y-0.5">
-              <li>All legacy Test Environment schools and subcollections</li>
-              <li>All Live Schools and all 24 academic/operational subcollections</li>
-              <li>All school registration requests (<span className="font-mono">school_registrations</span>)</li>
+              <li>All legacy Test Environment schools and their records</li>
+              <li>All Live Schools and all academic and operational records</li>
+              <li>All school registration requests</li>
               <li>All staff invitations, activation codes &amp; Staff ID lookup records</li>
-              <li>All <span className="font-mono">user_school_links</span> (revokes all old school logins)</li>
+              <li>All school account access links (revokes all old school sign-ins)</li>
             </ul>
           </div>
           <div className="bg-emerald-50 border border-emerald-200 rounded-md p-3.5 space-y-1.5">
             <p className="font-semibold text-emerald-950">Strictly preserved</p>
             <ul className="list-disc pl-4 text-emerald-900 space-y-0.5">
               <li>System Owner account (<span className="font-mono">{ownerEmail}</span>)</li>
-              <li>Platform branding &amp; system icon logo (<span className="font-mono">platform/settings</span>)</li>
-              <li>Software releases (<span className="font-mono">platform_releases</span>)</li>
-              <li>Protected platform audit trail (<span className="font-mono">platform_audit_logs</span>)</li>
-              <li>Firebase config, security rules, Cloudflare Worker &amp; GitHub repo</li>
+              <li>Platform branding &amp; system icon logo</li>
+              <li>Software releases</li>
+              <li>Protected platform audit trail</li>
+              <li>Platform configuration and security settings</li>
             </ul>
           </div>
         </div>
 
         <p className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded p-3">
-          <strong>Important note about Firebase Authentication accounts:</strong> On the free Firebase Spark plan without a server-side Admin SDK, old school staff Auth profiles cannot be deleted from the browser. Resetting clears every school membership link, invitation, Staff ID index, and staff document so those accounts have zero access to SmartReport. If you also want old Auth email entries removed, delete them manually in the Firebase Console under Authentication &rarr; Users (keep <span className="font-mono">{ownerEmail}</span>).
+          <strong>Note about previously registered staff logins:</strong> Resetting removes every school access link, invitation, Staff ID record, and staff profile so former accounts no longer have access to SmartReport. If you also need to remove unused email sign-in entries permanently, manage them from your account administration console (keep <span className="font-mono">{ownerEmail}</span>).
         </p>
 
         {settings.lastResetSummary && (
@@ -937,7 +937,7 @@ export function DataManagementPanel({
           >
             <p className="font-semibold">{resetResult.summaryText}</p>
             <p>
-              Deleted: {resetResult.deleted.liveSchools} live school(s), {resetResult.deleted.legacyTestingSchools} legacy test school(s), {resetResult.deleted.schoolSubDocs} school subcollection doc(s), {resetResult.deleted.registrations} registration(s), {resetResult.deleted.userSchoolLinks} user link(s), {resetResult.deleted.staffInvitations} invitation(s), {resetResult.deleted.activationCodes} activation code(s), {resetResult.deleted.staffIdIndex} Staff ID index entry(ies).
+              Deleted: {resetResult.deleted.liveSchools} live school(s), {resetResult.deleted.legacyTestingSchools} legacy test school(s), {resetResult.deleted.schoolSubDocs} school record(s), {resetResult.deleted.registrations} registration(s), {resetResult.deleted.userSchoolLinks} user link(s), {resetResult.deleted.staffInvitations} invitation(s), {resetResult.deleted.activationCodes} activation code(s), {resetResult.deleted.staffIdIndex} Staff ID entry(ies).
             </p>
             <p>
               Remaining check: Live={resetResult.remaining.liveSchools}, Test={resetResult.remaining.legacyTestingSchools}, Registrations={resetResult.remaining.registrations}, Links={resetResult.remaining.userSchoolLinks}, Invites={resetResult.remaining.staffInvitations}, Codes={resetResult.remaining.activationCodes}, StaffIndex={resetResult.remaining.staffIdIndex}.

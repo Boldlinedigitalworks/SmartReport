@@ -831,7 +831,7 @@ export function PlatformOwnerView({
                   System Owner Dashboard
                 </h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Live Schools oversight, registration control, database health, and protected audit logs.
+                  Live Schools oversight, registration control, service status, and protected audit logs.
                 </p>
               </div>
 
@@ -840,7 +840,7 @@ export function PlatformOwnerView({
                   <div className="flex items-start gap-2.5 text-xs text-amber-950">
                     <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
                     <p>
-                      <strong>{dataSummary.legacyTestingSchools}</strong> legacy Test Environment school record(s) remain in Firestore. Open <strong>Data Management</strong> to back up and complete the controlled system reset.
+                      <strong>{dataSummary.legacyTestingSchools}</strong> legacy Test Environment school record(s) still remain. Open <strong>Data Management</strong> to back up and complete the controlled system reset.
                     </p>
                   </div>
                   <button
@@ -896,7 +896,7 @@ export function PlatformOwnerView({
                   </p>
                 </button>
                 <div className="bg-white border border-slate-200 rounded-lg p-4">
-                  <p className="text-xs text-slate-500">Database &amp; Maintenance</p>
+                  <p className="text-xs text-slate-500">System &amp; Maintenance</p>
                   <p className="text-lg font-semibold mt-1">
                     <StatusText
                       status={

@@ -414,7 +414,7 @@ export function AttendancePanel({
             <div className="text-sm">
               <p className="font-bold">Permanently close the attendance register for {activeSession.name}?</p>
               <p className="text-xs text-red-900 mt-1">
-                Once closed, attendance records for this session are locked permanently at the server level. Nobody — including the Principal, Class Master, or System Owner — can add, edit, or delete records for this session. Historical reports will remain readable.
+                Once closed, attendance records for this session are permanently locked. Nobody — including the Principal, Class Master, or System Owner — can add, edit, or delete records for this session. Historical reports will remain readable.
               </p>
             </div>
           </div>

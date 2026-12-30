@@ -200,7 +200,7 @@ export function buildResetSummaryText(params: {
   totalDocumentsDeleted: number;
   errorsCount: number;
 }): string {
-  const base = `Deleted ${params.liveSchoolsDeleted} live school(s), ${params.testingSchoolsDeleted} legacy test school(s), and ${params.totalDocumentsDeleted} total document(s).`;
+  const base = `Deleted ${params.liveSchoolsDeleted} live school(s), ${params.testingSchoolsDeleted} legacy test school(s), and ${params.totalDocumentsDeleted} total record(s).`;
   if (params.errorsCount > 0) {
     return `${base} Partial failure: ${params.errorsCount} operation(s) reported errors.`;
   }

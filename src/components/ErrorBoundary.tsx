@@ -33,12 +33,12 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <div className="space-y-3 min-w-0">
               <h1 className="text-lg font-semibold text-slate-900">
                 {this.state.isQuota
-                  ? 'Daily Service Limit Reached'
+                  ? 'Service Temporarily Busy'
                   : 'Unable to Complete Request'}
               </h1>
               <p className="text-sm text-slate-600 leading-relaxed">
                 {this.state.isQuota
-                  ? 'The daily service limit has been reached. All school records remain safely preserved. Please try again later.'
+                  ? 'SmartReport is temporarily busy and could not finish loading right now. All school records remain safely preserved — please try again shortly.'
                   : 'SmartReport encountered an unexpected issue while loading this page. Please refresh the page or contact your System Administrator if the problem continues.'}
               </p>
               <button

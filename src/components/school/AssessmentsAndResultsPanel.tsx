@@ -332,7 +332,7 @@ export function ScoreEntryPanel({
     });
     const skipped = editableStudents.length - targetIds.length;
     setFeedback(
-      `Applied ${labelForField(field)} = ${cleanVal} to ${targetIds.length} selected student${targetIds.length === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} not selected, left unchanged)` : ''}. Save or Submit to commit to the database.`
+      `Applied ${labelForField(field)} = ${cleanVal} to ${targetIds.length} selected student${targetIds.length === 1 ? '' : 's'}${skipped > 0 ? ` (${skipped} not selected, left unchanged)` : ''}. Save or Submit to keep your changes.`
     );
     setBulkValue('');
     setPendingBulkOverwrite(null);
@@ -760,7 +760,7 @@ export function ScoreEntryPanel({
         const msg =
           typeof outcome === 'object' && outcome !== null && outcome.error
             ? outcome.error
-            : 'Imported scores could not be saved to the database. Nothing was changed.';
+            : 'Imported scores could not be saved. Nothing was changed.';
         setError(msg);
         return;
       }
@@ -1780,13 +1780,13 @@ export function ClassResultsApprovalPanel({
                     setFeedback({
                       message:
                         res.error ||
-                        'Verification could not be saved to the database. Existing records were preserved.',
+                        'Verification could not be saved. Existing records were preserved.',
                       kind: 'error',
                     });
                     return;
                   }
                   setFeedback({
-                    message: `Verified ${toVerify.length} student result(s) in the database. You can now generate and publish report cards under Report Cards.`,
+                    message: `Verified ${toVerify.length} student result(s). You can now generate and publish report cards under Report Cards.`,
                     kind: 'success',
                   });
                 } finally {
@@ -1813,13 +1813,13 @@ export function ClassResultsApprovalPanel({
                     setFeedback({
                       message:
                         res.error ||
-                        'Finalization could not be saved to the database. Existing records were preserved.',
+                        'Finalization could not be saved. Existing records were preserved.',
                       kind: 'error',
                     });
                     return;
                   }
                   setFeedback({
-                    message: `Finalized ${readyToFinalize.length} verified student result(s) in the database. Ready to generate & publish report cards.`,
+                    message: `Finalized ${readyToFinalize.length} verified student result(s). Ready to generate & publish report cards.`,
                     kind: 'success',
                   });
                 } finally {

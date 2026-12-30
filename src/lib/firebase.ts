@@ -164,7 +164,7 @@ export async function testConnection(): Promise<{ ok: boolean; message?: string 
           return {
             ok: false,
             message:
-              'Unable to reach the database right now. Operating with cached data until your connection stabilizes.',
+              'Unable to connect right now. Showing available information until your connection stabilizes.',
           };
         }
         // Any non-connectivity response (e.g. permission-denied) proves the backend is reachable.
@@ -175,7 +175,7 @@ export async function testConnection(): Promise<{ ok: boolean; message?: string 
     connectionTested = false;
     return {
       ok: false,
-      message: 'Unable to reach the database right now. Please check your internet connection and try again.',
+      message: 'Unable to connect right now. Please check your internet connection and try again.',
     };
   };
 

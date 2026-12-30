@@ -98,7 +98,7 @@ export function TeacherActivityPanel({ dataset }: { dataset: SchoolDataset }) {
         <div>
           <h1 className="text-2xl font-bold text-slate-950">Teacher Activity Tracking</h1>
           <p className="text-sm text-slate-600 mt-1">
-            Real submission statistics derived directly from assessment database records for the active term.
+            Live submission statistics compiled from assessment records for the active term.
           </p>
         </div>
         <button

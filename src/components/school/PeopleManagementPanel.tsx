@@ -1441,8 +1441,8 @@ export function StudentsPanel({
       {isLargeSchoolPartial && (
         <div className="p-3.5 bg-blue-50 border border-blue-200 rounded-lg flex flex-wrap items-center justify-between gap-3 text-xs text-blue-950">
           <p>
-            <strong>{totalSchoolStudents!.toLocaleString()} total students</strong> registered in this school.
-            Showing <strong>{dataset.students.length.toLocaleString()}</strong> loaded records to protect your Firebase daily quota—select a specific class to load its complete roster automatically.
+            <strong>{totalSchoolStudents!.toLocaleString()} students</strong> are registered in this school.
+            Currently displaying <strong>{dataset.students.length.toLocaleString()}</strong> records for faster browsing — select a specific class to view its complete roster.
           </p>
           {classFilter !== 'all' && onLoadClassData && (
             <button

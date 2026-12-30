@@ -957,7 +957,7 @@ export function SchoolWorkspace({
     if (committed === false) {
       return {
         ok: false,
-        error: errorMsg || 'Could not submit class results to the database. Existing records were preserved.',
+        error: errorMsg || 'Could not submit class results. Existing records were preserved.',
       };
     }
     return { ok: true };
@@ -1153,7 +1153,7 @@ export function SchoolWorkspace({
         ok: false,
         error:
           errorMsg ||
-          'Verification could not be saved to the database. Existing records were preserved — please check your permissions and connection, then try again.',
+          'Verification could not be saved. Existing records were preserved — please check your permissions and connection, then try again.',
       };
     }
     if (newNotifications.length > 0) {
@@ -1440,7 +1440,7 @@ export function SchoolWorkspace({
     if (committed === false) {
       return {
         ok: false,
-        error: errorMsg || 'Finalization could not be saved to the database. Existing records were preserved.',
+        error: errorMsg || 'Finalization could not be saved. Existing records were preserved.',
       };
     }
     return { ok: true };
@@ -1772,7 +1772,7 @@ export function SchoolWorkspace({
     if (committed === false) {
       return {
         ok: false,
-        error: errorMsg || 'Report cards could not be published to the database. Existing records were preserved.',
+        error: errorMsg || 'Report cards could not be published. Existing records were preserved.',
       };
     }
     // Persist minimal public QR verification records (zero scores/grades/averages) in a single batch
@@ -2150,7 +2150,7 @@ export function SchoolWorkspace({
             classId: cid,
             className: cName,
             ok: false,
-            error: errorMsg || 'Report cards could not be published to the database.',
+            error: errorMsg || 'Report cards could not be published.',
           });
           continue;
         }

@@ -504,7 +504,7 @@ export async function executeCompleteSystemReset(options: {
   }
 
   // 4. Verify zero remaining records across all reset targets
-  options.onProgress?.({ stage: 'Verifying database state', completedDocs: deleted.totalDocuments });
+  options.onProgress?.({ stage: 'Verifying reset status', completedDocs: deleted.totalDocuments });
   const checkCount = async (path: string): Promise<number> => {
     try {
       const snap = await getDocs(collection(db, path));
@@ -943,9 +943,9 @@ export async function executeIndividualLiveSchoolReset(params: {
     .join(', ');
   const summaryText =
     status === 'Success'
-      ? `Reset "${params.schoolName}" (${scopeLabels}): removed ${totalDeleted} document(s); school identity preserved${skippedAmbiguousDocs > 0 ? `; skipped ${skippedAmbiguousDocs} ambiguous record(s)` : ''}.`
+      ? `Reset "${params.schoolName}" (${scopeLabels}): removed ${totalDeleted} record(s); school identity preserved${skippedAmbiguousDocs > 0 ? `; skipped ${skippedAmbiguousDocs} unmatched record(s)` : ''}.`
       : status === 'Partial'
-      ? `Partial reset for "${params.schoolName}": removed ${totalDeleted} document(s), ${errors.length} error(s). School identity preserved.`
+      ? `Partial reset for "${params.schoolName}": removed ${totalDeleted} record(s), ${errors.length} error(s). School identity preserved.`
       : `Reset failed for "${params.schoolName}": ${errors.length} error(s).`;
 
   // 3. Permanently record operation in platform_audit_logs (stays within isValidAuditLog length constraints)

@@ -84,7 +84,7 @@ export function toUserFriendlyMessage(
   const code = extractErrorCode(error);
 
   if (code === 'resource-exhausted') {
-    return 'The daily service limit has been reached. Your school records remain safe. Please try again later.';
+    return 'SmartReport is temporarily busy. Your school records remain safe — please try again shortly.';
   }
   if (
     code === 'network-request-failed' ||

@@ -1774,7 +1774,7 @@ function SmartReportApp() {
     } catch (err) {
       logSafeDiagnostic('owner_refresh', err);
       setWorkspaceNotice({
-        message: 'Unable to refresh right now. Showing your last loaded records.',
+        message: 'Unable to refresh right now. Please check your connection and try again.',
         kind: 'error',
       });
     } finally {
@@ -1879,7 +1879,7 @@ function SmartReportApp() {
     } catch (err) {
       logSafeDiagnostic('school_refresh', err);
       setWorkspaceNotice({
-        message: 'Unable to refresh right now. Showing your last loaded records.',
+        message: 'Unable to refresh right now. Please check your connection and try again.',
         kind: 'error',
       });
     } finally {
@@ -1983,7 +1983,7 @@ function SmartReportApp() {
             },
             'Backup Created',
             res.filename,
-            `SHA-256 ${res.checksumHex.slice(0, 16)}... · ${res.counts.liveSchools} live, ${res.counts.legacyTestingSchools} legacy test schools, ${res.counts.totalSubcollectionDocs} sub-docs`
+            `Backup verified · ${res.counts.liveSchools} live, ${res.counts.legacyTestingSchools} legacy test schools, ${res.counts.totalSubcollectionDocs} records`
           );
         }}
         onResetCompleted={async (res: SystemResetResult) => {
@@ -2397,7 +2397,7 @@ function SmartReportApp() {
           } catch (err) {
             logSafeDiagnostic('historical_records_load', err);
             setWorkspaceNotice({
-              message: 'Unable to load past-term records right now. Showing currently loaded records.',
+              message: 'Unable to load past-term records right now. Please try again in a moment.',
               kind: 'error',
             });
           }

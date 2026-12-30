@@ -179,7 +179,7 @@ export function MasterStudentsRegistry({
         setFeedback(`Stopped loading after ${res.loaded.toLocaleString()} student records.`);
       } else if (res.truncated) {
         setFeedback(
-          `Loaded ${res.loaded.toLocaleString()} student records (reached safety cap). Use class filters for targeted lookup.`
+          `Displaying ${res.loaded.toLocaleString()} student records. Use the class filter to view a specific class in full.`
         );
       } else {
         setFeedback(`Loaded complete school-wide registry (${res.loaded.toLocaleString()} students).`);
@@ -295,13 +295,7 @@ export function MasterStudentsRegistry({
               {totalSchoolStudents!.toLocaleString()} total students
             </p>
             <p className="text-blue-900/90 leading-relaxed">
-              Daily login loads a bounded subset to conserve your Firebase daily read quota.
-              Load the full school-wide registry on demand (uses roughly{' '}
-              <strong>~{totalSchoolStudents!.toLocaleString()} reads</strong>, about{' '}
-              <strong>
-                {Math.min(100, Math.round((totalSchoolStudents! / 50000) * 1000) / 10)}%
-              </strong>{' '}
-              of the daily Spark limit) when you need school-wide cross-class filtering or export.
+              An initial overview is shown for faster sign-in. Select a class to view its complete roster, or load the full school-wide registry below when you need cross-class filtering or export.
             </p>
           </div>
           {onLoadFullRegistry && (
@@ -910,8 +904,8 @@ export function MasterStudentsRegistry({
 
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
               <strong className="text-slate-900">Permanent Identity Protected:</strong> Student ID
-              and historical admission details are locked permanently at registration and enforced
-              by Firestore security rules. Promotions update Current Class only.
+              and historical admission details are permanently locked at registration. Promotions
+              update Current Class only.
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
