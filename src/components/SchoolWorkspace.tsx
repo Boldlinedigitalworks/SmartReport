@@ -3230,8 +3230,8 @@ export function SchoolWorkspace({
 
   // Role-scoped overview metrics (Subject Teachers never see school-wide counts)
   const roleDashboardMetrics = useMemo(
-    () => computeRoleDashboardMetrics(dataset, currentMember),
-    [dataset, currentMember]
+    () => computeRoleDashboardMetrics(dataset, currentMember, totalStudentCount),
+    [dataset, currentMember, totalStudentCount]
   );
   const returnedCount = roleDashboardMetrics.returnedCount;
 

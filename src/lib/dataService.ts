@@ -946,8 +946,10 @@ export async function loadSchoolDataset(
       loadSub<Subject>('subjects', 150),
       loadSub<SubjectTeacherAssignment>('subject_assignments', 500).catch(() => []),
       !isSchoolWideStudentViewer && scopedStudentClassIds.length > 0
-        ? fetchStudentsByClassIds(env, schoolId, scopedStudentClassIds, 1000).catch(() => [])
-        : loadSub<Student>('students', 500),
+        ? fetchStudentsByClassIds(env, schoolId, scopedStudentClassIds, 2000).catch(() => [])
+        : fetchAllSchoolStudentsPaged({ env, schoolId, pageSize: 500, maxDocs: 2000 })
+            .then((r) => r.students)
+            .catch(() => loadSub<Student>('students', 500)),
       loadSub<ExamScheduleItem>('exam_schedules', 150).catch(() => []),
       loadSub<TimetableConfig>('timetable_configs', 30).catch(() => []),
       skipLive

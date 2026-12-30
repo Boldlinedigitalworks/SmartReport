@@ -322,33 +322,33 @@ export function AuthLandingView({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col text-slate-900">
+    <div className="min-h-[100dvh] bg-slate-50 flex flex-col text-slate-900">
       {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-5 sm:px-8 lg:px-10 h-16 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-30 safe-top bg-white/95 backdrop-blur border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-3 sm:px-8 lg:px-10 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
           <a
             href="#home"
-            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 sm:gap-2.5 text-base sm:text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap min-w-0"
           >
             {isSafeDataImageUrl(platformSettings.systemLogoDataUrl) ? (
               <img
                 src={platformSettings.systemLogoDataUrl}
                 alt="SmartReport logo"
-                className="w-9 h-9 object-contain rounded shrink-0"
+                className="w-8 h-8 sm:w-9 sm:h-9 object-contain rounded shrink-0"
               />
             ) : platformSettingsLoaded ? (
               <img
                 src="/pwa-192x192.png"
                 alt="SmartReport logo"
-                className="w-9 h-9 object-contain rounded shrink-0"
+                className="w-8 h-8 sm:w-9 sm:h-9 object-contain rounded shrink-0"
               />
             ) : (
               <span
-                className="w-9 h-9 rounded-full bg-slate-100 border border-slate-200 animate-pulse shrink-0"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-slate-100 border border-slate-200 animate-pulse shrink-0"
                 aria-hidden="true"
               />
             )}
-            <span>SmartReport</span>
+            <span className="truncate">SmartReport</span>
           </a>
 
           <nav
@@ -375,7 +375,7 @@ export function AuthLandingView({
             </a>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <PWAInstallButton variant="light" />
             <button
               type="button"
@@ -387,7 +387,7 @@ export function AuthLandingView({
             <button
               type="button"
               onClick={() => jumpToPortal('login')}
-              className="inline-flex items-center px-4 py-2 text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900 transition-colors whitespace-nowrap"
+              className="inline-flex items-center px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold bg-blue-950 text-white rounded-md hover:bg-blue-900 transition-colors whitespace-nowrap"
             >
               Login
             </button>

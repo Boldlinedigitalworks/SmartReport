@@ -66,7 +66,8 @@ export interface DashboardClassMasterSummary {
  */
 export function computeRoleDashboardMetrics(
   dataset: SchoolDataset,
-  member: SchoolMember
+  member: SchoolMember,
+  totalSchoolStudents?: number | null
 ): {
   primaryCards: DashboardMetricCard[];
   secondaryCards: DashboardMetricCard[];
@@ -181,10 +182,15 @@ export function computeRoleDashboardMetrics(
   let schoolOverview: DashboardSchoolOverview | undefined;
 
   if (isPrincipal) {
+    const displayedActiveStudents =
+      typeof totalSchoolStudents === 'number' &&
+      totalSchoolStudents > dataset.students.length
+        ? totalSchoolStudents
+        : schoolStudents.length;
     pushPrimary({
       id: 'active_students',
       label: 'Active Students',
-      value: schoolStudents.length,
+      value: displayedActiveStudents,
       tone: 'navy',
       targetSection: 'students',
     });

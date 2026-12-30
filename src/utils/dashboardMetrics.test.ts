@@ -297,3 +297,19 @@ test('Role dashboards expose role-specific metrics, read-only Principal overview
   assert.equal(new Set(tripleCards.map((c) => c.id)).size, tripleCards.length);
 });
 
+test('Principal Active Students card falls back to totalSchoolStudents only when dataset is partially loaded', () => {
+  const ds = buildMinimalDataset();
+  const principal = ds.members[0];
+
+  // Fully loaded: dataset has 3 students, totalSchoolStudents is 3 -> exact active count
+  const fullRes = computeRoleDashboardMetrics(ds, principal, 3);
+  const fullActive = fullRes.primaryCards.find((c) => c.id === 'active_students')?.value;
+  assert.equal(fullActive, 3);
+
+  // Partially loaded (e.g. >2,000 student school): totalSchoolStudents exceeds loaded count
+  const partialRes = computeRoleDashboardMetrics(ds, principal, 634);
+  const partialActive = partialRes.primaryCards.find((c) => c.id === 'active_students')?.value;
+  assert.equal(partialActive, 634);
+});
+
+
