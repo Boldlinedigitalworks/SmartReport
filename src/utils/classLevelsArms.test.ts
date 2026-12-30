@@ -8,10 +8,13 @@ import {
   getClassLevelOptionsForSection,
   hasAmbiguousAbbreviation,
   isDuplicateClass,
+  isDuplicateSectionDepartment,
   parseArmLabels,
   resolveClassParts,
   resolveSchoolArms,
+  resolveSectionForArm,
   validateAddArmToLevel,
+  validateArmSectionCompatibility,
 } from './academicStructure';
 import {
   DEFAULT_STUDENT_REGISTRY_FILTERS,
@@ -19,6 +22,7 @@ import {
   buildMasterRegistryCsv,
   filterAndSortMasterRegistry,
   getRegistryFilterOptions,
+  validatePromotionRequest,
 } from './studentRegistry';
 
 const departments: Department[] = [
@@ -171,7 +175,8 @@ test('allows identical class abbreviations across different Sections/Departments
   assert.equal(araCheck.duplicate, false);
 });
 
-test('rejects duplicate abbreviation within the same Section for different Class Levels', () => {
+test('allows duplicate class abbreviations across Class Levels and Sections while rejecting exact duplicates', () => {
+  // Model One (MDL) and Model Two (MDL) inside the same Section are both valid
   const sameSectionDiffLevel = isDuplicateClass(
     baseClasses,
     'Model Two',
@@ -182,8 +187,21 @@ test('rejects duplicate abbreviation within the same Section for different Class
     undefined,
     { classLevel: 'Model Two' }
   );
-  assert.equal(sameSectionDiffLevel.duplicate, true);
-  assert.equal(sameSectionDiffLevel.field, 'code');
+  assert.equal(sameSectionDiffLevel.duplicate, false);
+
+  // Exact duplicate (Section, Department, Class Level, Arm) is rejected
+  const exactDuplicate = isDuplicateClass(
+    baseClasses,
+    'Model One A',
+    'MDL',
+    'd-sci',
+    undefined,
+    undefined,
+    undefined,
+    { classLevel: 'Model One', streamArm: 'A' }
+  );
+  assert.equal(exactDuplicate.duplicate, true);
+  assert.equal(exactDuplicate.field, 'arm');
 });
 
 test('supports unlimited dynamic arms sharing abbreviation within same Section and Class Level', () => {
@@ -438,4 +456,217 @@ test('resolveSchoolArms honors empty configuredArms [] and never resurrects defa
   });
   assert.deepEqual(withRealDocs.arms, [realDoc]);
 });
+
+test('supports nested School -> Section -> Department -> Class -> Optional Arm with reusable SAS and MDL names', () => {
+  const nestedSections: Department[] = [
+    {
+      id: 'sec-sci',
+      schoolId: 's1',
+      name: 'Science Section',
+      code: 'SCI',
+      isActive: true,
+      defaultArmLabels: ['A'],
+      tracks: [
+        { id: 'tr-sci-sas', code: 'SAS', name: 'SAS', isActive: true },
+        { id: 'tr-sci-mdl', code: 'MDL', name: 'Model Science', isActive: true },
+      ],
+      createdAt: '2024-01-01T00:00:00Z',
+    },
+    {
+      id: 'sec-ara',
+      schoolId: 's1',
+      name: 'Arabic Section',
+      code: 'ARA',
+      isActive: true,
+      tracks: [{ id: 'tr-ara-sis', code: 'SIS', name: 'SIS', isActive: true }],
+      createdAt: '2024-01-01T00:00:00Z',
+    },
+    {
+      id: 'sec-gen',
+      schoolId: 's1',
+      name: 'General Section',
+      code: 'GEN',
+      isActive: true,
+      defaultArmLabels: ['B', 'C'],
+      tracks: [{ id: 'tr-gen-sas', code: 'SAS', name: 'SAS', isActive: true }],
+      createdAt: '2024-01-01T00:00:00Z',
+    },
+  ];
+
+  const nestedClasses: SchoolClass[] = [
+    {
+      id: 'c-sci-sas-1a',
+      schoolId: 's1',
+      name: 'SAS 1A',
+      code: 'SS1A',
+      level: 'SSS',
+      classLevel: 'SAS 1',
+      streamArm: 'A',
+      departmentId: 'sec-sci',
+      departmentCode: 'SCI',
+      sectionDepartmentId: 'tr-sci-sas',
+      sectionDepartmentName: 'SAS',
+      sectionDepartmentCode: 'SAS',
+      subjectIds: [],
+      isActive: true,
+      createdAt: '2024-01-01T00:00:00Z',
+    },
+    {
+      id: 'c-sci-mdl-1',
+      schoolId: 's1',
+      name: 'Model One',
+      code: 'MDL',
+      level: 'SSS',
+      classLevel: 'Model One',
+      departmentId: 'sec-sci',
+      departmentCode: 'SCI',
+      sectionDepartmentId: 'tr-sci-mdl',
+      sectionDepartmentName: 'Model Science',
+      sectionDepartmentCode: 'MDL',
+      subjectIds: [],
+      isActive: true,
+      createdAt: '2024-01-01T00:00:00Z',
+    },
+    {
+      id: 'c-ara-sis-1',
+      schoolId: 's1',
+      name: 'SIS 1',
+      code: 'SIS1',
+      level: 'SSS',
+      classLevel: 'SIS 1',
+      departmentId: 'sec-ara',
+      departmentCode: 'ARA',
+      sectionDepartmentId: 'tr-ara-sis',
+      sectionDepartmentName: 'SIS',
+      sectionDepartmentCode: 'SIS',
+      subjectIds: [],
+      isActive: false,
+      createdAt: '2024-01-01T00:00:00Z',
+    },
+    {
+      id: 'c-ara-sis-2',
+      schoolId: 's1',
+      name: 'SIS 2',
+      code: 'SIS2',
+      level: 'SSS',
+      classLevel: 'SIS 2',
+      departmentId: 'sec-ara',
+      departmentCode: 'ARA',
+      sectionDepartmentId: 'tr-ara-sis',
+      sectionDepartmentName: 'SIS',
+      sectionDepartmentCode: 'SIS',
+      subjectIds: [],
+      isActive: true,
+      createdAt: '2024-01-01T00:00:00Z',
+    },
+    {
+      id: 'c-gen-sas-1b',
+      schoolId: 's1',
+      name: 'SAS 1B',
+      code: 'SS1B',
+      level: 'SSS',
+      classLevel: 'SAS 1',
+      streamArm: 'B',
+      departmentId: 'sec-gen',
+      departmentCode: 'GEN',
+      sectionDepartmentId: 'tr-gen-sas',
+      sectionDepartmentName: 'SAS',
+      sectionDepartmentCode: 'SAS',
+      subjectIds: [],
+      isActive: true,
+      createdAt: '2024-01-01T00:00:00Z',
+    },
+  ];
+
+  // Duplicate Department name/code inside same Section is rejected
+  assert.equal(isDuplicateSectionDepartment(nestedSections[0].tracks ?? [], 'SAS', 'SAS').duplicate, true);
+  // Same Department name/code in a different Section is allowed (check against Arabic's tracks)
+  assert.equal(isDuplicateSectionDepartment(nestedSections[1].tracks ?? [], 'SAS', 'SAS').duplicate, false);
+
+  // Duplicate MDL class abbreviation inside same Section & Department for a different Class Level is allowed
+  assert.equal(
+    isDuplicateClass(nestedClasses, 'Model Two', 'MDL', 'sec-sci', undefined, undefined, undefined, {
+      classLevel: 'Model Two',
+      sectionDepartmentId: 'tr-sci-mdl',
+    }).duplicate,
+    false
+  );
+
+  // Duplicate class name/level under DIFFERENT nested Department in the same Section is allowed
+  assert.equal(
+    isDuplicateClass(nestedClasses, 'SAS 1A', 'SS1A', 'sec-sci', undefined, undefined, undefined, {
+      classLevel: 'SAS 1',
+      streamArm: 'A',
+      sectionDepartmentId: 'tr-sci-mdl',
+    }).duplicate,
+    false
+  );
+
+  // Adding a duplicate arm in the SAME nested Department is rejected, while adding in another is allowed
+  assert.equal(
+    validateAddArmToLevel({
+      existingClasses: nestedClasses,
+      baseClass: nestedClasses[0],
+      newArmLabel: 'A',
+      departments: nestedSections,
+    }).valid,
+    false
+  );
+  assert.equal(
+    validateAddArmToLevel({
+      existingClasses: nestedClasses,
+      baseClass: nestedClasses[0],
+      newArmLabel: 'D',
+      departments: nestedSections,
+    }).valid,
+    true
+  );
+
+  // Hierarchy label displays Section / Department / Class Level / Optional Arm
+  assert.equal(
+    formatClassHierarchyLabel(nestedClasses[0], nestedSections),
+    'Science Section / SAS / SAS 1 / Arm A (SS1A)'
+  );
+  assert.equal(
+    formatClassHierarchyLabel(nestedClasses[1], nestedSections),
+    'Science Section / Model Science / Model One (MDL)'
+  );
+  assert.equal(
+    formatClassHierarchyLabel(nestedClasses[4], nestedSections),
+    'General Section / SAS / SAS 1 / Arm B (SS1B)'
+  );
+
+  // Configurable ARM-to-Section resolution (zero hardcoded A/B/C assumptions)
+  assert.equal(resolveSectionForArm(nestedSections, 'A').uniqueSectionId, 'sec-sci');
+  assert.equal(resolveSectionForArm(nestedSections, 'b').uniqueSectionId, 'sec-gen');
+  assert.equal(resolveSectionForArm(nestedSections, 'Z').uniqueSectionId, undefined);
+
+  // Rejects conflicting ARM & Section; allows No-ARM anywhere
+  assert.equal(validateArmSectionCompatibility(nestedSections, 'sec-gen', 'A').valid, false);
+  assert.equal(validateArmSectionCompatibility(nestedSections, 'sec-sci', 'A').valid, true);
+  assert.equal(validateArmSectionCompatibility(nestedSections, 'sec-ara', '').valid, true);
+
+  // Bulk promotion rejects INACTIVE destination class (SIS 1), allows active destination (SIS 2)
+  const inactiveDest = validatePromotionRequest({
+    sourceClassId: 'c-ara-sis-2',
+    destinationClassId: 'c-ara-sis-1',
+    selectedStudentIds: ['stu-1'],
+    classes: nestedClasses,
+    isSchoolWideManager: true,
+    authorizedSourceClassIds: [],
+  });
+  assert.equal(inactiveDest.valid, false);
+  assert.match(inactiveDest.error ?? '', /inactive/i);
+
+  const activeDest = validatePromotionRequest({
+    sourceClassId: 'c-ara-sis-1',
+    destinationClassId: 'c-ara-sis-2',
+    selectedStudentIds: ['stu-1'],
+    classes: nestedClasses,
+    isSchoolWideManager: true,
+    authorizedSourceClassIds: [],
+  });
+  assert.equal(activeDest.valid, true);
+});
+
 

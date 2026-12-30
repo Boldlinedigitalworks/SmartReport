@@ -115,6 +115,9 @@
         "level": { "type": "string", "maxLength": 80 },
         "departmentId": { "type": "string", "maxLength": 128 },
         "departmentCode": { "type": "string", "maxLength": 32 },
+        "sectionDepartmentId": { "type": "string", "maxLength": 128 },
+        "sectionDepartmentName": { "type": "string", "maxLength": 120 },
+        "sectionDepartmentCode": { "type": "string", "maxLength": 32 },
         "classMasterUid": { "type": "string", "maxLength": 128 },
         "subjectIds": { "type": "array" },
         "isActive": { "type": "boolean" },
@@ -270,7 +273,7 @@
     },
     "/environments/{env}/schools/{schoolId}/departments/{departmentId}": {
       "schema": { "$ref": "#/entities/AcademicRecord" },
-      "description": "School departments (e.g. GEN, SCI, ART, COM)."
+      "description": "School Sections (e.g. GEN, SCI, ART, COM) with optional nested Departments (tracks array, allowing identical names/codes across different Sections) and optional configurable defaultArmLabels mappings."
     },
     "/environments/{env}/schools/{schoolId}/classes/{classId}": {
       "schema": { "$ref": "#/entities/SchoolClass" },

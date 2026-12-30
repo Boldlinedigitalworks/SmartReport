@@ -28,9 +28,11 @@ import {
   getHistoricalDependencies,
   isDuplicateArm,
   isDuplicateDepartment,
+  isDuplicateSectionDepartment,
   isDuplicateSubject,
   isEntityActive,
   normalizeCode,
+  parseArmLabels,
   resolveClassParts,
 } from '../../utils/academicStructure';
 import { makeUniqueId } from '../../utils/security';
@@ -93,6 +95,9 @@ export function AcademicStructurePanel(props: {
   const [editDeptName, setEditDeptName] = useState('');
   const [editDeptCode, setEditDeptCode] = useState('');
   const [editDeptDesc, setEditDeptDesc] = useState('');
+  const [editDeptArmLabels, setEditDeptArmLabels] = useState('');
+  // Nested Departments (tracks) inside each Section
+  const [trackDrafts, setTrackDrafts] = useState<Record<string, { code: string; name: string }>>({});
 
   // B. Arms / Levels (reusable school-wide!)
   const [armName, setArmName] = useState('');
@@ -124,9 +129,12 @@ export function AcademicStructurePanel(props: {
 
   // D. Class Subject Configuration
   const [cfgDeptId, setCfgDeptId] = useState('all');
+  const [cfgTrackId, setCfgTrackId] = useState('all');
   const [cfgArmId, setCfgArmId] = useState('all');
   const [cfgClassId, setCfgClassId] = useState(props.dataset.classes[0]?.id ?? '');
   const [cfgDraftSubjectIds, setCfgDraftSubjectIds] = useState<string[] | null>(null);
+  const [cfgApplyScope, setCfgApplyScope] = useState<'single' | 'track' | 'section' | 'multi'>('single');
+  const [cfgMultiClassIds, setCfgMultiClassIds] = useState<string[]>([]);
   const cfgGuard = useUnsavedGuard(cfgDraftSubjectIds !== null);
 
   const deptMap = useMemo(
@@ -168,15 +176,34 @@ export function AcademicStructurePanel(props: {
   const allVisibleSelected =
     visibleSubjectIds.length > 0 && visibleSubjectIds.every((id) => selectedSubjectIds.includes(id));
 
+  const cfgTrackOptions = useMemo(() => {
+    const out: Array<{ id: string; label: string }> = [];
+    const sections =
+      cfgDeptId === 'all'
+        ? props.dataset.departments
+        : props.dataset.departments.filter((d) => d.id === cfgDeptId);
+    for (const sec of sections) {
+      for (const tr of sec.tracks ?? []) {
+        out.push({
+          id: tr.id,
+          label: cfgDeptId === 'all' ? `${sec.name} / ${tr.name} (${tr.code})` : `${tr.name} (${tr.code})`,
+        });
+      }
+    }
+    return out;
+  }, [props.dataset.departments, cfgDeptId]);
+
   const filteredCfgClasses = useMemo(() => {
     return props.dataset.classes
       .filter((c) => {
-        if (cfgDeptId !== 'all' && c.departmentId !== cfgDeptId) return false;
+        const parts = resolveClassParts(c, props.dataset.departments);
+        if (cfgDeptId !== 'all' && parts.departmentId !== cfgDeptId) return false;
+        if (cfgTrackId !== 'all' && parts.sectionDepartmentId !== cfgTrackId) return false;
         if (cfgArmId !== 'all' && c.armId !== cfgArmId && c.arm !== cfgArmId) return false;
         return true;
       })
       .sort((a, b) => compareByName(a.name, b.name));
-  }, [props.dataset.classes, cfgDeptId, cfgArmId]);
+  }, [props.dataset.classes, props.dataset.departments, cfgDeptId, cfgTrackId, cfgArmId]);
 
   const selectedCfgClass = filteredCfgClasses.find((c) => c.id === cfgClassId) ?? filteredCfgClasses[0];
   const currentCfgSubjectIds = cfgDraftSubjectIds ?? selectedCfgClass?.subjectIds ?? [];
@@ -229,12 +256,66 @@ export function AcademicStructurePanel(props: {
       setError(dup.message ?? 'Duplicate section.');
       return;
     }
-    await props.onSaveDepartment(
-      { ...dept, code, name, description: editDeptDesc.trim(), updatedAt: new Date().toISOString() },
-      dept
-    );
+    const mappedArms = parseArmLabels(editDeptArmLabels);
+    const nextDept: Department = {
+      ...dept,
+      code,
+      name,
+      description: editDeptDesc.trim(),
+      updatedAt: new Date().toISOString(),
+    };
+    if (mappedArms.length > 0) nextDept.defaultArmLabels = mappedArms;
+    else delete nextDept.defaultArmLabels;
+    await props.onSaveDepartment(nextDept, dept);
     setEditingDeptId(null);
     flash(`Updated section "${code} — ${name}".`);
+  };
+
+  const handleAddSectionTrack = async (section: Department) => {
+    setError('');
+    const draft = trackDrafts[section.id] ?? { code: '', name: '' };
+    const name = draft.name.trim().replace(/\s+/g, ' ');
+    const code = normalizeCode(draft.code || name);
+    if (!name) {
+      setError('Enter a Department name before adding it to this Section.');
+      return;
+    }
+    const existingTracks = section.tracks ?? [];
+    const dup = isDuplicateSectionDepartment(existingTracks, name, code);
+    if (dup.duplicate) {
+      setError(dup.message ?? 'Duplicate Department in this Section.');
+      return;
+    }
+    const nextTracks = [
+      ...existingTracks,
+      { id: makeUniqueId('trk'), code: code || name.slice(0, 6).toUpperCase(), name, isActive: true },
+    ];
+    await props.onSaveDepartment(
+      { ...section, tracks: nextTracks, updatedAt: new Date().toISOString() },
+      section
+    );
+    setTrackDrafts((prev) => ({ ...prev, [section.id]: { code: '', name: '' } }));
+    flash(`Added department "${name}" (${code}) under ${section.name}.`);
+  };
+
+  const handleRemoveSectionTrack = async (section: Department, trackId: string) => {
+    setError('');
+    const linked = props.dataset.classes.filter((c) => c.sectionDepartmentId === trackId);
+    if (linked.length > 0) {
+      setError(
+        `Cannot remove this Department while ${linked.length} class(es) are assigned to it. Reassign those classes first.`
+      );
+      return;
+    }
+    const nextTracks = (section.tracks ?? []).filter((t) => t.id !== trackId);
+    const nextDept: Department = {
+      ...section,
+      updatedAt: new Date().toISOString(),
+    };
+    if (nextTracks.length > 0) nextDept.tracks = nextTracks;
+    else delete nextDept.tracks;
+    await props.onSaveDepartment(nextDept, section);
+    flash(`Removed unused department from ${section.name}.`);
   };
 
   const handleToggleDeptActive = async (dept: Department) => {
@@ -513,15 +594,59 @@ export function AcademicStructurePanel(props: {
 
   const handleSaveClassSubjects = async () => {
     if (!selectedCfgClass) return;
+    setError('');
     const nextIds = cfgDraftSubjectIds ?? selectedCfgClass.subjectIds;
-    await props.onSaveClassSubjects(
-      { ...selectedCfgClass, subjectIds: nextIds, updatedAt: new Date().toISOString() },
-      selectedCfgClass.subjectIds
-    );
+    const now = new Date().toISOString();
+    const selectedParts = resolveClassParts(selectedCfgClass, props.dataset.departments);
+
+    let targets: SchoolClass[] = [selectedCfgClass];
+    if (cfgApplyScope === 'track') {
+      if (!selectedParts.sectionDepartmentId) {
+        setError('This class has no nested Department assigned. Select a single class, Section, or multiple classes instead.');
+        return;
+      }
+      targets = props.dataset.classes.filter((c) => {
+        if (c.isArchived || c.isActive === false) return false;
+        const p = resolveClassParts(c, props.dataset.departments);
+        return (
+          p.departmentId === selectedParts.departmentId &&
+          p.sectionDepartmentId === selectedParts.sectionDepartmentId
+        );
+      });
+    } else if (cfgApplyScope === 'section') {
+      if (!selectedParts.departmentId) {
+        setError('This class has no Section assigned.');
+        return;
+      }
+      targets = props.dataset.classes.filter((c) => {
+        if (c.isArchived || c.isActive === false) return false;
+        return resolveClassParts(c, props.dataset.departments).departmentId === selectedParts.departmentId;
+      });
+    } else if (cfgApplyScope === 'multi') {
+      const selectedSet = new Set(cfgMultiClassIds);
+      targets = props.dataset.classes.filter((c) => selectedSet.has(c.id));
+      if (targets.length === 0) {
+        setError('Select at least one target class to apply these subjects.');
+        return;
+      }
+    }
+
+    for (const target of targets) {
+      await props.onSaveClassSubjects(
+        { ...target, subjectIds: [...nextIds], updatedAt: now },
+        target.subjectIds
+      );
+    }
     setCfgDraftSubjectIds(null);
-    flash(
-      `Saved ${nextIds.length} approved subject(s) for ${formatClassFullLabel(selectedCfgClass.name, selectedCfgClass.arm, selectedCfgClass.departmentCode)}. Historical scores remain intact.`
-    );
+    if (targets.length === 1) {
+      flash(
+        `Saved ${nextIds.length} approved subject(s) for ${formatClassHierarchyLabel(targets[0], props.dataset.departments)}. Historical scores remain intact.`
+      );
+    } else {
+      flash(
+        `Applied ${nextIds.length} approved subject(s) across ${targets.length} classes. Each class retains independent student records, teachers, and results.`
+      );
+    }
   };
 
   const allTabs: { id: StructureTab; label: string; icon: React.ReactNode }[] = [
@@ -703,6 +828,12 @@ export function AcademicStructurePanel(props: {
                         placeholder="Description"
                         className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
                       />
+                      <input
+                        value={editDeptArmLabels}
+                        onChange={(e) => setEditDeptArmLabels(e.target.value)}
+                        placeholder="Mapped Arms (optional, e.g. A or B, C)"
+                        className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                      />
                       <div className="flex gap-2">
                         <button
                           type="button"
@@ -733,6 +864,11 @@ export function AcademicStructurePanel(props: {
                           </span>
                         </div>
                         {dept.description && <p className="text-xs text-slate-500 mt-1">{dept.description}</p>}
+                        {Array.isArray(dept.defaultArmLabels) && dept.defaultArmLabels.length > 0 && (
+                          <p className="text-[11px] text-slate-600 mt-1">
+                            Mapped Arms: <strong className="font-mono text-slate-900">{dept.defaultArmLabels.join(', ')}</strong>
+                          </p>
+                        )}
                       </div>
                       {props.canManage && (
                         <div className="flex items-center gap-2 text-xs">
@@ -743,6 +879,7 @@ export function AcademicStructurePanel(props: {
                               setEditDeptCode(dept.code);
                               setEditDeptName(dept.name);
                               setEditDeptDesc(dept.description ?? '');
+                              setEditDeptArmLabels((dept.defaultArmLabels ?? []).join(', '));
                             }}
                             className="text-slate-600 hover:text-[#0F2A44]"
                             aria-label={`Edit ${dept.name}`}
@@ -786,16 +923,82 @@ export function AcademicStructurePanel(props: {
                         ? linkedClasses
                             .map((c) => {
                               const p = resolveClassParts(c, props.dataset.departments);
+                              const trackLabel = p.sectionDepartmentName ? `${p.sectionDepartmentName} / ` : '';
                               const armLabel = p.streamArm
                                 ? /^arm\s+/i.test(p.streamArm)
                                   ? ` / ${p.streamArm}`
                                   : ` / Arm ${p.streamArm}`
                                 : '';
-                              return `${p.classLevel}${armLabel}${p.code ? ` (${p.code})` : ''}`;
+                              return `${trackLabel}${p.classLevel}${armLabel}${p.code ? ` (${p.code})` : ''}`;
                             })
                             .join(', ')
                         : 'None assigned yet'}
                     </div>
+                  </div>
+                  <div className="pt-2 border-t border-slate-200 space-y-2">
+                    <p className="text-[11px] font-semibold text-slate-700">
+                      Departments inside {dept.name} ({dept.tracks?.length ?? 0})
+                    </p>
+                    {(dept.tracks ?? []).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {(dept.tracks ?? []).map((tr) => (
+                          <span
+                            key={tr.id}
+                            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-white border border-slate-200 text-[11px] text-slate-800"
+                          >
+                            <span className="font-mono font-semibold text-[#0F2A44]">{tr.code}</span>
+                            <span>{tr.name}</span>
+                            {props.canManage && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRemoveSectionTrack(dept, tr.id)}
+                                className="text-slate-400 hover:text-red-600 font-bold leading-none"
+                                aria-label={`Remove department ${tr.name} from ${dept.name}`}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {props.canManage && (
+                      <div className="flex flex-wrap gap-1.5">
+                        <input
+                          value={trackDrafts[dept.id]?.name ?? ''}
+                          onChange={(e) =>
+                            setTrackDrafts((prev) => ({
+                              ...prev,
+                              [dept.id]: { code: prev[dept.id]?.code ?? '', name: e.target.value },
+                            }))
+                          }
+                          placeholder="Dept name (e.g. SAS, SIS)"
+                          className="flex-1 min-w-[130px] rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                        />
+                        <input
+                          value={trackDrafts[dept.id]?.code ?? ''}
+                          onChange={(e) =>
+                            setTrackDrafts((prev) => ({
+                              ...prev,
+                              [dept.id]: {
+                                name: prev[dept.id]?.name ?? '',
+                                code: formatCodeUppercase(e.target.value),
+                              },
+                            }))
+                          }
+                          placeholder="Code"
+                          maxLength={12}
+                          className="w-20 rounded border border-slate-300 bg-white px-2 py-1 text-[11px] font-mono uppercase"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleAddSectionTrack(dept)}
+                          className="rounded bg-white border border-slate-300 hover:border-[#0F2A44] text-[#0F2A44] px-2.5 py-1 text-[11px] font-semibold"
+                        >
+                          + Dept
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               );
@@ -1407,12 +1610,13 @@ export function AcademicStructurePanel(props: {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <select
               aria-label="Filter by Section"
               value={cfgDeptId}
               onChange={(e) => {
                 setCfgDeptId(e.target.value);
+                setCfgTrackId('all');
                 setCfgDraftSubjectIds(null);
               }}
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -1421,6 +1625,22 @@ export function AcademicStructurePanel(props: {
               {sortedDepartments.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.code} — {d.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter by Department"
+              value={cfgTrackId}
+              onChange={(e) => {
+                setCfgTrackId(e.target.value);
+                setCfgDraftSubjectIds(null);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="all">All Departments</option>
+              {cfgTrackOptions.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
                 </option>
               ))}
             </select>
@@ -1451,7 +1671,8 @@ export function AcademicStructurePanel(props: {
             >
               {filteredCfgClasses.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {formatClassFullLabel(c.name, c.arm, c.departmentCode)}
+                  {formatClassHierarchyLabel(c, props.dataset.departments)}
+                  {c.isActive === false ? ' [Inactive]' : ''}
                 </option>
               ))}
             </select>
@@ -1464,13 +1685,33 @@ export function AcademicStructurePanel(props: {
           ) : (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 rounded-lg border border-slate-200 text-xs">
-                <span>
-                  Configuring:{' '}
-                  <strong className="text-[#0F2A44]">
-                    {formatClassFullLabel(selectedCfgClass.name, selectedCfgClass.arm, selectedCfgClass.departmentCode)}
-                  </strong>{' '}
-                  — <strong>{currentCfgSubjectIds.length}</strong> subject(s) selected
-                </span>
+                <div className="space-y-1">
+                  <span>
+                    Configuring:{' '}
+                    <strong className="text-[#0F2A44]">
+                      {formatClassHierarchyLabel(selectedCfgClass, props.dataset.departments)}
+                    </strong>{' '}
+                    — <strong>{currentCfgSubjectIds.length}</strong> subject(s) selected
+                  </span>
+                  {props.canManage && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                      <label className="font-semibold text-slate-700">Apply to:</label>
+                      <select
+                        aria-label="Subject allocation target scope"
+                        value={cfgApplyScope}
+                        onChange={(e) =>
+                          setCfgApplyScope(e.target.value as 'single' | 'track' | 'section' | 'multi')
+                        }
+                        className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px]"
+                      >
+                        <option value="single">Selected class only</option>
+                        <option value="track">All active classes in same Department</option>
+                        <option value="section">All active classes in same Section</option>
+                        <option value="multi">Multiple selected classes</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
                 {props.canManage && (
                   <div className="flex items-center gap-2">
                     {cfgDraftSubjectIds !== null && (
@@ -1493,6 +1734,44 @@ export function AcademicStructurePanel(props: {
                   </div>
                 )}
               </div>
+
+              {props.canManage && cfgApplyScope === 'multi' && (
+                <div className="p-3 bg-blue-50/50 border border-blue-200 rounded-lg space-y-2">
+                  <p className="text-[11px] font-semibold text-[#0F2A44]">
+                    Choose exact classes to receive this subject set ({cfgMultiClassIds.length} selected):
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {props.dataset.classes
+                      .filter((c) => !c.isArchived)
+                      .map((c) => {
+                        const checked = cfgMultiClassIds.includes(c.id);
+                        return (
+                          <label
+                            key={c.id}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] cursor-pointer ${
+                              checked
+                                ? 'bg-[#0F2A44] text-white border-[#0F2A44]'
+                                : 'bg-white text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setCfgMultiClassIds((prev) =>
+                                  prev.includes(c.id)
+                                    ? prev.filter((id) => id !== c.id)
+                                    : [...prev, c.id]
+                                )
+                              }
+                            />
+                            <span>{formatClassHierarchyLabel(c, props.dataset.departments)}</span>
+                          </label>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                 {activeCatalogueSubjects.map((sub) => {

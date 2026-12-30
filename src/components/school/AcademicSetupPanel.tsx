@@ -29,7 +29,9 @@ import {
   isDuplicateClass,
   parseArmLabels,
   resolveClassParts,
+  resolveSectionForArm,
   validateAddArmToLevel,
+  validateArmSectionCompatibility,
   validateClassMasterAssignment,
 } from '../../utils/academicStructure';
 import {
@@ -726,6 +728,7 @@ export function ClassesAndSubjectsPanel({
   const [clsStreamArmsText, setClsStreamArmsText] = useState('');
   const [clsArmId, setClsArmId] = useState(activeArms[0]?.id ?? '');
   const [clsDeptId, setClsDeptId] = useState(activeDepartments[0]?.id ?? '');
+  const [clsTrackId, setClsTrackId] = useState('');
   const [clsSearch, setClsSearch] = useState('');
   const [clsDeptFilter, setClsDeptFilter] = useState('all');
   const [clsLevelFilter, setClsLevelFilter] = useState('all');
@@ -746,6 +749,7 @@ export function ClassesAndSubjectsPanel({
     classLevel?: string;
     streamArm?: string;
     departmentId: string;
+    sectionDepartmentId?: string;
     armId: string;
     classMasterUid: string;
     isActive: boolean;
@@ -790,6 +794,7 @@ export function ClassesAndSubjectsPanel({
     classLevel: cls.classLevel ?? cls.name,
     streamArm: cls.streamArm ?? '',
     departmentId: cls.departmentId ?? '',
+    sectionDepartmentId: cls.sectionDepartmentId ?? '',
     armId: cls.armId ?? '',
     classMasterUid: cls.classMasterUid ?? '',
     isActive: cls.isActive !== false,
@@ -801,6 +806,7 @@ export function ClassesAndSubjectsPanel({
   const [editClassLevel, setEditClassLevel] = useState('');
   const [editClassStreamArm, setEditClassStreamArm] = useState('');
   const [editClassDeptId, setEditClassDeptId] = useState('');
+  const [editClassTrackId, setEditClassTrackId] = useState('');
   const [editClassArmId, setEditClassArmId] = useState('');
   const [editClassMasterUid, setEditClassMasterUid] = useState('');
   const [editRowStatus, setEditRowStatus] = useState<'idle' | 'dirty' | 'draft' | 'saved'>('idle');
@@ -840,7 +846,20 @@ export function ClassesAndSubjectsPanel({
     }
     const nextCode = formatCodeUppercase(draft.code);
     const pickedDept = draft.departmentId ? deptById.get(draft.departmentId) : undefined;
+    const pickedTrack =
+      pickedDept && draft.sectionDepartmentId
+        ? pickedDept.tracks?.find((t) => t.id === draft.sectionDepartmentId)
+        : undefined;
     const pickedArm = draft.armId ? armById.get(draft.armId) : undefined;
+    const armCompat = validateArmSectionCompatibility(
+      dataset.departments,
+      pickedDept?.id ?? '',
+      nextStreamArm
+    );
+    if (!armCompat.valid) {
+      setFormError(armCompat.error ?? 'Selected ARM conflicts with this Section.');
+      return null;
+    }
     const dupCheck = isDuplicateClass(
       dataset.classes,
       nextName,
@@ -852,11 +871,12 @@ export function ClassesAndSubjectsPanel({
       {
         classLevel: nextLevel,
         streamArm: nextStreamArm,
+        sectionDepartmentId: pickedTrack?.id,
         allowSameLevelCode: true,
       }
     );
     if (dupCheck.duplicate) {
-      setFormError(dupCheck.message ?? 'Duplicate class or abbreviation within the same Section.');
+      setFormError(dupCheck.message ?? 'Duplicate class in this Section and Department.');
       return null;
     }
     if (draft.classMasterUid && draft.classMasterUid !== cls.classMasterUid) {
@@ -901,6 +921,15 @@ export function ClassesAndSubjectsPanel({
     } else {
       delete next.departmentId;
       delete next.departmentCode;
+    }
+    if (pickedTrack) {
+      next.sectionDepartmentId = pickedTrack.id;
+      next.sectionDepartmentName = pickedTrack.name;
+      next.sectionDepartmentCode = pickedTrack.code;
+    } else {
+      delete next.sectionDepartmentId;
+      delete next.sectionDepartmentName;
+      delete next.sectionDepartmentCode;
     }
     if (pickedArm) next.armId = pickedArm.id;
     else delete next.armId;
@@ -972,11 +1001,23 @@ export function ClassesAndSubjectsPanel({
     if (!classLevel) return;
 
     const pickedDept = deptById.get(clsDeptId);
+    const pickedTrack = pickedDept?.tracks?.find((t) => t.id === clsTrackId);
     const pickedArm = armById.get(clsArmId);
     const streamArms = parseArmLabels(clsStreamArmsText);
     const now = new Date().toISOString();
 
     const targets = streamArms.length > 0 ? streamArms : [''];
+    for (const armCheck of targets) {
+      const compat = validateArmSectionCompatibility(
+        dataset.departments,
+        pickedDept?.id ?? '',
+        armCheck
+      );
+      if (!compat.valid) {
+        setFormError(compat.error ?? 'Selected ARM conflicts with this Section.');
+        return;
+      }
+    }
     const created: SchoolClass[] = [];
     const runningList = [...dataset.classes];
 
@@ -993,6 +1034,7 @@ export function ClassesAndSubjectsPanel({
         {
           classLevel,
           streamArm,
+          sectionDepartmentId: pickedTrack?.id,
           allowSameLevelCode: true,
         }
       );
@@ -1011,6 +1053,13 @@ export function ClassesAndSubjectsPanel({
         arm: pickedArm?.name ?? '',
         level: pickedArm?.name ?? '',
         ...(pickedDept?.id ? { departmentId: pickedDept.id, departmentCode: pickedDept.code } : {}),
+        ...(pickedTrack
+          ? {
+              sectionDepartmentId: pickedTrack.id,
+              sectionDepartmentName: pickedTrack.name,
+              sectionDepartmentCode: pickedTrack.code,
+            }
+          : {}),
         subjectIds: [],
         isActive: true,
         createdAt: now,
@@ -1028,7 +1077,7 @@ export function ClassesAndSubjectsPanel({
     } else if (onSaveClassesBulk) {
       onSaveClassesBulk(created);
       setFormFeedback(
-        `Created ${created.length} class arms under ${pickedDept?.name ?? 'General'} / ${classLevel}${code ? ` (${code})` : ''}.`
+        `Created ${created.length} class arms under ${pickedDept?.name ?? 'General'}${pickedTrack ? ` / ${pickedTrack.name}` : ''} / ${classLevel}${code ? ` (${code})` : ''}.`
       );
     } else {
       created.forEach((c) => onSaveClass(c));
@@ -1067,6 +1116,13 @@ export function ClassesAndSubjectsPanel({
       level: addArmTarget.level ?? '',
       ...(addArmTarget.departmentId
         ? { departmentId: addArmTarget.departmentId, departmentCode: addArmTarget.departmentCode }
+        : {}),
+      ...(addArmTarget.sectionDepartmentId
+        ? {
+            sectionDepartmentId: addArmTarget.sectionDepartmentId,
+            sectionDepartmentName: addArmTarget.sectionDepartmentName,
+            sectionDepartmentCode: addArmTarget.sectionDepartmentCode,
+          }
         : {}),
       subjectIds: [],
       isActive: true,
@@ -1263,21 +1319,43 @@ export function ClassesAndSubjectsPanel({
               {showBulkClasses ? 'Hide Bulk Add' : '+ Register Multiple Classes'}
             </button>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                Section / Department
+                Section
               </label>
               <select
-                aria-label="Class Department"
+                aria-label="Class Section"
                 value={clsDeptId}
-                onChange={(e) => setClsDeptId(e.target.value)}
+                onChange={(e) => {
+                  setClsDeptId(e.target.value);
+                  setClsTrackId('');
+                }}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
               >
-                <option value="">General / No Dept</option>
+                <option value="">General / Unassigned</option>
                 {activeDepartments.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.code} — {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Department (optional)
+              </label>
+              <select
+                aria-label="Class Nested Department"
+                value={clsTrackId}
+                onChange={(e) => setClsTrackId(e.target.value)}
+                disabled={(deptById.get(clsDeptId)?.tracks?.length ?? 0) === 0}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white disabled:bg-slate-50 disabled:text-slate-400"
+              >
+                <option value="">No Department</option>
+                {(deptById.get(clsDeptId)?.tracks ?? []).map((tr) => (
+                  <option key={tr.id} value={tr.id}>
+                    {tr.code} — {tr.name}
                   </option>
                 ))}
               </select>
@@ -1290,18 +1368,18 @@ export function ClassesAndSubjectsPanel({
                 required
                 value={clsName}
                 onChange={(e) => setClsName(e.target.value)}
-                placeholder="e.g. Model One or SS 1"
+                placeholder="e.g. Model One or SAS 1"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                Abbreviation (reusable across Sections)
+                Abbreviation (optional)
               </label>
               <input
                 value={clsCode}
                 onChange={(e) => setClsCode(formatCodeUppercase(e.target.value))}
-                placeholder="e.g. MDL or SS1"
+                placeholder="e.g. MDL or SS1A"
                 maxLength={20}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono uppercase"
               />
@@ -1312,8 +1390,19 @@ export function ClassesAndSubjectsPanel({
               </label>
               <input
                 value={clsStreamArmsText}
-                onChange={(e) => setClsStreamArmsText(e.target.value)}
-                placeholder="e.g. A, B, C (leave blank if none)"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setClsStreamArmsText(val);
+                  const parsed = parseArmLabels(val);
+                  if (parsed.length === 1) {
+                    const res = resolveSectionForArm(activeDepartments, parsed[0]);
+                    if (res.uniqueSectionId && res.uniqueSectionId !== clsDeptId) {
+                      setClsDeptId(res.uniqueSectionId);
+                      setClsTrackId('');
+                    }
+                  }
+                }}
+                placeholder="e.g. A, B, C (blank = No ARM)"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />
             </div>
@@ -1336,6 +1425,7 @@ export function ClassesAndSubjectsPanel({
               <div className="flex flex-wrap gap-1.5">
                 {(parsedPreviewArms.length > 0 ? parsedPreviewArms : ['']).map((a) => {
                   const dept = deptById.get(clsDeptId);
+                  const track = dept?.tracks?.find((t) => t.id === clsTrackId);
                   const label = formatClassHierarchyLabel(
                     {
                       name: buildClassDisplayName(clsName, a),
@@ -1344,6 +1434,9 @@ export function ClassesAndSubjectsPanel({
                       code: formatCodeUppercase(clsCode) || undefined,
                       departmentId: dept?.id,
                       departmentCode: dept?.code,
+                      sectionDepartmentId: track?.id,
+                      sectionDepartmentName: track?.name,
+                      sectionDepartmentCode: track?.code,
                       level: '',
                     },
                     dataset.departments
@@ -1507,24 +1600,52 @@ export function ClassesAndSubjectsPanel({
                       <td className="py-2.5 px-3 text-center font-mono text-slate-500">{idx + 1}</td>
                       <td className="py-2.5 px-3 text-slate-700">
                         {isEditing ? (
-                          <select
-                            aria-label={`Edit department for ${cls.name}`}
-                            value={editClassDeptId}
-                            onChange={(e) => {
-                              setEditClassDeptId(e.target.value);
-                              setEditRowStatus('dirty');
-                            }}
-                            className="w-36 rounded border border-slate-300 px-2 py-1 text-xs bg-white"
-                          >
-                            <option value="">General</option>
-                            {dataset.departments.map((d) => (
-                              <option key={d.id} value={d.id}>
-                                {d.code} — {d.name}
-                              </option>
-                            ))}
-                          </select>
+                          <div className="space-y-1">
+                            <select
+                              aria-label={`Edit section for ${cls.name}`}
+                              value={editClassDeptId}
+                              onChange={(e) => {
+                                setEditClassDeptId(e.target.value);
+                                setEditClassTrackId('');
+                                setEditRowStatus('dirty');
+                              }}
+                              className="w-36 rounded border border-slate-300 px-2 py-1 text-xs bg-white"
+                            >
+                              <option value="">General</option>
+                              {dataset.departments.map((d) => (
+                                <option key={d.id} value={d.id}>
+                                  {d.code} — {d.name}
+                                </option>
+                              ))}
+                            </select>
+                            {(deptById.get(editClassDeptId)?.tracks?.length ?? 0) > 0 && (
+                              <select
+                                aria-label={`Edit department for ${cls.name}`}
+                                value={editClassTrackId}
+                                onChange={(e) => {
+                                  setEditClassTrackId(e.target.value);
+                                  setEditRowStatus('dirty');
+                                }}
+                                className="w-36 rounded border border-slate-300 px-2 py-1 text-[11px] bg-white"
+                              >
+                                <option value="">No Department</option>
+                                {(deptById.get(editClassDeptId)?.tracks ?? []).map((tr) => (
+                                  <option key={tr.id} value={tr.id}>
+                                    {tr.code} — {tr.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
                         ) : (
-                          dept?.name ?? 'General'
+                          <div>
+                            <span>{dept?.name ?? 'General'}</span>
+                            {resolveClassParts(cls, dataset.departments).sectionDepartmentName && (
+                              <span className="block text-[10px] text-slate-500">
+                                {resolveClassParts(cls, dataset.departments).sectionDepartmentName}
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
                       <td className="py-2.5 px-3 font-semibold text-slate-900">
@@ -1675,6 +1796,7 @@ export function ClassesAndSubjectsPanel({
                                   classLevel: editClassLevel,
                                   streamArm: editClassStreamArm,
                                   departmentId: editClassDeptId,
+                                  sectionDepartmentId: editClassTrackId,
                                   armId: editClassArmId,
                                   classMasterUid: editClassMasterUid,
                                   isActive: active,
@@ -1746,6 +1868,7 @@ export function ClassesAndSubjectsPanel({
                                     setEditClassLevel(saved?.classLevel ?? parts.classLevel);
                                     setEditClassStreamArm(saved?.streamArm ?? parts.streamArm);
                                     setEditClassDeptId(saved?.departmentId ?? cls.departmentId ?? '');
+                                    setEditClassTrackId(saved?.sectionDepartmentId ?? cls.sectionDepartmentId ?? '');
                                     setEditClassArmId(saved?.armId ?? cls.armId ?? '');
                                     setEditClassMasterUid(saved?.classMasterUid ?? cls.classMasterUid ?? '');
                                     setEditRowStatus(saved ? 'draft' : 'idle');
@@ -1755,6 +1878,26 @@ export function ClassesAndSubjectsPanel({
                                 >
                                   Edit
                                 </button>
+                                {canManage && isPrincipalOrOwner && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextActive = cls.isActive === false;
+                                      const toggled: SchoolClass = {
+                                        ...cls,
+                                        isActive: nextActive,
+                                        updatedAt: new Date().toISOString(),
+                                      };
+                                      onSaveClass(toggled, cls);
+                                      setFormFeedback(
+                                        `${formatClassHierarchyLabel(cls, dataset.departments)} marked ${nextActive ? 'Active' : 'Inactive (historical records preserved)'}.`
+                                      );
+                                    }}
+                                    className="font-semibold text-slate-600 hover:underline whitespace-nowrap"
+                                  >
+                                    {cls.isActive === false ? 'Activate' : 'Deactivate'}
+                                  </button>
+                                )}
                                 {canManage && isPrincipalOrOwner && onArchiveClass && (
                                   <button
                                     type="button"

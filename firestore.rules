@@ -362,6 +362,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'schoolId', 'name', 'code', 'classLevel', 'streamArm',
           'arm', 'armId', 'section', 'level', 'departmentId', 'departmentCode',
+          'sectionDepartmentId', 'sectionDepartmentName', 'sectionDepartmentCode',
           'classMasterUid', 'subjectIds', 'isActive', 'isArchived',
           'archivedAt', 'archivedByUid', 'archivedByName', 'archiveReason',
           'createdAt', 'updatedAt'
@@ -377,6 +378,9 @@ service cloud.firestore {
         && (!('level' in data) || (data.level is string && data.level.size() <= 80))
         && (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128))
         && (!('departmentCode' in data) || (data.departmentCode is string && data.departmentCode.size() <= 32))
+        && (!('sectionDepartmentId' in data) || (data.sectionDepartmentId is string && data.sectionDepartmentId.size() <= 128))
+        && (!('sectionDepartmentName' in data) || (data.sectionDepartmentName is string && data.sectionDepartmentName.size() <= 120))
+        && (!('sectionDepartmentCode' in data) || (data.sectionDepartmentCode is string && data.sectionDepartmentCode.size() <= 32))
         && (!('classMasterUid' in data) || (data.classMasterUid is string && data.classMasterUid.size() <= 128))
         && (!('isActive' in data) || data.isActive is bool)
         && (!('isArchived' in data) || data.isArchived is bool)
@@ -384,6 +388,18 @@ service cloud.firestore {
         && (!('archivedByUid' in data) || (data.archivedByUid is string && data.archivedByUid.size() <= 128))
         && (!('archivedByName' in data) || (data.archivedByName is string && data.archivedByName.size() <= 160))
         && (!('archiveReason' in data) || (data.archiveReason is string && data.archiveReason.size() <= 500))
+        && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
+    }
+
+    function isValidDepartmentDoc(data, schoolId, departmentId) {
+      return isValidScopedDoc(data, schoolId)
+        && data.id == departmentId
+        && (!('name' in data) || (data.name is string && data.name.size() <= 120))
+        && (!('code' in data) || (data.code is string && data.code.size() <= 32))
+        && (!('isActive' in data) || data.isActive is bool)
+        && (!('tracks' in data) || (data.tracks is list && data.tracks.size() <= 50))
+        && (!('defaultArmLabels' in data) || (data.defaultArmLabels is list && data.defaultArmLabels.size() <= 40))
         && (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64))
         && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64));
     }
@@ -754,11 +770,11 @@ service cloud.firestore {
         allow delete: if isPlatformOwner() && isValidEnv(env) && isValidId(termId);
       }
 
-      // Departments
+      // Sections (with optional nested Departments / tracks and configurable defaultArmLabels)
       match /departments/{departmentId} {
         allow get: if isValidEnv(env) && isValidId(departmentId) && (isSchoolMember(env, schoolId) || isPlatformOwner());
         allow list: if isValidEnv(env) && (isSchoolMember(env, schoolId) || isPlatformOwner());
-        allow create, update: if isValidEnv(env) && isValidId(departmentId) && isValidScopedDoc(incoming(), schoolId)
+        allow create, update: if isValidEnv(env) && isValidId(departmentId) && isValidDepartmentDoc(incoming(), schoolId, departmentId)
           && (isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments') || hasSchoolPermission(env, schoolId, 'manage_classes_subjects'));
         allow delete: if (isPlatformOwner() || isSchoolAdmin(env, schoolId) || hasSchoolPermission(env, schoolId, 'manage_departments')) && isValidEnv(env) && isValidId(departmentId);
       }

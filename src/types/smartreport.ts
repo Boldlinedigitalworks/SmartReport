@@ -331,12 +331,23 @@ export interface AcademicTerm {
   createdAt: string;
 }
 
+export interface SectionDepartment {
+  id: string;
+  code: string;
+  name: string;
+  isActive?: boolean;
+}
+
 export interface Department {
   id: string;
   schoolId: string;
   code: string;
   name: string;
   description?: string;
+  /** Optional nested Departments/Tracks within this Section (e.g. SAS, Model Science, SIS). Uniqueness is scoped per Section so names/codes may repeat across different Sections. */
+  tracks?: SectionDepartment[];
+  /** Optional configurable ARM labels mapped to this Section (never hardcoded). */
+  defaultArmLabels?: string[];
   isActive?: boolean;
   createdAt: string;
   updatedAt?: string;
@@ -357,14 +368,17 @@ export interface SchoolClass {
   schoolId: string;
   name: string;
   code?: string;
-  classLevel?: string; // Explicit Class Level name (e.g. "Model One", "SS 1")
+  classLevel?: string; // Explicit Class Level name (e.g. "Model One", "SS 1", "SAS 1")
   streamArm?: string;  // Explicit Arm/Stream label (e.g. "A", "B", "C"; omitted when armless)
   arm?: string;
   armId?: string;
   section?: string;
   level: string;
-  departmentId?: string;
-  departmentCode?: string;
+  departmentId?: string;          // Section ID (departments collection doc id)
+  departmentCode?: string;        // Section code (e.g. SCI, ARA, GEN)
+  sectionDepartmentId?: string;   // Optional nested Department/Track ID inside the Section
+  sectionDepartmentName?: string; // Snapshot label (e.g. "SAS", "Model Science", "SIS")
+  sectionDepartmentCode?: string; // Optional abbreviation (e.g. "SAS", "MDL", "SIS")
   classMasterUid?: string;
   subjectIds: string[];
   isActive?: boolean;

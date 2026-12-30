@@ -453,6 +453,9 @@ export function validatePromotionRequest(params: {
   if (destClass.isArchived) {
     return { valid: false, error: 'Cannot transfer students into an archived class.' };
   }
+  if (destClass.isActive === false) {
+    return { valid: false, error: 'Cannot transfer students into an inactive class. Reactivate it first.' };
+  }
   if (!isSchoolWideManager) {
     const allowedSet = new Set(authorizedSourceClassIds);
     if (!allowedSet.has(sourceClassId)) {

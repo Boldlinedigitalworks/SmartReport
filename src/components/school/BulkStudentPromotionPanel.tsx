@@ -67,7 +67,7 @@ export function BulkStudentPromotionPanel({
   }, [dataset.classes, isSchoolWideManager, authorizedSourceClassIds]);
 
   const destinationClasses = useMemo(
-    () => dataset.classes.filter((c) => !c.isArchived),
+    () => dataset.classes.filter((c) => !c.isArchived && c.isActive !== false),
     [dataset.classes]
   );
 

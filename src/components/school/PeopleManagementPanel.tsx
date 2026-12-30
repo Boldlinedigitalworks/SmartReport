@@ -117,9 +117,10 @@ export function StudentsPanel({
 
   const registrableClasses = useMemo(() => {
     const source = manageableClassIds ?? scopedClassIds;
-    if (!source) return dataset.classes;
+    const active = dataset.classes.filter((c) => c.isActive !== false && !c.isArchived);
+    if (!source) return active;
     const allowed = new Set(source);
-    return dataset.classes.filter((c) => allowed.has(c.id));
+    return active.filter((c) => allowed.has(c.id));
   }, [dataset.classes, manageableClassIds, scopedClassIds]);
 
   const scopedStudents = useMemo(() => {
